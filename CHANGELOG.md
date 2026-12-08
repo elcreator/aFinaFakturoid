@@ -68,7 +68,7 @@ All notable changes to this package are recorded here. The format follows
   payment intent stored before sending; the loop rules (own events, Fakturoid captures, intents, one document per
   order); deposits and partial payments wait for the full payment (captures net of refunds, every Finance page; without Finance only
   the capture's own amount counts); a view without `allocations` is a minimisation error, only an empty list a
-  payment of no order; a capture without `fact_id` keyed by its event id; each order of a multi-order payment on its own; a lost payment adopted only when exactly one candidate
+  payment of no order; a capture without `fact_id` keyed by its event id; each order of a multi-order payment on its own (a permanent failure is a review on its order, the event parks on the waiting ones); a lost create decided only after the send window; a lost payment adopted only when exactly one candidate
   is ours once the send window has passed, else `IN_DOUBT_AMBIGUOUS`; the invoice recorded in aFina's legal documents (K44) from what Fakturoid
   issued, with its PDF as issued (the job `fakturoid.pdf`, queued before the order points to the document);
   `fakturoid:invoice <order> --reason=` for the manual trigger. New codes and reviews with English remedies.

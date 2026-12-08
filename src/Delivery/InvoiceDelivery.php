@@ -76,9 +76,11 @@ final class InvoiceDelivery
     }
 
     /**
-     * A payment of several orders: each order on its own, so one that waits holds back none of the others. The event
-     * parks on the subjects of the waiting orders; when it is woken, the orders already done are found by their
-     * references and payments again, without a write to Fakturoid.
+     * A payment of several orders: each order on its own, so one that waits or fails holds back none of the others.
+     * An order that fails permanently gets a review on its own subject with the failure's code (durable and visible),
+     * and the event still parks on the subjects of the waiting orders; it fails permanently only when none is left
+     * waiting. A failure that may pass retries the whole event. When it runs again, the orders already done are found
+     * by their references and payments, without a write to Fakturoid.
      *
      * @param list<Capture> $captures
      */
@@ -86,7 +88,8 @@ final class InvoiceDelivery
     {
         $receipts = [];
         $waits = [];
-        $failure = null;
+        $retry = null;
+        $permanent = null;
 
         foreach ($captures as $capture) {
             try {
@@ -97,12 +100,25 @@ final class InvoiceDelivery
             } catch (ReviewRequired $e) {
                 $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $this->reviews->settle($e, $connection)->receipt;
             } catch (\Throwable $e) {
-                $failure ??= $e;
+                $outcome = $this->fail($connection, $e);
+
+                if ($outcome->kind !== DeliveryOutcome::PERMANENT) {
+                    $retry ??= $outcome;
+
+                    continue;
+                }
+
+                $permanent ??= $outcome;
+                $code = strtoupper((string) $outcome->code);
+                $code = preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) === 1 ? $code : 'DELIVERY_FAILED';
+                $item = $this->reviews->raise($connection->id(), $connection->environment(), $code,
+                    substr("order:{$capture->commerceSource}:{$capture->orderLocalId}", 0, 128), ['order_local_id' => $capture->orderLocalId]);
+                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'failed' => $code, 'review_id' => $item->id];
             }
         }
 
-        if ($failure !== null) {
-            return $this->fail($connection, $failure);
+        if ($retry !== null) {
+            return $retry;
         }
 
         if ($waits !== []) {
@@ -111,7 +127,7 @@ final class InvoiceDelivery
             return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
         }
 
-        return DeliveryOutcome::succeeded(['orders' => $receipts]);
+        return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
     }
 
     /** `orders.v1` (only under `on_status`): an order reaching one of `invoice.supply_statuses` issues its invoice. */

@@ -143,11 +143,15 @@ it('finds the invoice a lost answer created by custom_id, without a second invoi
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
 
     $lost = ($this->deliver)();
+    fakturoidTravel($this->fake, 30);
+    $early = ($this->deliver)();
     fakturoidTravel($this->fake, 400);
     $next = ($this->deliver)();
 
     expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
         ->and($lost->error)->toStartWith('IN_DOUBT')
+        ->and($early->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($early->receipt)->toBeNull()
         ->and($next->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->invoices)())->toHaveCount(1)
         ->and($next->receipt['invoice_id'])->toBe(($this->invoices)()[0]['id'])
@@ -262,6 +266,47 @@ it('without Finance takes no final capture at its word: only its own amount coun
     expect([$partial->kind, $partial->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
         ->and($full->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('reviews two invoices with the custom_id after a lost create once the send window has passed', function () {
+    ($this->order)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+
+    $lost = ($this->deliver)();
+    // Another send landed too: a second invoice carries the custom_id.
+    $first = ($this->invoices)()[0];
+    $this->fake->state()->accounts[$this->slug]['invoices'][(string) ($first['id'] + 1000)] = ['id' => $first['id'] + 1000] + $first;
+    $early = ($this->deliver)();
+    fakturoidTravel($this->fake, 400);
+    $after = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($early->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($after->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->invoices)())->toHaveCount(2);
+});
+
+it('parks a payment of several orders on the waiting one while another fails permanently, and issues the waiting one after its wake', function () {
+    ($this->order)(['localId' => '1002', 'total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]]);
+    $event = ['amount' => 24200, 'factId' => 'fact-two', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000b1',
+        'allocations' => [['shop', '1002', 12100], ['shop', '1003', 12100]]];
+
+    $first = ($this->deliver)($event);
+    $review = $this->s['reviews']->findOpen($this->s['connection']->id(), 'ORDER_NOT_FOUND', 'order:shop:1003');
+    // The rest of order 1002 is paid: Finance now covers it, and the parked event is woken.
+    $this->s['financeHolder']['finance'] = [
+        fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000b1', orderId: '1002'),
+        fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000b2', orderId: '1002'),
+    ];
+    $woken = ($this->deliver)($event);
+
+    expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(array_map(fn ($w) => $w->toArray(), $first->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002']])
+        ->and($review)->not->toBeNull()
+        ->and($woken->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['custom_id'])->toEndWith(':1002')
+        ->and(($this->invoices)()[0]['payments'])->toHaveCount(1);
 });
 
 it('issues the ready order of a payment of several orders and parks the event on the one that waits', function () {

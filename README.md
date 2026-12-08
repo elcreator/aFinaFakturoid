@@ -313,14 +313,16 @@ invoice. The order itself is always read through aFina's order port, never from 
   page, up to 5000 records; past that the invoice waits), each less its refunds; without Finance only the amount the capture allocates to the order counts, whatever its
   `ledger_kind`. A deposit never issues it; deposits and partial payments wait (`AWAITING_FULL_PAYMENT`) and are posted on the invoice once the
   final payment issued it. In a payment of several orders each order goes on its own: the ready ones are issued
-  and paid, and the event waits only for the others.
+  and paid, one that fails for good gets a review on its own order (with the failure's code), and the event waits
+  for the others; it fails only when none is left waiting.
   `on_status` issues it when the order reaches one of `invoice.supply_statuses` (the shop's status codes).
   `manual`: `php artisan fakturoid:invoice <order> --reason="…"`. Under `on_status` and `manual` a capture waits
   for the invoice (`AWAITING_INVOICE`); pick an `invoice.taxable_date` the trigger provides (`payment_date` needs
   a payment).
 - **One invoice per order and connection.** `invoice.create` runs through aFina's operations: before creating, the
   package looks for an invoice with the order's `custom_id` and adopts it; several are the review
-  `IN_DOUBT_AMBIGUOUS`. An answer lost after sending is looked up the same way before anything is sent again.
+  `IN_DOUBT_AMBIGUOUS`. An answer lost after sending is looked up the same way before anything is sent again,
+  once the send window has passed (a send may still land): one invoice adopts it, several are `IN_DOUBT_AMBIGUOUS`.
 - **Payments.** Each capture becomes one Fakturoid payment: the amount allocated to the order, `paid_on` the
   capture's date in `fakturoid.timezone`, `send_thank_you_email` from `payments.thank_you_email`. The payment intent
   is stored before sending, so the package never takes its own payment for a new one later. A capture in another

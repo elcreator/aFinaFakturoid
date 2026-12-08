@@ -29,8 +29,9 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *
  * - the effect first looks the custom_id up: one invoice adopts it, several are the review IN_DOUBT_AMBIGUOUS and
  *   nothing is created, none creates it;
- * - an answer lost after sending leaves the operation unknown; its recovery is the same lookup, and answers absent
- *   only once the last send is older than the HTTP timeout plus `operations.absent_margin_seconds`;
+ * - an answer lost after sending leaves the operation unknown; its recovery decides nothing until the last send is
+ *   older than the HTTP timeout plus `operations.absent_margin_seconds` (a send may still land), then is the same
+ *   lookup: one invoice adopts it, several are IN_DOUBT_AMBIGUOUS, none is absent;
  * - a definite refusal (422, 403) leaves the operation pending, so the same key creates the invoice once the cause is
  *   fixed, and is thrown as it is.
  *
@@ -154,7 +155,7 @@ final class InvoiceIssuer
             SubjectResolver::orderKey($order), ['invoice_ids' => array_slice($ids, 0, 20)]);
     }
 
-    /** Absent only when the lookup is empty and the last send is older than the HTTP timeout plus the margin (§18.2). */
+    /** Nothing is decided before the last send is older than the HTTP timeout plus the margin (§18.2). */
     private function recover(Connection $connection, FakturoidClient $client, string $customId, OperationContext $context): Recovery
     {
         try {
@@ -163,19 +164,18 @@ final class InvoiceIssuer
             return Recovery::inconclusive($e->errorCode);
         }
 
+        $sent = $context->lastDispatchedAt ?? $context->createdAt;
+        $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+
+        // Another send may still land until the window ends and add a second invoice with the custom_id.
+        if ($sent !== null && $this->clock->now()->getTimestamp() - $sent->getTimestamp() <= $margin) {
+            return Recovery::inconclusive('the create may still be in flight');
+        }
+
         if (count($found) === 1) {
             return Recovery::found(IssuedInvoice::fromApi($found[0], (string) ($found[0]['currency'] ?? ''))->toArray());
         }
 
-        if (count($found) > 1) {
-            return Recovery::inconclusive(self::SEVERAL);
-        }
-
-        $sent = $context->lastDispatchedAt ?? $context->createdAt;
-        $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
-
-        return $sent === null || $this->clock->now()->getTimestamp() - $sent->getTimestamp() > $margin
-            ? Recovery::absent()
-            : Recovery::inconclusive('the create may still be in flight');
+        return $found === [] ? Recovery::absent() : Recovery::inconclusive(self::SEVERAL);
     }
 }
