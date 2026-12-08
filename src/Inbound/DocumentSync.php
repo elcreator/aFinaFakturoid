@@ -16,6 +16,7 @@ use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Locks;
+use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -33,7 +34,8 @@ use Illuminate\Support\Facades\DB;
  *   value and stay in `fakturoid_documents`.
  * - **Payments** are sorted by PaymentIntents::classify() (rule 3): the package's own are bound, never captured;
  *   ones that cannot be told apart are the review IN_DOUBT_AMBIGUOUS; a removed or changed own payment is
- *   PAYMENT_REMOVED or PAYMENT_CHANGED; payments by others beyond the document's total are POSSIBLE_DUPLICATE_PAYMENT.
+ *   PAYMENT_REMOVED or PAYMENT_CHANGED; payments beyond the document's total are POSSIBLE_DUPLICATE_PAYMENT, again
+ *   whenever the overpaid sum changes.
  *   Nothing is captured here (FK08). A review is raised when its set of payments changes, not on every poll.
  */
 final class DocumentSync
@@ -47,6 +49,7 @@ final class DocumentSync
         private readonly ReviewQueue $reviews,
         private readonly DocumentStates $states,
         private readonly Clock $clock,
+        private readonly Settings $settings,
     ) {
     }
 
@@ -56,15 +59,26 @@ final class DocumentSync
     }
 
     /**
+     * A snapshot older than the one last applied (its `updated_at`) is refused, so a slow index read never undoes a
+     * newer webhook sync. One of the same version is refused too unless `$fresh`: a detail read just made (the job,
+     * the daily reconcile) may carry a payment that left `updated_at` alone.
+     *
      * @param array<string, mixed> $invoice the document as Fakturoid answered it: the detail, or a row of the index;
      *                                      payments are judged only when the answer lists them
-     * @return array{invoice_id: int, status: string, k44: list<string>, payments?: array<string, list<int>>, reviews: list<string>}
+     * @return array{invoice_id: int, status: string, k44: list<string>, payments?: array<string, list<int>>, reviews: list<string>}|array{invoice_id: int, skipped: string}
      */
-    public function apply(Connection $connection, InboundTarget $target, array $invoice): array
+    public function apply(Connection $connection, InboundTarget $target, array $invoice, bool $fresh = false): array
     {
-        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $target, $invoice): array {
+        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $target, $invoice, $fresh): array {
             Locks::hold($db, self::lockName($target));
             $state = $this->states->find($target->connectionId, $target->invoiceId) ?? [];
+            $stored = self::time($state['remote_updated_at'] ?? null);
+            $version = self::time($invoice['updated_at'] ?? null);
+
+            if ($stored !== null && ($version === null ? !$fresh : ($version < $stored || ($version == $stored && !$fresh)))) {
+                return ['invoice_id' => $target->invoiceId, 'skipped' => 'stale'];
+            }
+
             $current = IssuedInvoice::fromApi($invoice, $target->issued?->currency ?? '');
             $cancelled = self::time($invoice['cancelled_at'] ?? null) !== null || ($invoice['status'] ?? null) === 'cancelled';
             $status = $cancelled ? 'cancelled' : (is_string($invoice['status'] ?? null) && $invoice['status'] !== '' ? $invoice['status'] : 'open');
@@ -82,7 +96,7 @@ final class DocumentSync
             $payments = $state['payments'] ?? [];
 
             if (is_array($invoice['payments'] ?? null)) {
-                $payments = $this->payments($target, $invoice['payments'], $current, $payments, $receipt['reviews']);
+                $payments = $this->payments($connection, $target, $invoice['payments'], $current, $payments, $receipt['reviews']);
                 $receipt['payments'] = $payments;
             }
 
@@ -170,7 +184,7 @@ final class DocumentSync
      * @param list<string> $reviews
      * @return array<string, list<int>> the classes now
      */
-    private function payments(InboundTarget $target, array $listed, IssuedInvoice $current, array $previous, array &$reviews): array
+    private function payments(Connection $connection, InboundTarget $target, array $listed, IssuedInvoice $current, array $previous, array &$reviews): array
     {
         $currency = $current->currency !== '' ? $current->currency : ($target->issued?->currency ?? '');
         $payments = [];
@@ -183,11 +197,16 @@ final class DocumentSync
 
             $amount = $currency === '' ? null : Decimal::minor($payment['amount'] ?? null, $currency);
             $paidOn = is_string($payment['paid_on'] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $payment['paid_on']) === 1 ? $payment['paid_on'] : null;
-            $payments[] = ['id' => (int) $payment['id'], 'amount_minor' => $amount, 'paid_on' => $paidOn];
+            $payments[] = ['id' => (int) $payment['id'], 'amount_minor' => $amount, 'paid_on' => $paidOn,
+                'created_at' => is_string($payment['created_at'] ?? null) ? $payment['created_at'] : null];
             $paid += $amount ?? 0;
         }
 
-        $classes = $this->intents->classify($target->connectionId, $target->invoiceId, $currency, $payments);
+        // PaymentPoster's send window: the HTTP timeout plus the margin before a write counts as absent.
+        $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+        $classes = $this->intents->classify($target->connectionId, $target->invoiceId, $currency, $payments, $margin, $this->clock->now());
+        // The overpaid sum itself, so the review comes again when it changes, whoever's payment pushed it over.
+        $classes['overpaid'] = $current->totalMinor !== null && $paid > $current->totalMinor ? [$paid] : [];
         $new = static fn (string $class): bool => $classes[$class] !== [] && $classes[$class] !== ($previous[$class] ?? []);
         $details = static fn (string $class): array => ['invoice_id' => $target->invoiceId, 'document_id' => $target->documentId, 'payment_ids' => $classes[$class]];
 
@@ -203,7 +222,7 @@ final class DocumentSync
             $reviews[] = $this->raise($target, ReviewRequired::PAYMENT_CHANGED, $details('changed'));
         }
 
-        if ($new('foreign') && $current->totalMinor !== null && $paid > $current->totalMinor) {
+        if ($new('overpaid')) {
             $reviews[] = $this->raise($target, ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT, $details('foreign') + ['total_minor' => $current->totalMinor, 'paid_minor' => $paid]);
         }
 

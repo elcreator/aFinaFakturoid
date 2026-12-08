@@ -56,6 +56,17 @@ final class DocumentStates
         }
     }
 
+    /** Starts tracking a document as open, if it has no state yet; DocumentSync fills it in. */
+    public function track(InboundTarget $target): void
+    {
+        $now = Carbon::now();
+        $this->db()->table(self::TABLE)->insertOrIgnore([
+            'connection_id' => $target->connectionId, 'invoice_id' => $target->invoiceId, 'environment' => $target->environment, 'role' => $target->role,
+            'order_source' => $target->orderSource, 'order_local_id' => $target->orderLocalId, 'document_id' => $target->documentId,
+            'status' => 'open', 'payments' => '[]', 'created_at' => $now, 'updated_at' => $now,
+        ]);
+    }
+
     /** Documents of the connection Fakturoid may still change in a way that matters: unpaid, not cancelled. */
     public function openCount(string $connectionId, ?string $role = null): int
     {

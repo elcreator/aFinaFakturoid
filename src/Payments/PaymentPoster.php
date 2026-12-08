@@ -144,6 +144,9 @@ final class PaymentPoster
                     }
                 }
 
+                // Before the send, so the inbound side knows the window in which this payment may appear.
+                $this->intents->markSent($intent, $this->clock->now());
+
                 try {
                     return ['id' => (int) ($client->post("invoices/{$invoice->id}/payments.json", $body)->data['id'] ?? 0), 'adopted' => false];
                 } catch (PolicyRefused $e) {

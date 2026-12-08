@@ -82,7 +82,11 @@ All notable changes to this package are recorded here. The format follows
   minute. K44 gets delivery `sent` and lifecycle `cancelled` with Fakturoid's times; a changed, deleted or
   un-cancelled issued invoice is the review `DOCUMENT_CHANGED_AFTER_ISSUE`; payments are sorted by rule 3 (own,
   foreign, ambiguous) with the new reviews `PAYMENT_REMOVED`, `PAYMENT_CHANGED` and `POSSIBLE_DUPLICATE_PAYMENT`.
-  New table `fakturoid_documents`. A payment the inbound side binds first is not posted again.
+  New table `fakturoid_documents`. A payment the inbound side binds first is not posted again. The inbound side
+  binds a payment only to an intent that was sent, created within its send window (new columns `first_sent_at`
+  and `sent_at` of `fakturoid_payment_intents`); an older snapshot never overwrites a newer state; paid events
+  page on across runs; a connection's first polls seed documents issued before polling; `Poller::openDocumentCreated()`
+  pulls the next poll forward when a proforma is issued (FK07).
 - Fake: webhook CRUD, `events.json`, `events/paid.json`, an outbox of deliveries, merchant actions outside the API
   and the switches `webhook_retry_new_key`, `events_omit_related_objects`, `index_omits_payments`,
   `payments_keep_updated_at` and `webhooks_unapproved`.

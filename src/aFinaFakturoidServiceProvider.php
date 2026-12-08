@@ -174,6 +174,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(DocumentStates::class),
             $app->make(Clock::class),
+            $app->make(Settings::class),
         ));
         $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
             $app->make(ConnectionRepository::class),

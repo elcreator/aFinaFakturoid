@@ -283,7 +283,7 @@ final class FakeApi
 
     private function invoices(FakeRequest $request): FakeResponse
     {
-        $rows = array_filter($this->state($request)['invoices'], fn (array $i) => $this->matches($i, $request->query, ['custom_id', 'document_type', 'subject_id']));
+        $rows = array_filter($this->state($request)['invoices'], fn (array $i) => $this->matches($i, $request->query, ['custom_id', 'document_type', 'subject_id', 'status']));
         $page = $this->page($rows, $request->query);
 
         if ($this->fake->switchOn('index_omits_payments')) {

@@ -62,7 +62,8 @@ final class InboundJob implements JobHandlerInterface
         try {
             $invoice = $this->clients->forConnection($connection)->get("invoices/{$invoiceId}.json")->data;
 
-            return JobOutcome::succeeded($this->sync->apply($connection, $target, is_array($invoice) ? $invoice : []));
+            // A detail read just made: one job per document runs at a time, so the same version is applied again.
+            return JobOutcome::succeeded($this->sync->apply($connection, $target, is_array($invoice) ? $invoice : [], fresh: true));
         } catch (NotFound) {
             return JobOutcome::succeeded($this->sync->removed($target));
         } catch (RateLimited $e) {

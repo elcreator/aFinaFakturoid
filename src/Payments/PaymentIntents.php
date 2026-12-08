@@ -210,23 +210,37 @@ final class PaymentIntents
         });
     }
 
+    /** Notes that the intent's payment is about to be sent: the start of the window it may appear in. */
+    public function markSent(PaymentIntent $intent, \DateTimeInterface $at): void
+    {
+        $at = Carbon::instance($at);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['sent_at' => $at, 'updated_at' => Carbon::now()]);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNull('first_sent_at')->update(['first_sent_at' => $at]);
+    }
+
     /**
      * Sorts the payments Fakturoid lists on a document (inbound sync, rule 3) under the lock of the document's intent
-     * rows, and binds what is the package's own:
+     * rows, and binds what is the package's own, by PaymentPoster's rules:
      *
      * - a payment bound to an intent is `own`; `changed` when its amount or `paid_on` is no longer the intent's;
-     * - the other payments and the pending unbound intents are grouped by amount, currency and `paid_on`: a group
-     *   with no more payments than intents is bound pair by pair, oldest first (`own`); one without intents is
-     *   `foreign`; one with more payments than intents cannot be told apart and is `ambiguous`, nothing bound;
-     * - a payment without a readable amount is `ambiguous`;
+     * - another payment can only be an intent's if that intent is pending, unbound, of the same amount, currency and
+     *   `paid_on`, and was sent: its window runs from its first send to `$marginSeconds` after its last send. An
+     *   intent never sent binds nothing, and a payment recorded before the first send is not the intent's;
+     * - a payment that is the only one in the window of exactly one intent, whose window has passed, is bound (`own`);
+     * - one in a window that has not passed yet is `pending`: the write may still land, nothing is decided;
+     * - one in a passed window that cannot be told apart (several payments or intents, no `created_at`) is
+     *   `ambiguous`, nothing bound; a payment without a readable amount is `ambiguous` too;
+     * - every other payment is `foreign`;
      * - `removed`: payments bound to intents that the document no longer lists.
      *
-     * @param list<array{id: int, amount_minor: ?int, paid_on: ?string}> $payments
-     * @return array{own: list<int>, foreign: list<int>, ambiguous: list<int>, changed: list<int>, removed: list<int>}
+     * @param list<array{id: int, amount_minor: ?int, paid_on: ?string, created_at?: ?string}> $payments
+     * @return array{own: list<int>, foreign: list<int>, ambiguous: list<int>, pending: list<int>, changed: list<int>, removed: list<int>}
      */
-    public function classify(string $connectionId, int $documentId, string $currency, array $payments): array
+    public function classify(string $connectionId, int $documentId, string $currency, array $payments, int $marginSeconds = 150, ?\DateTimeInterface $now = null): array
     {
-        return $this->db()->transaction(function (ConnectionInterface $db) use ($connectionId, $documentId, $currency, $payments): array {
+        $now = ($now === null ? Carbon::now() : Carbon::instance($now))->getTimestamp();
+
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($connectionId, $documentId, $currency, $payments, $marginSeconds, $now): array {
             $rows = $db->table(self::TABLE)->where('connection_id', $connectionId)->where('document_id', $documentId)->lockForUpdate()->orderBy('id')->get();
             $bound = [];
 
@@ -236,7 +250,7 @@ final class PaymentIntents
                 }
             }
 
-            $out = ['own' => [], 'foreign' => [], 'ambiguous' => [], 'changed' => [], 'removed' => []];
+            $out = ['own' => [], 'foreign' => [], 'ambiguous' => [], 'pending' => [], 'changed' => [], 'removed' => []];
             $listed = [];
             $groups = [];
             usort($payments, static fn (array $a, array $b) => $a['id'] <=> $b['id']);
@@ -254,25 +268,59 @@ final class PaymentIntents
                 } elseif ($payment['amount_minor'] === null || $payment['paid_on'] === null) {
                     $out['ambiguous'][] = $payment['id'];
                 } else {
-                    $groups[$payment['amount_minor'] . '|' . $payment['paid_on']][] = $payment['id'];
+                    $groups[$payment['amount_minor'] . '|' . $payment['paid_on']][] = $payment;
                 }
             }
 
-            $now = Carbon::now();
+            $time = static fn (mixed $v): ?int => is_string($v) && $v !== '' && strtotime($v) !== false ? strtotime($v) : null;
+            $stamp = static fn (mixed $v): ?int => $v === null || $v === '' ? null : Carbon::parse((string) $v)->getTimestamp();
 
-            foreach ($groups as $key => $ids) {
+            foreach ($groups as $key => $group) {
                 [$amount, $paidOn] = explode('|', $key, 2);
-                $intents = $rows->filter(static fn (object $r) => $r->status === self::PENDING && $r->payment_id === null && (int) $r->amount_minor === (int) $amount
-                    && strtoupper((string) $r->currency) === strtoupper($currency) && substr((string) $r->paid_on, 0, 10) === $paidOn)->values();
+                $windows = [];
 
-                if ($intents->isEmpty()) {
-                    array_push($out['foreign'], ...$ids);
-                } elseif (count($ids) > $intents->count()) {
-                    array_push($out['ambiguous'], ...$ids);
-                } else {
-                    foreach ($ids as $i => $id) {
-                        $db->table(self::TABLE)->where('id', $intents[$i]->id)->update(['payment_id' => $id, 'status' => self::POSTED, 'updated_at' => $now]);
+                foreach ($rows as $r) {
+                    if ($r->status === self::PENDING && $r->payment_id === null && $r->sent_at !== null && (int) $r->amount_minor === (int) $amount
+                        && strtoupper((string) $r->currency) === strtoupper($currency) && substr((string) $r->paid_on, 0, 10) === $paidOn) {
+                        $sent = (int) $stamp($r->sent_at);
+                        $windows[(int) $r->id] = ['from' => (int) $stamp($r->first_sent_at ?? $r->sent_at), 'until' => $sent + $marginSeconds, 'passed' => $now > $sent + $marginSeconds];
+                    }
+                }
+
+                if ($windows === []) {
+                    array_push($out['foreign'], ...array_column($group, 'id'));
+
+                    continue;
+                }
+
+                // Which windows each payment falls in; a payment without created_at may be in any of them.
+                $in = [];
+
+                foreach ($group as $payment) {
+                    $created = $time($payment['created_at'] ?? null);
+                    $in[$payment['id']] = array_keys(array_filter($windows, static fn (array $w) => $created === null || ($created >= $w['from'] && $created <= $w['until'])));
+                }
+
+                foreach ($group as $payment) {
+                    $id = $payment['id'];
+                    $intents = $in[$id];
+
+                    if ($intents === []) {
+                        $out['foreign'][] = $id;
+
+                        continue;
+                    }
+
+                    $sole = count($intents) === 1 && $time($payment['created_at'] ?? null) !== null
+                        && count(array_filter($in, static fn (array $ids) => in_array($intents[0], $ids, true))) === 1;
+
+                    if (!array_reduce($intents, static fn (bool $all, int $intent) => $all && $windows[$intent]['passed'], true)) {
+                        $out['pending'][] = $id;
+                    } elseif ($sole) {
+                        $db->table(self::TABLE)->where('id', $intents[0])->update(['payment_id' => $id, 'status' => self::POSTED, 'updated_at' => Carbon::now()]);
                         $out['own'][] = $id;
+                    } else {
+                        $out['ambiguous'][] = $id;
                     }
                 }
             }

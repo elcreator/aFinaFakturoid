@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFinaFakturoid\Console\PollCommand;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Inbound\InboundJob;
 use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
 use Elcreator\aFinaFakturoid\Inbound\Poller;
@@ -301,6 +303,82 @@ it('polls nothing and syncs nothing while the package is disabled', function () 
         ->and($s['poller']->due($this->connection))->toBeFalse()
         ->and(json_decode((string) $job->result, true))->toMatchArray(['skipped' => 'disabled'])
         ->and(count($this->fake->calls()))->toBe($calls);
+});
+
+it('seeds documents issued before polling began once, so the daily reconcile reads them', function () {
+    $this->fake->switch('index_omits_payments');
+    $this->fake->switch('payments_keep_updated_at');
+    $receipt = ($this->issue)();
+    // Polling starts three days later: updated_since (a day back) no longer finds the invoice.
+    fakturoidTravel($this->fake, 3 * 86400);
+
+    $first = $this->s['poller']->run($this->connection);
+    fakturoidWork($this->s);
+    $cursor = ($this->cursor)();
+    $this->fake->merchant()->pay($receipt['invoice_id'], 50.0);
+    fakturoidTravel($this->fake, 86400 + 60);
+    $next = $this->s['poller']->run($this->connection);
+    fakturoidWork($this->s);
+    $state = $this->s['states']->find($this->connection->id(), $receipt['invoice_id']);
+
+    expect($first['seeded'])->toBe([$receipt['invoice_id']])
+        ->and($cursor['seed'])->toBeNull()
+        ->and($cursor['seeded_at'])->toBe('2026-12-11T10:00:00+00:00')
+        ->and($next['seeded'])->toBe([])
+        ->and($next['queued'])->toContain($receipt['invoice_id'])
+        ->and($state['status'])->toBe('open')
+        ->and($state['payments']['foreign'])->toHaveCount(1);
+});
+
+it('reads every page of paid events sharing one time over successive runs, from the page it stopped at', function () {
+    $receipt = ($this->issue)();
+    $count = (Poller::PAGES_PER_RUN + 1) * Poller::PAGE_SIZE + 5;
+
+    // All at the same second; only the last names an invoice of the package.
+    for ($i = 1; $i < $count; $i++) {
+        $this->fake->webhooks()->emit('demo-shop', 'invoice_paid', ['id' => 900000 + $i, 'number' => 'X' . $i]);
+    }
+
+    $this->fake->webhooks()->emit('demo-shop', 'invoice_paid', ['id' => $receipt['invoice_id'], 'number' => 'ours']);
+    $first = $this->s['poller']->run($this->connection);
+    $middle = ($this->cursor)();
+    $second = $this->s['poller']->run($this->connection);
+    $done = ($this->cursor)();
+
+    expect($first['events'])->toBe(Poller::PAGES_PER_RUN * Poller::PAGE_SIZE)
+        ->and($first['queued'])->not->toContain($receipt['invoice_id'])
+        ->and($middle['paid_scan']['page'])->toBe(Poller::PAGES_PER_RUN + 1)
+        ->and($middle['paid_since'])->toBe('2026-12-07T10:00:00+00:00')
+        ->and($middle['next_at'])->toBe('2026-12-08T10:01:00+00:00')
+        ->and($second['events'])->toBe($count - Poller::PAGES_PER_RUN * Poller::PAGE_SIZE)
+        ->and($second['queued'])->toContain($receipt['invoice_id'])
+        ->and($done['paid_scan'])->toBeNull()
+        ->and($done['paid_since'])->toBe('2026-12-08T10:00:00+00:00');
+});
+
+it('tracks a newly issued proforma and pulls the next poll forward to the quota pace, unless a webhook tells', function () {
+    ($this->issue)();
+    $this->s['poller']->run($this->connection);
+    $daily = ($this->cursor)()['next_at'];
+    $snapshot = $this->s['orders']->put(fakturoidOrder(['localId' => '1002', 'total' => 12100]));
+    $proforma = $this->s['client']->post('invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake), ['document_type' => 'proforma', 'custom_id' => 'p-1002']))->data;
+    $this->s['references']->attach(new ReferenceBinding($this->s['orderRefs']->query($this->connection, $snapshot, OrderReferences::ROLE_PROFORMA), (string) $proforma['id'], []));
+
+    $this->s['poller']->openDocumentCreated($this->connection, $proforma['id']);
+    $pulled = ($this->cursor)()['next_at'];
+    $this->s['poller']->openDocumentCreated($this->connection, $proforma['id']);
+    $again = ($this->cursor)()['next_at'];
+    $expected = $this->fake->now()->modify('+' . $this->s['quota']->pollInterval($this->connection) . ' minutes')->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:sP');
+    $state = $this->s['states']->find($this->connection->id(), $proforma['id']);
+    $this->s['checkpoints']->locked(Poller::scope($this->connection), fn ($c) => ['next_at' => $daily] + $c->cursor);
+    $this->s['webhooks']->install($this->connection, 'https://shop.example/afina/webhooks/' . $this->connection->publicId());
+    $this->s['poller']->openDocumentCreated($this->s['repo']->get($this->connection->id()), $proforma['id']);
+
+    expect($daily)->toBe('2026-12-09T10:00:00+00:00')
+        ->and($state)->toMatchArray(['role' => 'proforma', 'status' => 'open'])
+        ->and($pulled)->toBe($expected)
+        ->and($again)->toBe($pulled)
+        ->and(($this->cursor)()['next_at'])->toBe($daily);
 });
 
 function fakturoidPollRuntime(): \Elcreator\aFina\Jobs\JobRuntime

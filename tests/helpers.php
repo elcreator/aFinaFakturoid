@@ -670,7 +670,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['targets'] = new \Elcreator\aFinaFakturoid\Inbound\InboundTargets($s['references']);
     $s['inboundQueue'] = new \Elcreator\aFinaFakturoid\Inbound\InboundQueue($s['queue']);
     $s['states'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentStates();
-    $s['sync'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentSync($s['registry'], $s['queries'], $s['intents'], $s['reviews'], $s['states'], $s['clock']);
+    $s['sync'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentSync($s['registry'], $s['queries'], $s['intents'], $s['reviews'], $s['states'], $s['clock'], $s['settings']);
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync']);
     $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
     $s['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock']);

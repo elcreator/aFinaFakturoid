@@ -18,8 +18,12 @@ use Elcreator\aFinaFakturoid\Support\Clock;
 /**
  * Polls one connection (spec §16.2), on every plan: webhooks may be missing, unapproved or lost.
  *
+ * 0. Once per connection, the seed: the index of unsettled documents (`status` of SEED_STATUSES) finds what the
+ *    package issued before polling began, so the daily reconcile reads those too. The kernel has no listing of a
+ *    connection's references (KR-41); the index stands in for it. Resumable, PAGES_PER_RUN pages a run.
  * 1. `events/paid.json?since=` (2 minutes of overlap): invoices the events name and the package issued get the job
- *    `fakturoid.inbound`.
+ *    `fakturoid.inbound`. `since` holds still while the pages of one pass are read, over several runs if need be,
+ *    and moves to the latest event only after the last page.
  * 2. The invoice index `invoices.json?updated_since=` only when it can find something the events did not: events
  *    without the invoice they are about, open proformas of the package, a scan left unfinished, or the daily
  *    reconcile. Documents of the package are synced from the index rows (DocumentSync); rows without `payments`
@@ -29,7 +33,8 @@ use Elcreator\aFinaFakturoid\Support\Clock;
  * The cursor (`afinafakturoid/<connection>/poll`, `invoices`) holds Fakturoid's own times, never local ones, and
  * moves only after the jobs and syncs it stands for are committed; a run that finds the revision moved meanwhile
  * leaves it alone. No database lock is held across a request. `next_at` sets the pace: the quota's interval while
- * the package has open proformas and no webhook, else once a day; FAILURE_MINUTES after a failed run.
+ * the package has open proformas and no webhook, else once a day; FAILURE_MINUTES after a failed run; a minute
+ * while pages wait. openDocumentCreated() pulls it forward when a document to watch is issued.
  */
 final class Poller
 {
@@ -48,6 +53,9 @@ final class Poller
 
     /** Open documents read again by the daily reconcile, the longest unsynced first. */
     public const RECONCILE_BATCH = 20;
+
+    /** Statuses of the documents the seed looks for: those still waiting for a payment. */
+    public const SEED_STATUSES = ['open', 'sent', 'overdue'];
 
     public function __construct(
         private readonly FakturoidClients $clients,
@@ -99,11 +107,16 @@ final class Poller
         $revision = $checkpoint?->revision ?? 0;
         $now = $this->clock->now();
         $start = self::format($now->modify('-1 day'));
-        $cursor = ($checkpoint?->cursor ?? []) + ['paid_since' => $start, 'updated_since' => $start, 'scan' => null, 'reconciled_at' => null];
-        $receipt = ['events' => 0, 'queued' => [], 'synced' => [], 'pages' => 0];
+        $cursor = ($checkpoint?->cursor ?? []) + ['paid_since' => $start, 'paid_scan' => null, 'updated_since' => $start, 'scan' => null, 'reconciled_at' => null, 'seed' => ['status' => 0, 'page' => 1], 'seeded_at' => null];
+        $receipt = ['events' => 0, 'queued' => [], 'synced' => [], 'pages' => 0, 'seeded' => []];
 
         try {
             $client = $this->clients->forConnection($connection);
+
+            if ($cursor['seeded_at'] === null) {
+                $cursor = $this->seed($connection, $client, $cursor, $receipt);
+            }
+
             [$cursor, $unnamed] = $this->paidEvents($connection, $client, $cursor, $receipt);
             $reconcile = self::time($cursor['reconciled_at']) === null || self::time($cursor['reconciled_at']) <= $now->modify('-1 day');
             $scan = $cursor['scan'] !== null || $unnamed || $reconcile || $this->states->openCount($connection->id(), 'proforma') > 0;
@@ -127,9 +140,44 @@ final class Poller
             return ['skipped' => 'polled_elsewhere'] + $receipt;
         }
 
-        $cursor['next_at'] = self::format($cursor['scan'] !== null ? $now->modify('+1 minute') : $now->modify('+' . $this->interval($connection) . ' minutes'));
+        $pending = $cursor['scan'] !== null || $cursor['paid_scan'] !== null || $cursor['seeded_at'] === null;
+        $cursor['next_at'] = self::format($pending ? $now->modify('+1 minute') : $now->modify('+' . $this->interval($connection) . ' minutes'));
 
         return $this->save($scope, $revision, static fn () => $cursor, $receipt);
+    }
+
+    /**
+     * A document the package must watch for a payment was issued (a proforma, FK07: call this once its reference
+     * is attached): it is tracked at once, and a poll the quota's pace wants sooner than `next_at` is pulled forward.
+     */
+    public function openDocumentCreated(Connection $connection, int $invoiceId): void
+    {
+        $target = $this->targets->find($connection, $invoiceId);
+
+        if ($target === null) {
+            return;
+        }
+
+        $this->states->track($target);
+
+        if (!$this->enabled() || !$connection->pollsLocally()) {
+            return;
+        }
+
+        $interval = $this->interval($connection);
+        $at = $this->clock->now()->modify('+' . $interval . ' minutes');
+        $next = self::time($this->checkpoints->get(self::scope($connection))?->cursor['next_at'] ?? null);
+
+        // Never polled, or due sooner anyway: nothing to pull.
+        if ($interval >= self::DAY_MINUTES || $next === null || $next <= $at) {
+            return;
+        }
+
+        $this->checkpoints->locked(self::scope($connection), static function (Checkpoint $c) use ($at): ?array {
+            $next = self::time($c->cursor['next_at'] ?? null);
+
+            return $next === null || $next <= $at ? null : ['next_at' => self::format($at)] + $c->cursor;
+        });
     }
 
     /** Minutes to the next poll: the quota's pace while proformas wait and no webhook tells, else a day. */
@@ -150,12 +198,16 @@ final class Poller
     private function paidEvents(Connection $connection, FakturoidClient $client, array $cursor, array &$receipt): array
     {
         $since = self::time($cursor['paid_since']) ?? $this->clock->now();
-        $latest = $since;
+        // A pass left unfinished goes on from its page, with its `since`: pages of a fixed `since` do not shift.
+        $pass = is_array($cursor['paid_scan']) ? $cursor['paid_scan']
+            : ['since' => self::format($since->modify('-' . self::OVERLAP_SECONDS . ' seconds')), 'page' => 1, 'latest' => self::format($since)];
+        $latest = self::time($pass['latest']) ?? $since;
         $ids = [];
         $unnamed = false;
+        $done = false;
 
-        for ($page = 1; $page <= self::PAGES_PER_RUN; $page++) {
-            $events = $client->get('events/paid.json', ['since' => self::format($since->modify('-' . self::OVERLAP_SECONDS . ' seconds')), 'page' => $page])->data;
+        for ($i = 0; $i < self::PAGES_PER_RUN; $i++) {
+            $events = $client->get('events/paid.json', ['since' => $pass['since'], 'page' => (int) $pass['page']])->data;
             $events = is_array($events) ? array_values(array_filter($events, 'is_array')) : [];
 
             foreach ($events as $event) {
@@ -175,8 +227,12 @@ final class Poller
             }
 
             if (count($events) < self::PAGE_SIZE) {
+                $done = true;
+
                 break;
             }
+
+            $pass['page'] = (int) $pass['page'] + 1;
         }
 
         foreach ($this->targets->many($connection, $ids) as $invoiceId => $target) {
@@ -184,7 +240,12 @@ final class Poller
             $receipt['queued'][] = $invoiceId;
         }
 
-        $cursor['paid_since'] = self::format($latest);
+        if ($done) {
+            $cursor['paid_since'] = self::format($latest);
+            $cursor['paid_scan'] = null;
+        } else {
+            $cursor['paid_scan'] = ['latest' => self::format($latest)] + $pass;
+        }
 
         return [$cursor, $unnamed];
     }
@@ -217,9 +278,11 @@ final class Poller
                     continue;
                 }
 
-                if (is_array($row['payments'] ?? null)) {
-                    $this->sync->apply($connection, $target, $row);
+                // A row no newer than the state is skipped by apply(); it is not counted, so the reconcile still reads it.
+                if (is_array($row['payments'] ?? null) && !isset($this->sync->apply($connection, $target, $row)['skipped'])) {
                     $receipt['synced'][] = $target->invoiceId;
+                } elseif (is_array($row['payments'] ?? null) || in_array($target->invoiceId, $receipt['queued'], true)) {
+                    continue;
                 } elseif (($this->states->find($connection->id(), $target->invoiceId)['remote_updated_at'] ?? null) !== ($row['updated_at'] ?? null)) {
                     $this->queue->enqueue($connection, $target->invoiceId);
                     $receipt['queued'][] = $target->invoiceId;
@@ -233,7 +296,7 @@ final class Poller
                 if ($scan['reconcile']) {
                     // What the index cannot show (a payment that left updated_at alone) is read from each open document.
                     foreach ($this->states->open($connection->id(), self::RECONCILE_BATCH) as $invoiceId) {
-                        if (!in_array($invoiceId, $receipt['synced'], true)) {
+                        if (!in_array($invoiceId, $receipt['synced'], true) && !in_array($invoiceId, $receipt['queued'], true)) {
                             $this->queue->enqueue($connection, $invoiceId);
                             $receipt['queued'][] = $invoiceId;
                         }
@@ -249,6 +312,51 @@ final class Poller
         }
 
         $cursor['scan'] = ['max' => self::format($max)] + $scan;
+
+        return $cursor;
+    }
+
+    /**
+     * The seed pass: documents of the package still waiting for a payment that have no state yet get one, from the
+     * row when it lists payments, else from the job. Each status in turn, PAGES_PER_RUN pages a run.
+     *
+     * @param array<string, mixed> $cursor
+     * @param array<string, mixed> $receipt
+     * @return array<string, mixed> the cursor
+     */
+    private function seed(Connection $connection, FakturoidClient $client, array $cursor, array &$receipt): array
+    {
+        $seed = is_array($cursor['seed']) ? $cursor['seed'] : ['status' => 0, 'page' => 1];
+
+        for ($i = 0; $i < self::PAGES_PER_RUN && isset(self::SEED_STATUSES[(int) $seed['status']]); $i++) {
+            $rows = $client->get('invoices.json', ['status' => self::SEED_STATUSES[(int) $seed['status']], 'page' => (int) $seed['page']])->data;
+            $rows = is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
+            $targets = $this->targets->many($connection, array_map(static fn (array $r) => (int) ($r['id'] ?? 0), $rows));
+
+            foreach ($rows as $row) {
+                $target = $targets[(int) ($row['id'] ?? 0)] ?? null;
+
+                if ($target === null || $this->states->find($connection->id(), $target->invoiceId) !== null) {
+                    continue;
+                }
+
+                if (is_array($row['payments'] ?? null)) {
+                    $this->sync->apply($connection, $target, $row);
+                    $receipt['synced'][] = $target->invoiceId;
+                } else {
+                    $this->states->track($target);
+                    $this->queue->enqueue($connection, $target->invoiceId);
+                    $receipt['queued'][] = $target->invoiceId;
+                }
+
+                $receipt['seeded'][] = $target->invoiceId;
+            }
+
+            $seed = count($rows) < self::PAGE_SIZE ? ['status' => (int) $seed['status'] + 1, 'page' => 1] : ['page' => (int) $seed['page'] + 1] + $seed;
+        }
+
+        $cursor['seed'] = isset(self::SEED_STATUSES[(int) $seed['status']]) ? $seed : null;
+        $cursor['seeded_at'] = $cursor['seed'] === null ? self::format($this->clock->now()) : null;
 
         return $cursor;
     }

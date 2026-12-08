@@ -149,6 +149,31 @@ it('skips a document the package does not reference, and retries while Fakturoid
         ->and(strtotime((string) $job->available_at) - $this->fake->now()->getTimestamp())->toBeGreaterThanOrEqual(39);
 });
 
+it('refuses a snapshot older than the state, and one of the same version unless just read', function () {
+    $receipt = ($this->issue)();
+    $invoiceId = $receipt['invoice_id'];
+    $target = $this->s['targets']->find($this->connection, $invoiceId);
+    $old = $this->fake->record('invoices', $invoiceId);
+    fakturoidTravel($this->fake, 600);
+    $this->fake->merchant()->send($invoiceId);
+    $new = $this->fake->record('invoices', $invoiceId);
+
+    $applied = $this->s['sync']->apply($this->connection, $target, $new);
+    $older = $this->s['sync']->apply($this->connection, $target, $old, fresh: true);
+    $same = $this->s['sync']->apply($this->connection, $target, $new);
+    $reread = $this->s['sync']->apply($this->connection, $target, $new, fresh: true);
+    $state = ($this->state)($invoiceId);
+
+    expect($new['updated_at'])->not->toBe($old['updated_at'])
+        ->and($applied['k44'])->toBe(['delivery:sent'])
+        ->and($older)->toBe(['invoice_id' => $invoiceId, 'skipped' => 'stale'])
+        ->and($same)->toBe(['invoice_id' => $invoiceId, 'skipped' => 'stale'])
+        ->and($reread)->toHaveKey('k44')
+        ->and($state['status'])->toBe('sent')
+        ->and($state['sent_at'])->toBe($new['sent_at'])
+        ->and($state['remote_updated_at'])->toBe($new['updated_at']);
+});
+
 // ---- Payments (rule 3) ---------------------------------------------------------------------------------------
 
 it('takes the package\'s own bound payment as its own, with no review', function () {
@@ -169,12 +194,17 @@ it('binds a pending own payment met before the answer, and the poster then sends
     $first = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured(['eventId' => '0192a4f0-0000-7000-8000-0000000000e1']));
     $invoice = array_values(array_filter($this->fake->records('invoices'), static fn ($i) => $i['document_type'] === 'invoice'))[0];
     $pending = DB::table(PaymentIntents::TABLE)->value('status');
+    $early = ($this->sync)($invoice['id']);
+    // Bound only once the send window has passed: until then our write and another may both still land.
+    fakturoidTravel($this->fake, 151);
 
     $synced = ($this->sync)($invoice['id']);
     $posts = count($this->fake->calls('POST', "accounts/demo-shop/invoices/{$invoice['id']}/payments.json"));
     $again = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured(['eventId' => '0192a4f0-0000-7000-8000-0000000000e1']));
 
     expect($pending)->toBe('pending')
+        ->and($early['payments']['pending'])->toBe([$invoice['payments'][0]['id']])
+        ->and($early['reviews'])->toBe([])
         ->and($synced['payments']['own'])->toBe([$invoice['payments'][0]['id']])
         ->and($synced['reviews'])->toBe([])
         ->and(DB::table(PaymentIntents::TABLE)->get()->map(fn ($r) => [$r->status, (int) $r->payment_id])->all())->toBe([['posted', $invoice['payments'][0]['id']]])
@@ -186,9 +216,11 @@ it('binds a pending own payment met before the answer, and the poster then sends
 it('binds nothing when payments of the same amount and day cannot be told apart, and asks a person', function () {
     $receipt = ($this->issue)();
     DB::table(PaymentIntents::TABLE)->insert(['connection_id' => $this->connection->id(), 'environment' => 'live', 'document_id' => $receipt['invoice_id'], 'amount_minor' => 6050,
-        'currency' => 'CZK', 'paid_on' => '2026-12-08', 'fact_ref' => 'fact-x', 'operation_key' => 'op-x', 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
+        'currency' => 'CZK', 'paid_on' => '2026-12-08', 'fact_ref' => 'fact-x', 'operation_key' => 'op-x', 'status' => 'pending',
+        'first_sent_at' => now(), 'sent_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
     $this->fake->merchant()->pay($receipt['invoice_id'], 60.5);
     $this->fake->merchant()->pay($receipt['invoice_id'], 60.5);
+    fakturoidTravel($this->fake, 600);
 
     $result = ($this->sync)($receipt['invoice_id']);
     $again = ($this->sync)($receipt['invoice_id']);
@@ -198,6 +230,35 @@ it('binds nothing when payments of the same amount and day cannot be told apart,
         ->and($result['reviews'])->toBe([ReviewRequired::IN_DOUBT_AMBIGUOUS])
         ->and($again['reviews'])->toBe([])
         ->and(DB::table(PaymentIntents::TABLE)->value('payment_id'))->toBeNull();
+});
+
+it('keeps an equal payment made before our send foreign, and the poster still posts its own', function () {
+    $receipt = ($this->issue)();
+    $invoiceId = $receipt['invoice_id'];
+    // Paid by hand for half the order, the amount and day our capture will have.
+    $foreign = $this->fake->merchant()->pay($invoiceId, 60.5);
+    fakturoidTravel($this->fake, 300);
+    $during = null;
+    $ours = null;
+    // While our payment is on its way, a webhook sync meets the earlier payment and our pending, sent intent.
+    $this->fake->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', function ($request) use (&$during, &$ours, $invoiceId) {
+        $target = $this->s['targets']->find($this->connection, $invoiceId);
+        $during = $this->s['sync']->apply($this->connection, $target, $this->fake->record('invoices', $invoiceId), fresh: true);
+        $ours = $this->fake->merchant()->pay($invoiceId, 60.5);
+
+        return \Elcreator\aFinaFakturoid\Testing\FakeResponse::json(201, ['id' => $ours]);
+    });
+
+    $delivered = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured(['amount' => 6050]));
+    fakturoidTravel($this->fake, 600);
+    $after = ($this->sync)($invoiceId);
+
+    expect($during['payments']['foreign'])->toBe([$foreign])
+        ->and($during['payments']['own'])->toBe([])
+        ->and($delivered->receipt['payment_id'] ?? null)->toBe($ours)
+        ->and(count($this->fake->calls('POST', "accounts/demo-shop/invoices/{$invoiceId}/payments.json")))->toBe(1)
+        ->and(DB::table(PaymentIntents::TABLE)->get()->map(fn ($r) => [$r->status, (int) $r->payment_id])->all())->toBe([['posted', $ours]])
+        ->and($after['payments'])->toMatchArray(['own' => [$ours], 'foreign' => [$foreign], 'ambiguous' => []]);
 });
 
 it('records payments made by others, and flags them when the document holds more than its total', function () {
@@ -215,6 +276,25 @@ it('records payments made by others, and flags them when the document holds more
         ->and($result['reviews'])->toBe([ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT])
         ->and($again['reviews'])->toBe([])
         ->and($review->details)->toMatchArray(['payment_ids' => [$extra], 'total_minor' => 12100, 'paid_minor' => 24200]);
+});
+
+it('flags an overpayment when our payment pushes a foreign one over the total, once per overpaid sum', function () {
+    $receipt = ($this->issue)();
+    $invoiceId = $receipt['invoice_id'];
+    $foreign = $this->fake->merchant()->pay($invoiceId, 100.0);
+    $below = ($this->sync)($invoiceId);
+
+    $delivered = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured());
+    $over = ($this->sync)($invoiceId);
+    $again = ($this->sync)($invoiceId);
+    $review = ($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)[0];
+
+    expect($below['payments']['foreign'])->toBe([$foreign])
+        ->and($below['reviews'])->toBe([])
+        ->and($over['payments'])->toMatchArray(['own' => [$delivered->receipt['payment_id']], 'foreign' => [$foreign], 'overpaid' => [22100]])
+        ->and($over['reviews'])->toBe([ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT])
+        ->and($again['reviews'])->toBe([])
+        ->and($review->details)->toMatchArray(['payment_ids' => [$foreign], 'total_minor' => 12100, 'paid_minor' => 22100]);
 });
 
 it('flags an own payment removed or changed in Fakturoid', function () {
@@ -236,21 +316,47 @@ it('flags an own payment removed or changed in Fakturoid', function () {
 });
 
 it('classifies pairs by amount, currency and day, oldest first, under the intent lock', function () {
-    $insert = fn (string $key, int $amount, string $day) => DB::table(PaymentIntents::TABLE)->insert(['connection_id' => 'c1', 'environment' => 'live', 'document_id' => 7,
-        'amount_minor' => $amount, 'currency' => 'CZK', 'paid_on' => $day, 'fact_ref' => $key, 'operation_key' => $key, 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
-    $insert('a', 100, '2026-12-08');
-    $insert('b', 100, '2026-12-08');
-    $insert('c', 300, '2026-12-08');
+    $insert = fn (string $key, int $amount, string $day, string $sent) => DB::table(PaymentIntents::TABLE)->insert(['connection_id' => 'c1', 'environment' => 'live', 'document_id' => 7,
+        'amount_minor' => $amount, 'currency' => 'CZK', 'paid_on' => $day, 'fact_ref' => $key, 'operation_key' => $key, 'status' => 'pending',
+        'first_sent_at' => $sent, 'sent_at' => $sent, 'created_at' => '2026-12-08 09:00:00', 'updated_at' => now()]);
+    $insert('a', 100, '2026-12-08', '2026-12-08 09:00:00');
+    $insert('b', 100, '2026-12-08', '2026-12-08 09:30:00');
+    $insert('c', 300, '2026-12-08', '2026-12-08 09:00:00');
 
     $classes = $this->s['intents']->classify('c1', 7, 'CZK', [
-        ['id' => 12, 'amount_minor' => 100, 'paid_on' => '2026-12-08'],
-        ['id' => 11, 'amount_minor' => 100, 'paid_on' => '2026-12-08'],
-        ['id' => 13, 'amount_minor' => 300, 'paid_on' => '2026-12-09'],
-        ['id' => 14, 'amount_minor' => null, 'paid_on' => '2026-12-08'],
-    ]);
+        ['id' => 12, 'amount_minor' => 100, 'paid_on' => '2026-12-08', 'created_at' => '2026-12-08T09:30:05+00:00'],
+        ['id' => 11, 'amount_minor' => 100, 'paid_on' => '2026-12-08', 'created_at' => '2026-12-08T09:00:05+00:00'],
+        ['id' => 13, 'amount_minor' => 300, 'paid_on' => '2026-12-09', 'created_at' => '2026-12-08T09:00:05+00:00'],
+        ['id' => 14, 'amount_minor' => null, 'paid_on' => '2026-12-08', 'created_at' => '2026-12-08T09:00:05+00:00'],
+    ], 150, new DateTimeImmutable('2026-12-08T10:00:00Z'));
 
-    expect($classes)->toBe(['own' => [11, 12], 'foreign' => [13], 'ambiguous' => [14], 'changed' => [], 'removed' => []])
+    expect($classes)->toBe(['own' => [11, 12], 'foreign' => [13], 'ambiguous' => [14], 'pending' => [], 'changed' => [], 'removed' => []])
         ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('payment_id')->all())->toBe([11, 12, null]);
+});
+
+it('binds a payment only to an intent that was sent, within its send window, as the sole candidate', function () {
+    $insert = fn (string $key, ?string $sent) => DB::table(PaymentIntents::TABLE)->insert(['connection_id' => 'c2', 'environment' => 'live', 'document_id' => 8,
+        'amount_minor' => 100, 'currency' => 'CZK', 'paid_on' => '2026-12-08', 'fact_ref' => $key, 'operation_key' => $key, 'status' => 'pending',
+        'first_sent_at' => $sent, 'sent_at' => $sent, 'created_at' => '2026-12-08 09:00:00', 'updated_at' => now()]);
+    $payment = fn (int $id, ?string $at) => ['id' => $id, 'amount_minor' => 100, 'paid_on' => '2026-12-08', 'created_at' => $at];
+    $classify = fn (array $payments, string $now = '2026-12-08T10:00:00Z') => $this->s['intents']->classify('c2', 8, 'CZK', $payments, 150, new DateTimeImmutable($now));
+    $insert('never', null);
+
+    $unsent = $classify([$payment(21, '2026-12-08T09:10:00+00:00')]);
+    DB::table(PaymentIntents::TABLE)->where('operation_key', 'never')->update(['first_sent_at' => '2026-12-08 09:20:00', 'sent_at' => '2026-12-08 09:20:00']);
+    $before = $classify([$payment(21, '2026-12-08T09:10:00+00:00')]);
+    $after = $classify([$payment(22, '2026-12-08T09:24:00+00:00')]);
+    $open = $classify([$payment(23, '2026-12-08T09:20:10+00:00')], '2026-12-08T09:21:00Z');
+    $twice = $classify([$payment(23, '2026-12-08T09:20:10+00:00'), $payment(24, '2026-12-08T09:21:00+00:00')]);
+    $unknown = $classify([$payment(25, null)]);
+
+    expect($unsent['foreign'])->toBe([21])
+        ->and($before['foreign'])->toBe([21])
+        ->and($after['foreign'])->toBe([22])
+        ->and($open['pending'])->toBe([23])
+        ->and($twice['ambiguous'])->toBe([23, 24])
+        ->and($unknown['ambiguous'])->toBe([25])
+        ->and(DB::table(PaymentIntents::TABLE)->where('document_id', 8)->value('payment_id'))->toBeNull();
 });
 
 it('takes a payment bound by the inbound side between the check and a 403 already_paid as its own', function () {
