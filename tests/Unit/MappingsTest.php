@@ -138,6 +138,30 @@ it('picks the payment method by method code, then kind, then wildcard, then the 
         ->and($mappings->paymentMethod($this->cz, $order(null)))->toBe(['payment_method' => 'custom', 'custom_payment_method' => 'Other']);
 });
 
+it('prefers a mapping of the order source over the connection-wide one, key by key, then the wildcard, then the default', function () {
+    $mappings = new FakturoidMappings(new MappingRepository(), $this->s['settings']);
+    $put = fn (string $domain, string $key, array $value, string $source = '') => (new MappingRepository())->put(
+        new \Elcreator\aFina\Mappings\MappingChange($domain, $key, $value, $this->cz->id(), 'live', $source));
+    $card = fn (string $source) => fakturoidOrder(['source' => $source, 'paymentMethod' => new PaymentMethod('stripe-card', PaymentMethod::CARD)]);
+
+    $put('fakturoid.language', 'sk', ['language' => 'sk']);
+    $put('fakturoid.language', 'sk', ['language' => 'en'], 'b2b');
+    $put('fakturoid.language', '*', ['language' => 'de'], 'b2b');
+    $put('fakturoid.payment_method', 'stripe-card', ['payment_method' => 'paypal'], 'b2b');
+    $put('fakturoid.payment_method', 'kind:card', ['payment_method' => 'bank']);
+    $put('fakturoid.item', 'sku:FLT-100', ['inventory_item_id' => 702], 'b2b');
+
+    expect($mappings->language($this->cz, 'sk', 'b2b'))->toBe('en')
+        ->and($mappings->language($this->cz, 'sk', 'shop'))->toBe('sk')
+        ->and($mappings->language($this->cz, 'sk'))->toBe('sk')
+        ->and($mappings->language($this->cz, 'pl', 'b2b'))->toBe('de')
+        ->and($mappings->language($this->cz, 'pl', 'shop'))->toBeNull()
+        ->and($mappings->paymentMethod($this->cz, $card('b2b')))->toBe(['payment_method' => 'paypal'])
+        ->and($mappings->paymentMethod($this->cz, $card('shop')))->toBe(['payment_method' => 'bank'])
+        ->and($mappings->inventoryItemId($this->cz, 'FLT-100', 'b2b'))->toBe(702)
+        ->and($mappings->inventoryItemId($this->cz, 'FLT-100', 'shop'))->toBeNull();
+});
+
 it('refuses a broken stored value on use as MAPPING_INVALID naming the key', function () {
     fakturoidMapping($this->cz, 'fakturoid.language', '*', ['language' => 'klingon']);
 

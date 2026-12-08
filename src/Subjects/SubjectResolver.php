@@ -166,7 +166,7 @@ final class SubjectResolver
             'country' => $this->country($connection, $order),
             ...$this->ids($connection, $order)->toPayload(),
             'setting_update_from_ares' => (string) $this->settings->get($connection, 'subjects.ares', 'inherit'),
-            'language' => $this->mappings->language($connection, $order->lang),
+            'language' => $this->mappings->language($connection, $order->lang, $order->source),
         ];
 
         return array_map(static fn (string $v) => mb_substr($v, 0, self::MAX), array_filter($payload, static fn ($v) => $v !== null && $v !== ''));
