@@ -138,6 +138,33 @@ it('creates nothing and raises IN_DOUBT_AMBIGUOUS when two invoices carry the cu
         ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
 });
 
+it('pins the route of an order whose invoice exists but whose pin was never written', function () {
+    $order = ($this->order)();
+    ($this->deliver)();
+    $pin = fn () => DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('entity_type', 'order_route');
+    // The process stopped between issue() and pin().
+    $pin()->delete();
+    $unpinned = $this->s['router']->route($order)->pinned;
+
+    $again = ($this->deliver)();
+
+    expect($unpinned)->toBeFalse()
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->s['router']->route($order))->toMatchObject(['connectionId' => $this->s['connection']->id(), 'pinned' => true])
+        ->and($pin()->count())->toBe(1);
+});
+
+it('raises a review instead of moving the pin when the order is pinned to another connection than its invoice', function () {
+    ($this->order)();
+    ($this->deliver)();
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('entity_type', 'order_route')->update(['external_id' => '0192a4f0-7c1e-7d3a-9b1e-0000000000ee']);
+
+    $outcome = ($this->deliver)(['factId' => 'fact-again']);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('ROUTE_PIN_CONFLICT')
+        ->and(DB::table('afina_external_refs')->where('entity_type', 'order_route')->value('external_id'))->toBe('0192a4f0-7c1e-7d3a-9b1e-0000000000ee');
+});
+
 it('finds the invoice a lost answer created by custom_id, without a second invoice', function () {
     ($this->order)();
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');

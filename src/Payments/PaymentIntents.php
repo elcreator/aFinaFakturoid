@@ -7,6 +7,7 @@ namespace Elcreator\aFinaFakturoid\Payments;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Export\Capture;
+use Elcreator\aFinaFakturoid\Support\Locks;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -73,6 +74,8 @@ final class PaymentIntents
             }
 
             if ($remaining !== null && $financePaymentId !== null) {
+                // Without it two first captures of a payment both see no claims (no row to lock yet).
+                Locks::hold($db, self::lockName($financePaymentId));
                 $amountMinor = min($amountMinor, max(0, $remaining - $this->claimed($connection->id(), $financePaymentId, $operationKey, true)));
 
                 if ($amountMinor === 0) {
@@ -85,6 +88,11 @@ final class PaymentIntents
 
             return $intent;
         });
+    }
+
+    public static function lockName(string $financePaymentId): string
+    {
+        return 'afinafakturoid:finance-payment:' . $financePaymentId;
     }
 
     /** What the other captures' intents of a Finance payment hold, pending or posted. */

@@ -28,7 +28,9 @@ use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Http\Pdf;
+use Illuminate\Support\Facades\DB;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -44,10 +46,11 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   country, series the number format, legal dates as Fakturoid wrote them in `fakturoid.timezone`, totals as
  *   Fakturoid computed them; no recipient (the buyer lives in Fakturoid).
  * - K44 has no payment dimension and no due date yet: a payment is a link of the document.
- * - The job `fakturoid.pdf` is queued before the document id is written to the order's reference, so a document
- *   without its PDF always has a job that fetches it or raises the review PDF_NOT_READY on its last attempt. Then the
- *   PDF is fetched once inline, before any payment is posted, so it is the invoice as issued; the job finds it there
- *   and ends. Its role comes from LegalOriginal. A redelivery that finds no file queues the job again.
+ * - The PDF is read once before the document is recorded (recording wakes the order's parked payments), then the
+ *   document, the PDF or else the job `fakturoid.pdf`, and the order's reference are committed in one transaction:
+ *   a document without its PDF always has a job that fetches it or raises the review PDF_NOT_READY on its last
+ *   attempt, and a woken payment finds the invoice as issued. Its role comes from LegalOriginal. A redelivery that
+ *   finds no file queues the job again.
  */
 final class DocumentRecorder
 {
@@ -74,40 +77,55 @@ final class DocumentRecorder
     public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client): array
     {
         $document = $this->queries->findByExternal(self::PROVIDER, $connection->id(), $connection->environment(), (string) $invoice->id);
-        $created = $document === null;
+        $role = LegalOriginal::role(self::country($connection), $order);
+        $subjectKey = SubjectResolver::orderKey($order);
 
         if ($document === null) {
+            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey);
+        }
+
+        if ($document->files === []) {
+            // Recorded before (payments may be on it now): only the job fetches its PDF.
+            $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
+        }
+
+        $this->references->attachInvoice($connection, $order, $invoice, $document->id);
+
+        return ['document_id' => $document->id, 'pdf' => $document->files !== [] ? 'held' : 'pending'];
+    }
+
+    /**
+     * Recording the document wakes the order's parked payments, so the PDF is read first, and the document, its PDF
+     * (or the job that fetches it) and the order's reference are committed together: a woken payment never finds
+     * the invoice without its original or its job.
+     *
+     * @return array{document_id: string, pdf: string}
+     */
+    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey): array
+    {
+        try {
+            $pdf = $client->download("invoices/{$invoice->id}/download.pdf");
+        } catch (FakturoidException) {
+            $pdf = null; // the job fetches it
+        }
+
+        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf): array {
             try {
                 $document = $this->registry->record($this->change($connection, $order, $invoice))->document;
             } catch (DocumentConflictException $e) {
                 throw self::changed($order, $invoice, $e);
             }
-        }
 
-        if ($document->files !== []) {
+            if ($pdf instanceof Pdf) {
+                $this->store($document->id, $pdf, $role, $invoice->number, $subjectKey, $invoice->id);
+            } else {
+                $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
+            }
+
             $this->references->attachInvoice($connection, $order, $invoice, $document->id);
 
-            return ['document_id' => $document->id, 'pdf' => 'held'];
-        }
-
-        $role = LegalOriginal::role(self::country($connection), $order);
-        $subjectKey = SubjectResolver::orderKey($order);
-        $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
-        $this->references->attachInvoice($connection, $order, $invoice, $document->id);
-
-        // Only right after issue is the PDF fetched inline; a document recorded before (payments may be on it now) waits for the job.
-        if (!$created) {
-            return ['document_id' => $document->id, 'pdf' => 'pending'];
-        }
-
-        try {
-            return ['document_id' => $document->id, 'pdf' => $this->fetch($connection, $document->id, $invoice, $role, $client, $subjectKey, false)];
-        } catch (ReviewRequired $e) {
-            throw $e;
-        } catch (\Throwable) {
-            // The queued job fetches it; the payment goes on meanwhile.
-            return ['document_id' => $document->id, 'pdf' => 'pending'];
-        }
+            return ['document_id' => $document->id, 'pdf' => $pdf instanceof Pdf ? 'stored' : 'pending'];
+        });
     }
 
     /**

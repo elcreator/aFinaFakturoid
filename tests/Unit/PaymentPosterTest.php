@@ -29,6 +29,25 @@ beforeEach(function () {
     };
 });
 
+it('claims the captures of one Finance payment under a named lock held for the claim only', function () {
+    $finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000e9';
+    $claim = fn (string $fact) => $this->s['intents']->claim($this->s['connection'], 777, 6050, 9100, $finance, 'CZK', '2026-12-08', $fact, 'key-' . $fact);
+    DB::enableQueryLog();
+
+    $a = $claim('a');
+    $b = $claim('b');
+    $c = $claim('c');
+    $locked = array_values(array_filter(DB::getQueryLog(), fn (array $q) => str_contains($q['query'], 'fakturoid_locks') && str_starts_with(strtolower($q['query']), 'select')));
+    DB::disableQueryLog();
+
+    expect([$a->amountMinor, $b->amountMinor, $c])->toBe([6050, 3050, null])
+        ->and($locked)->toHaveCount(3)
+        ->and($locked[0]['bindings'])->toContain(PaymentIntents::lockName($finance))
+        ->and(DB::table('fakturoid_locks')->pluck('name')->all())->toBe(['afinafakturoid:finance-payment:' . $finance])
+        ->and(DB::transactionLevel())->toBe(0)
+        ->and(fakturoidCatch(fn () => \Elcreator\aFinaFakturoid\Support\Locks::hold(DB::connection(), 'x')))->toBeInstanceOf(\LogicException::class);
+});
+
 it('records the intent before sending: after a crash between the two, the next delivery sends exactly one payment', function () {
     $receipt = ($this->issue)();
     $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');

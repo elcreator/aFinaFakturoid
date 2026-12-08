@@ -131,6 +131,23 @@ it('raises PDF_NOT_READY from the job when every download of a new invoice fails
         ->and($this->s['reviews']->findOpen($this->s['connection']->id(), 'PDF_NOT_READY', 'order:shop:1001'))->not->toBeNull();
 });
 
+it('reads the PDF before the document is recorded, so payments the record wakes find it stored', function () {
+    $seen = [];
+    $this->fake->route('GET', '/accounts/{slug}/invoices/{id}/download.pdf', function ($request) use (&$seen) {
+        // A recorded document wakes the parked payments of the order: none may exist yet.
+        $seen[] = $this->s['queries']->findByExternal(DocumentRecorder::PROVIDER, $this->s['connection']->id(), 'live', (string) $request->params['id']);
+
+        return new \Elcreator\aFinaFakturoid\Testing\FakeResponse(200, "%PDF-1.4\n% early\n%%EOF\n", ['Content-Type' => 'application/pdf']);
+    });
+
+    $receipt = ($this->issue)();
+
+    expect($seen)->toBe([null])
+        ->and($receipt['pdf'])->toBe('stored')
+        ->and($this->s['queries']->find($receipt['document_id'])->files)->toHaveCount(1)
+        ->and(($this->job)())->toBeNull();
+});
+
 it('records an adopted or reissued invoice once and does not fetch the PDF again', function () {
     $first = ($this->issue)();
     $second = ($this->issue)();

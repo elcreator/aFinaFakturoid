@@ -179,6 +179,8 @@ return [
     'remedy_in_doubt_ambiguous' => 'Open the documents or payments named in the review item in Fakturoid: keep one document and cancel the others, or delete the payments no capture made; then resolve the review item and redeliver.',
     'error_already_paid' => 'Fakturoid refused the payment: the invoice is already paid.',
     'remedy_already_paid' => 'Check the payments on the invoice in Fakturoid. If this payment is extra, refund it; if a payment there is wrong, correct it. Then resolve the review item.',
+    'error_route_pin_conflict' => 'The order has an invoice in this Fakturoid connection but is pinned to another one.',
+    'remedy_route_pin_conflict' => 'Check which connection should invoice the order: cancel the invoice that should not exist in Fakturoid, or correct the route pin of the order, then resolve the review item and redeliver.',
     'error_proforma_open' => 'The order has a Fakturoid proforma; its payment belongs on the proforma.',
     'remedy_proforma_open' => 'Mark the proforma paid in Fakturoid, which issues the final document; then resolve the review item.',
     'error_pdf_not_ready' => 'Fakturoid did not render the invoice PDF in time; aFina keeps no copy of it yet.',

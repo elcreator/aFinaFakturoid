@@ -19,6 +19,7 @@ final class ReviewRequired extends FakturoidException
     public const IN_DOUBT_AMBIGUOUS = 'IN_DOUBT_AMBIGUOUS';
     public const ALREADY_PAID = 'ALREADY_PAID';
     public const PROFORMA_OPEN = 'PROFORMA_OPEN';
+    public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
     public const PDF_NOT_READY = 'PDF_NOT_READY';
     public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
 
