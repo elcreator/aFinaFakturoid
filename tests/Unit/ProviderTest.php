@@ -78,6 +78,75 @@ it('hooks into an already resolved subscription registry as well as a later one'
     expect($app->make(SubscriptionRegistry::class))->toBe($early);
 });
 
+it('adds the Fakturoid kind to the kernel connection sources, early or late, without building the client', function () {
+    $app = fakturoidBoot(migrate: false);
+    $app->instance('config', new Repository());
+    $app->singleton(\Elcreator\aFina\Connections\ConnectionSources::class);
+    $built = false;
+    $app->bind(\Illuminate\Http\Client\Factory::class, function () use (&$built) {
+        $built = true;
+
+        return new \Illuminate\Http\Client\Factory();
+    });
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+    $schema = $app->make(\Elcreator\aFina\Connections\ConnectionSources::class)->schema('fakturoid');
+
+    $late = fakturoidBoot(migrate: false);
+    $late->instance('config', new Repository());
+    $late->singleton(\Elcreator\aFina\Connections\ConnectionSources::class);
+    $early = $late->make(\Elcreator\aFina\Connections\ConnectionSources::class);
+    (new aFinaFakturoidServiceProvider($late))->register();
+
+    expect($schema?->type)->toBe('invoicing')
+        ->and($built)->toBeFalse()
+        ->and($early->schema('fakturoid')?->provider)->toBe('fakturoid')
+        ->and($app->make(\Elcreator\aFinaFakturoid\Http\FakturoidClients::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Http\FakturoidClients::class)
+        ->and($built)->toBeTrue();
+});
+
+it('registers the console commands on boot', function () {
+    $provider = new class ($this->app) extends aFinaFakturoidServiceProvider {
+        public array $registered = [];
+
+        public function commands($commands)
+        {
+            $this->registered = is_array($commands) ? $commands : func_get_args();
+        }
+    };
+
+    $provider->boot();
+
+    expect($provider->registered)->toBe([\Elcreator\aFinaFakturoid\Console\AccountsCommand::class, \Elcreator\aFinaFakturoid\Console\DoctorCommand::class]);
+});
+
+it('mounts the Connect page and the OAuth callback as a manager routing module on boot', function () {
+    $app = new class () extends Container {
+        public array $modules = [];
+
+        public function registerRoutingModule($name, $file, $icon = 'fa fa-cube', $hidden = false)
+        {
+            $this->modules[] = [$name, basename($file), $icon];
+
+            return md5($name);
+        }
+    };
+    $app->instance('config', new Repository());
+    $provider = new class ($app) extends aFinaFakturoidServiceProvider {
+        public function commands($commands)
+        {
+        }
+    };
+
+    $provider->boot();
+    $routes = (string) file_get_contents(fakturoidPath('routes/manager.php'));
+
+    expect($app->modules)->toBe([['aFinaFakturoid', 'manager.php', aFinaFakturoidServiceProvider::MODULE_ICON]])
+        ->and($routes)->toContain("Route::get('/oauth/callback'")
+        ->and($routes)->toContain("Route::post('/connections/{id}/connect'")
+        ->and($routes)->not->toContain('withoutMiddleware');
+});
+
 it('registers nothing and logs nothing before the kernel tables exist', function () {
     $app = fakturoidBoot(migrate: false);
     $logger = fakturoidLogger();

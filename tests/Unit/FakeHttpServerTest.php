@@ -5,7 +5,7 @@
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Support\Clock;
-use Elcreator\aFinaFakturoid\Testing\FakeClientCredentials;
+use Elcreator\aFinaFakturoid\Testing\FakeRefreshTokens;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\FakeHttpServer;
 use Illuminate\Http\Client\ConnectionException;
@@ -33,7 +33,7 @@ function fakturoidScenario(callable $send): array
         return $response->data();
     };
 
-    $token = $call('POST', '/oauth/token', ['grant_type' => 'client_credentials'], ['Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET)])['access_token'];
+    $token = $call('POST', '/oauth/token', ['grant_type' => 'refresh_token', 'refresh_token' => FakeFakturoid::REFRESH_TOKEN], ['Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET)])['access_token'];
     $auth = ['Authorization' => 'Bearer ' . $token];
     $call('GET', '/user.json', [], $auth);
     $subject = $call('POST', '/accounts/demo-shop/subjects.json', ['name' => 'Jana Example', 'custom_id' => 'evo:default:customer:15'], $auth)['id'];
@@ -64,7 +64,7 @@ it('keeps state in its file, drives faults, clock, rate, switches and the journa
     $json = fn ($response) => json_decode($response->body, true);
     $token = fn () => $json($server->respond('POST', '/api/v3/oauth/token', ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')',
         'Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET), 'Content-Type' => 'application/json'],
-        '{"grant_type":"client_credentials"}'))['access_token'];
+        (string) json_encode(['grant_type' => 'refresh_token', 'refresh_token' => FakeFakturoid::REFRESH_TOKEN])))['access_token'];
     $clock = $json($server->respond('POST', '/__fake/clock', [], json_encode(['freeze' => '2026-12-08T10:00:00Z', 'advance' => 30])));
     $headers = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')', 'Authorization' => 'Bearer ' . $token()];
 
@@ -144,7 +144,7 @@ it('serves the client over real HTTP from php -S, including a write whose answer
         expect($ready)->toBeTrue();
 
         $config = fakturoidClientConfig([], ['http' => ['base_url' => "{$base}/api/v3", 'timeout' => 1, 'connect_timeout' => 1]], 'test');
-        $client = new FakturoidClient($config, new FakeClientCredentials($http, $config->userAgent, $config->baseUrl), $http, null, new Clock(), fakturoidSleeper());
+        $client = new FakturoidClient($config, new FakeRefreshTokens($http, $config->userAgent, $config->baseUrl), $http, null, new Clock(), fakturoidSleeper());
 
         $account = $client->get('account.json')->data;
         $subject = $client->post('subjects.json', ['name' => 'Jana Example'])->data['id'];

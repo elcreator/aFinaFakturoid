@@ -6,8 +6,8 @@ namespace Elcreator\aFinaFakturoid\Http;
 
 /**
  * The bearer token of one connection. The client asks for it before every request and, on a 401, calls
- * invalidate() once and asks again. The client-credentials implementation with a cache under the connection's row
- * lock comes with the connection (FK02).
+ * invalidate() once and asks again. Connections use AuthorizationCodeTokens (refresh grant, cache under the
+ * connection's row lock); another grant source, such as a hosted relay, plugs in here.
  */
 interface TokenProvider
 {

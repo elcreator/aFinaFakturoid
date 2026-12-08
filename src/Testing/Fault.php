@@ -10,6 +10,7 @@ namespace Elcreator\aFinaFakturoid\Testing;
  * - `rate_limited`: 429 with `X-RateLimit` r=0 and the given reset time;
  * - `server_error`: a 5xx (503 is Fakturoid's maintenance answer);
  * - `account_blocked`: 402;
+ * - `grant_revoked`: 400 `invalid_grant` (meant for `oauth/token`: a revoked authorization);
  * - `timeout`: the request never reaches Fakturoid (in-process: a connect timeout);
  * - `timeout_after_write`: Fakturoid applies the request, then the answer is lost. In-process the client gets a
  *   read timeout; over HTTP the fake sleeps `delaySeconds` before answering, past the client's timeout;
@@ -22,6 +23,7 @@ final class Fault
     public const RATE_LIMITED = 'rate_limited';
     public const SERVER_ERROR = 'server_error';
     public const ACCOUNT_BLOCKED = 'account_blocked';
+    public const GRANT_REVOKED = 'grant_revoked';
     public const TIMEOUT = 'timeout';
     public const TIMEOUT_AFTER_WRITE = 'timeout_after_write';
     public const PDF_NOT_READY = 'pdf_not_ready';
@@ -55,6 +57,12 @@ final class Fault
     public static function accountBlocked(): self
     {
         return new self(self::ACCOUNT_BLOCKED, 402);
+    }
+
+    /** The refresh token (or code) is refused: the owner revoked the access in Fakturoid. For `oauth/token`. */
+    public static function grantRevoked(): self
+    {
+        return new self(self::GRANT_REVOKED, 400);
     }
 
     public static function timeout(float $delaySeconds = 31.0): self
@@ -100,6 +108,7 @@ final class Fault
             self::RATE_LIMITED => self::rateLimited((int) ($data['reset'] ?? 30)),
             self::SERVER_ERROR => self::serverError((int) ($data['status'] ?? 500)),
             self::ACCOUNT_BLOCKED => self::accountBlocked(),
+            self::GRANT_REVOKED => self::grantRevoked(),
             self::TIMEOUT => self::timeout($delay),
             self::TIMEOUT_AFTER_WRITE => self::timeoutAfterWrite($delay),
             self::PDF_NOT_READY => self::pdfNotReady(),

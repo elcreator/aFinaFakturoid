@@ -32,6 +32,23 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Partial payments | Accepted; the document is paid when nothing remains | Implied, not stated (A.20) |
 | PDF | `download.pdf` answers 204 only when the `pdf_not_ready` fault is injected | Fakturoid answers 204 "for a second or two" while rendering (A.29); the client waits 2, 4 and 8 s |
 
+## Assumptions of the connection (FK02)
+
+| Topic | What the package does | Why |
+|---|---|---|
+| Flow (A.4) | Authorization code: authorize at `/api/v3/oauth` (`client_id`, `redirect_uri`, `response_type=code`, `state`), exchange at `POST /api/v3/oauth/token` with HTTP Basic and `grant_type=authorization_code`, `code`, `redirect_uri`; refresh with `grant_type=refresh_token` | Verified against /api/v3/authorization on 2026-12-08: the code lives 5 minutes, the refresh token does not expire and is not rotated (the refresh answer has none), `oauth/revoke` takes `token` |
+| A rotated refresh token | Stored if a refresh ever answers one | Not documented; costs nothing |
+| A new access grant and the old one | One cached access grant per connection, in its credentials, shared by every process; refreshed five minutes before expiry under the connection's row lock; never one per worker | Whether a new access grant revokes the previous one is not documented. With one shared grant the answer does not matter |
+| Token endpoint errors | A 401, or `error` `invalid_grant`, `invalid_client` or `unauthorized_client` in any answer, means "connect again" (`needs_reauth`); other 400s are client errors | The page documents no error bodies; these are OAuth2's (RFC 6749). The fake answers a refused code or refresh grant with 400 `invalid_grant` and a refused app with 401 `invalid_client` |
+| Redirect URL | The manager module's callback; Fakturoid requires an exact match and refuses `localhost` | Documented |
+| Where the shop registers its OAuth app | The help texts point to Fakturoid's help "OAuth 2 pro tvůrce aplikací" | The exact menu path for an authorization code app is not verified; check on the test account (gate G4) |
+| Webhooks with the authorization code flow | Not used yet (FK06) | Webhook management through the API needs Fakturoid support's approval per app (A.25) |
+| Grant requests and the monthly quota | `oauth/token` is not counted in the package's monthly count | Not documented; Fakturoid's own `api_calls_used` corrects the count either way |
+| `plan` strings (A.40) | Read leniently ("Na každý den" → `na_kazdy_den`, any string with "test" → test account); unknown strings fall back to `api_calls_limit` (3,000, 20,000 and 10,000 name a plan, 1,500 does not) | The values are not documented |
+| Features of a developer test account | Assumed to have all features (webhooks, pairing, inventory, Peppol) | Not documented |
+| `api_calls_used` at a month's start | Not taken during the first two hours of a month | It is updated hourly (A.9), so it may still report the previous month |
+| What counts against the quota | The package counts every answer it gets, errors and a 401 before a renewal included | Fakturoid does not say which answers count; the count only errs on the high side |
+
 ## Not served yet
 
 Added by later cards: webhooks and `events/paid.json` (FK06), `proforma_followup_document`, tax documents, final

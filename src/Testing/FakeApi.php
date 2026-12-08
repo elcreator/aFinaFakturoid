@@ -5,7 +5,7 @@
 namespace Elcreator\aFinaFakturoid\Testing;
 
 /**
- * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): token, user, account, bank accounts, number
+ * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): OAuth (authorize, token, revoke), user, account, bank accounts, number
  * formats, subjects (index, search, create), invoices (index, detail, create of `invoice` and `proforma`, PDF) and
  * payments (create). Business rules: no drafts (a created document is numbered at once), the subject limit of the
  * free plan, 403 on paying a paid document.
@@ -26,7 +26,9 @@ final class FakeApi
     public function register(): void
     {
         $this->fake
+            ->route('GET', '/oauth', $this->authorize(...))
             ->route('POST', '/oauth/token', $this->token(...))
+            ->route('POST', '/oauth/revoke', $this->revoke(...))
             ->route('GET', '/user.json', $this->user(...))
             ->route('GET', '/accounts/{slug}/account.json', $this->account(...))
             ->route('GET', '/accounts/{slug}/bank_accounts.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->state($r)['bank_accounts']))
@@ -43,22 +45,99 @@ final class FakeApi
 
     // ---- OAuth and user -------------------------------------------------------------------------------------
 
-    /** Client credentials with HTTP Basic (A.4); no refresh token. */
-    private function token(FakeRequest $request): FakeResponse
+    /**
+     * The authorize page (A.4) as if the owner approved at once: a redirect to the app's redirect URI with a code
+     * and the state. An unknown app or a redirect URI other than the registered one is refused with 400.
+     */
+    private function authorize(FakeRequest $request): FakeResponse
     {
-        if (($request->input()['grant_type'] ?? null) !== 'client_credentials') {
-            return FakeResponse::error(400, 'unsupported_grant_type', 'Only client_credentials is served by the fake.');
+        $q = $request->query;
+        $client = $this->fake->state()->clients[(string) ($q['client_id'] ?? '')] ?? null;
+        $redirect = (string) ($q['redirect_uri'] ?? '');
+
+        if ($client === null || ($q['response_type'] ?? null) !== 'code' || $redirect === ''
+            || (($client['redirect_uri'] ?? null) !== null && $client['redirect_uri'] !== $redirect)) {
+            return FakeResponse::error(400, 'invalid_request', 'Unknown client, response type or redirect URI.');
         }
 
+        $query = ['code' => $this->fake->authorizationCode($redirect, (string) $q['client_id'])] + (isset($q['state']) ? ['state' => (string) $q['state']] : []);
+
+        return new FakeResponse(302, '', ['Location' => $redirect . (str_contains($redirect, '?') ? '&' : '?') . http_build_query($query)]);
+    }
+
+    /**
+     * The token endpoint with HTTP Basic (A.4): `authorization_code` answers an access token and a refresh token,
+     * `refresh_token` an access token only (the refresh token does not rotate). A refused code or refresh token is
+     * 400 `invalid_grant`, a refused app 401 `invalid_client` (both the fake's assumption). Client credentials are
+     * not served: the package does not use them.
+     */
+    private function token(FakeRequest $request): FakeResponse
+    {
+        $id = $this->basicClient($request);
+
+        if ($id === null) {
+            return FakeResponse::error(401, 'invalid_client', 'Client authentication failed.');
+        }
+
+        $input = $request->input();
+        $now = $this->fake->now()->getTimestamp();
+        $state = $this->fake->state();
+
+        switch ($input['grant_type'] ?? null) {
+            case 'authorization_code':
+                $code = (string) ($input['code'] ?? '');
+                $row = $state->codes[$code] ?? null;
+                unset($state->codes[$code]);
+
+                if ($row === null || $row['client_id'] !== $id || $row['expires_at'] <= $now || $row['redirect_uri'] !== ($input['redirect_uri'] ?? null)) {
+                    return FakeResponse::error(400, 'invalid_grant', 'The authorization code is invalid, used or expired.');
+                }
+
+                $refresh = $this->fake->nextSecret('refresh');
+                $state->grants[$refresh] = ['client_id' => $id];
+
+                return FakeResponse::json(200, ['access_token' => $this->fake->issueToken($id), 'token_type' => 'Bearer', 'expires_in' => FakeFakturoid::TOKEN_TTL, 'refresh_token' => $refresh]);
+
+            case 'refresh_token':
+                $row = $state->grants[(string) ($input['refresh_token'] ?? '')] ?? null;
+
+                if ($row === null || $row['client_id'] !== $id) {
+                    return FakeResponse::error(400, 'invalid_grant', 'The refresh token is invalid or revoked.');
+                }
+
+                return FakeResponse::json(200, ['access_token' => $this->fake->issueToken($id), 'token_type' => 'Bearer', 'expires_in' => FakeFakturoid::TOKEN_TTL]);
+
+            default:
+                return FakeResponse::error(400, 'unsupported_grant_type', 'The fake serves authorization_code and refresh_token.');
+        }
+    }
+
+    /** Revokes a refresh token of the app and the access tokens issued to the app (A.4). */
+    private function revoke(FakeRequest $request): FakeResponse
+    {
+        $id = $this->basicClient($request);
+        $token = (string) ($request->input()['token'] ?? '');
+
+        if ($id === null) {
+            return FakeResponse::error(401, 'invalid_client', 'Client authentication failed.');
+        }
+
+        if (($this->fake->state()->grants[$token]['client_id'] ?? null) === $id) {
+            unset($this->fake->state()->grants[$token]);
+            $this->fake->state()->tokens = array_filter($this->fake->state()->tokens, static fn (array $row) => $row['client_id'] !== $id);
+        }
+
+        return FakeResponse::json(200, []);
+    }
+
+    /** The app of the request's HTTP Basic header, when its secret matches. */
+    private function basicClient(FakeRequest $request): ?string
+    {
         $basic = preg_match('~^Basic\s+(\S+)$~i', $request->headers['authorization'] ?? '', $m) === 1 ? base64_decode($m[1], true) : false;
         [$id, $secret] = is_string($basic) && str_contains($basic, ':') ? explode(':', $basic, 2) : ['', ''];
         $client = $this->fake->state()->clients[$id] ?? null;
 
-        if ($client === null || !hash_equals($client['secret'], $secret)) {
-            return FakeResponse::error(401, 'invalid_client', 'Client authentication failed.');
-        }
-
-        return FakeResponse::json(200, ['access_token' => $this->fake->issueToken($id), 'token_type' => 'Bearer', 'expires_in' => FakeFakturoid::TOKEN_TTL]);
+        return $client !== null && hash_equals($client['secret'], $secret) ? $id : null;
     }
 
     private function user(FakeRequest $request): FakeResponse

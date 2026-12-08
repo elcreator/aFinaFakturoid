@@ -28,9 +28,16 @@ final class FakeFakturoid
     public const HOST = 'app.fakturoid.cz';
     public const API_PREFIX = '/api/v3';
 
-    /** The seeded API client (invented values). */
+    /** The seeded OAuth app and a refresh grant it already holds (invented values). */
     public const CLIENT_ID = 'fake-fakturoid-client-id-0001';
     public const CLIENT_SECRET = 'fake-fakturoid-client-secret-for-tests-only';
+    public const REFRESH_TOKEN = 'fake-fakturoid-refresh-grant-for-tests-only';
+
+    /** Authorization codes expire after 5 minutes (A.4). */
+    public const CODE_TTL = 300;
+
+    /** Paths below /api/v3 that take no bearer token. */
+    public const OAUTH_PATHS = ['/oauth', '/oauth/token', '/oauth/revoke'];
 
     /** Seeded accounts: a paid plan, and the free plan with its subject limit. */
     public const ACCOUNT = 'demo-shop';
@@ -168,8 +175,9 @@ final class FakeFakturoid
 
         if (!str_starts_with($fullPath, self::API_PREFIX . '/')) {
             $response = FakeResponse::error(404, 'not_found', 'FakeFakturoid serves only /api/v3.');
-        } elseif (!self::validUserAgent($headers['user-agent'] ?? '')) {
-            // A.2: a missing User-Agent is refused before anything else.
+        } elseif ($fullPath !== self::API_PREFIX . '/oauth' && !self::validUserAgent($headers['user-agent'] ?? '')) {
+            // A.2: a missing User-Agent is refused before anything else (not on the authorize page, which the owner's
+            // browser opens).
             $response = FakeResponse::error(400, 'user_agent_missing', 'User-Agent "AppName (contact@email)" is required.');
         } else {
             $fault = $this->takeFault($method, $fullPath);
@@ -200,7 +208,7 @@ final class FakeFakturoid
     private function dispatch(FakeRequest $request, ?Fault $fault): FakeResponse
     {
         try {
-            if ($request->path === '/oauth/token') {
+            if (in_array($request->path, self::OAUTH_PATHS, true)) {
                 return $this->routeTo($request);
             }
 
@@ -219,7 +227,7 @@ final class FakeFakturoid
 
             return $response->withHeaders($this->rateHeaders());
         } catch (FakeRejection $e) {
-            return $e->response->withHeaders($request->path === '/oauth/token' ? [] : $this->rateHeaders());
+            return $e->response->withHeaders(in_array($request->path, self::OAUTH_PATHS, true) ? [] : $this->rateHeaders());
         }
     }
 
@@ -315,6 +323,7 @@ final class FakeFakturoid
                 ->withHeaders($this->rateHeaders($fault->reset)),
             Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->status === 503 ? 'maintenance' : 'internal_error', 'Injected by FakeFakturoid.'),
             Fault::ACCOUNT_BLOCKED => FakeResponse::error(402, 'account_blocked', 'The account is blocked (injected by FakeFakturoid).'),
+            Fault::GRANT_REVOKED => FakeResponse::error(400, 'invalid_grant', 'The authorization was revoked (injected by FakeFakturoid).'),
             Fault::PDF_NOT_READY => new FakeResponse(204, '', $this->rateHeaders()),
             default => new FakeResponse(0, '', [], $fault),
         };
@@ -450,7 +459,13 @@ final class FakeFakturoid
     /** @return list<string> */
     private function knownSecrets(): array
     {
-        return [...array_column($this->state->clients, 'secret'), ...array_map('strval', array_keys($this->state->tokens))];
+        return [
+            ...array_column($this->state->clients, 'secret'),
+            ...array_map('strval', array_keys($this->state->tokens)),
+            ...array_map('strval', array_keys($this->state->codes)),
+            ...array_map('strval', array_keys($this->state->grants)),
+            self::REFRESH_TOKEN,
+        ];
     }
 
     private static function authScheme(string $header): ?string
@@ -509,6 +524,68 @@ final class FakeFakturoid
         return $this->state->accounts[$slug][$collection][(string) $id] ?? null;
     }
 
+    /** Merges fields into an account's `account.json` (plan, api_calls_limit, vat_mode, ...). */
+    public function updateAccount(string $slug, array $fields): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['account'] = $fields + $this->state->accounts[$slug]['account'];
+
+        return $this;
+    }
+
+    /** @param list<array<string, mixed>> $rows replaces the account's bank accounts */
+    public function setBankAccounts(string $slug, array $rows): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['bank_accounts'] = array_values($rows);
+
+        return $this;
+    }
+
+    /** Sets the account's request count of the current month, as Fakturoid would report it. */
+    public function setApiCallsUsed(string $slug, int $used): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['api_calls_used'] = max(0, $used);
+        $this->state->accounts[$slug]['calls_month'] = $this->now()->format('Y-m');
+
+        return $this;
+    }
+
+    /**
+     * Adds or replaces an OAuth app (`$secret` null removes it): a new secret, a deleted app. `$redirectUri` is the
+     * app's registered "URL for redirect"; null accepts any.
+     */
+    public function client(string $clientId, ?string $secret, ?string $redirectUri = null): self
+    {
+        if ($secret === null) {
+            unset($this->state->clients[$clientId]);
+        } else {
+            $this->state->clients[$clientId] = ['secret' => $secret, 'redirect_uri' => $redirectUri];
+        }
+
+        return $this;
+    }
+
+    /** The owner approves the app on Fakturoid's authorize page: a code for the token endpoint, as `/oauth` would. */
+    public function authorizationCode(string $redirectUri, string $clientId = self::CLIENT_ID): string
+    {
+        $code = $this->nextSecret('code');
+        $this->state->codes[$code] = ['client_id' => $clientId, 'redirect_uri' => $redirectUri, 'expires_at' => $this->now()->getTimestamp() + self::CODE_TTL];
+
+        return $code;
+    }
+
+    /** The owner removes the app's access in Fakturoid: every refresh grant (of `$clientId`) and its access tokens go. */
+    public function revokeGrants(?string $clientId = null): self
+    {
+        foreach ([&$this->state->grants, &$this->state->tokens] as &$rows) {
+            $rows = array_filter($rows, static fn (array $row) => $clientId !== null && $row['client_id'] !== $clientId);
+        }
+
+        return $this;
+    }
+
     /** Issues an access token for the seeded client, as oauth/token would. */
     public function issueToken(string $clientId = self::CLIENT_ID): string
     {
@@ -551,7 +628,8 @@ final class FakeFakturoid
     {
         $seed = json_decode((string) file_get_contents(self::fixturePath('seed.json')), true, 512, JSON_THROW_ON_ERROR);
         $state = new FakeState();
-        $state->clients[self::CLIENT_ID] = ['secret' => self::CLIENT_SECRET];
+        $state->clients[self::CLIENT_ID] = ['secret' => self::CLIENT_SECRET, 'redirect_uri' => null];
+        $state->grants[self::REFRESH_TOKEN] = ['client_id' => self::CLIENT_ID];
         $state->user = $seed['user'];
         $state->switches = self::SWITCHES;
 
