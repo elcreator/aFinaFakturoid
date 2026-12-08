@@ -87,6 +87,20 @@ it('reads the reset of a 429 from X-RateLimit, else the window, else a minute', 
         ->and(fakturoidAnswerError(429, '')->retryAfterSeconds)->toBe(60);
 });
 
+it('takes the reset of a 429 from that answer, not from the headers of an earlier one', function () {
+    $http = new Factory();
+    $http->fakeSequence()
+        ->push('{}', 200, ['Content-Type' => 'application/json', 'X-RateLimit-Policy' => 'default;q=400;w=60', 'X-RateLimit' => 'default;r=390;t=7'])
+        ->push('{"error":"too_many_requests"}', 429, ['Content-Type' => 'application/json']);
+    $client = fakturoidClient(FakeFakturoid::seeded(), $http, null, new StaticTokenProvider('fake-token-0001'))['client'];
+    $client->get('account.json');
+
+    $error = fakturoidCatch(fn () => $client->get('account.json'));
+
+    expect($error)->toBeInstanceOf(RateLimited::class)
+        ->and($error->retryAfterSeconds)->toBe(60);
+});
+
 it('maps a 5xx on a write to Transient, as the card says, and marks it as sent', function () {
     $error = fakturoidAnswerError(500, '', [], 'POST');
 

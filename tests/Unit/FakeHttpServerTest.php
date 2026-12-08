@@ -96,6 +96,24 @@ it('keeps state in its file, drives faults, clock, rate, switches and the journa
         ->and($json($server->respond('GET', '/__fake/health', [], '')))->toBe(['ok' => true]);
 });
 
+it('answers 500 instead of success when it cannot save its state', function () {
+    $headers = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')'];
+    // A directory where the state file should be: the write fails.
+    $dir = fakturoidTempDir('state-dir');
+    $unwritable = (new FakeHttpServer($dir))->respond('POST', '/__fake/reset', [], '');
+
+    // Bytes that are not UTF-8 in the journaled query: the state cannot be encoded.
+    $server = ($this->server)();
+    $server->respond('POST', '/__fake/reset', [], '');
+    $saved = (string) file_get_contents($this->stateFile);
+    $unencodable = $server->respond('GET', '/api/v3/user.json?q=%FF', $headers, '');
+
+    expect($unwritable->status)->toBe(500)
+        ->and($unwritable->data()['error'])->toBe('internal_error')
+        ->and($unencodable->status)->toBe(500)
+        ->and((string) file_get_contents($this->stateFile))->toBe($saved);
+});
+
 it('serves the client over real HTTP from php -S, including a write whose answer is lost', function () {
     $probe = stream_socket_server('tcp://127.0.0.1:0');
     $port = (int) substr(strrchr(stream_socket_get_name($probe, false), ':'), 1);

@@ -145,7 +145,20 @@ final class FakeHttpServer
             $fake = (is_array($data) ? FakeFakturoid::fromArray($data) : FakeFakturoid::seeded())->serveAnyHost();
 
             $response = $work($fake);
-            file_put_contents($this->stateFile, json_encode($fake->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION));
+            $encoded = json_encode($fake->toArray(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION);
+
+            // A scoped handler, not @: the test harness and php -S would still surface the warning.
+            set_error_handler(static fn (): bool => true);
+
+            try {
+                $saved = $encoded !== false && file_put_contents($this->stateFile, $encoded) !== false;
+            } finally {
+                restore_error_handler();
+            }
+
+            if (!$saved) {
+                return FakeResponse::error(500, 'internal_error', 'FakeFakturoid cannot save its state.');
+            }
 
             return $response;
         } finally {

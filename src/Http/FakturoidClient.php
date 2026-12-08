@@ -240,10 +240,11 @@ final class FakturoidClient
             }
 
             $status = $response->status();
-            $this->remember($response);
+            // Only this answer's headers count for its error: an earlier reset may be stale.
+            $rate = $this->remember($response);
 
             if ($status < 200 || $status >= 300) {
-                throw $this->errors->failure($status, $response->body(), $this->lastRate ?? new RateLimitHeaders(), [...$this->config->secrets, $token]);
+                throw $this->errors->failure($status, $response->body(), $rate, [...$this->config->secrets, $token]);
             }
 
             $duration = self::elapsedMs($started);
@@ -280,7 +281,7 @@ final class FakturoidClient
         $this->lastRate = null;
     }
 
-    private function remember(Response $response): void
+    private function remember(Response $response): RateLimitHeaders
     {
         $rate = RateLimitHeaders::parse($response->header('X-RateLimit-Policy') ?: null, $response->header('X-RateLimit') ?: null);
 
@@ -288,6 +289,8 @@ final class FakturoidClient
             $this->lastRate = $rate;
             $this->lastRateAt = $this->clock->now();
         }
+
+        return $rate;
     }
 
     private function transmit(string $method, string $url, array $query, ?array $json, string $accept, string $token): Response
