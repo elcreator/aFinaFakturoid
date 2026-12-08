@@ -88,21 +88,31 @@ final class Refunds
             throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The refund is in {$refund->money->currency} and Fakturoid invoice {$issued->number} in {$currency}.");
         }
 
+        $zone = $this->settings->timeZone($connection);
         $created = is_string($invoice['created_at'] ?? null) ? strtotime($invoice['created_at']) : false;
+        // A refund by hand knows its day only: an invoice of the same day is not later than it.
+        $later = $created !== false && ($refund->manual
+            ? (new \DateTimeImmutable('@' . $created))->setTimezone($zone)->format('Y-m-d') > $refund->day($zone)
+            : $created > $refund->refundedAt->getTimestamp());
 
-        if ($created !== false && $created > $refund->refundedAt->getTimestamp()) {
+        if ($later) {
             throw new ReviewRequired(ReviewRequired::REFUND_BEFORE_INVOICE, "Fakturoid invoice {$issued->number} was issued after the refund; whether it already carries the lower amount is for a person to check.",
                 SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor]);
         }
 
+        $total = abs(Decimal::minor($invoice['total'] ?? null, $currency) ?? (int) $issued->totalMinor);
+
+        if ($refund->money->amount_minor > $total) {
+            throw new ReviewRequired(ReviewRequired::REFUND_EXCEEDS_INVOICE, "The refund of order {$order->localId} is larger than Fakturoid invoice {$issued->number}; no correction was issued.",
+                SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor, 'total_minor' => $total]);
+        }
+
         $vatPayer = AccountSnapshots::vatPayer($connection)
             ?? throw new OrderRefused(OrderRefused::VAT_STATUS_UNKNOWN, 'The VAT status of the Fakturoid account is not known, so whether the refund corrects or cancels the invoice is not known either.');
-        $day = $refund->day($this->settings->timeZone($connection));
+        $day = $refund->day($zone);
 
         // LB-CZ-VAT-NON-PAYER: a non-payer issues no corrective tax document; only the whole invoice can be cancelled.
         if (!$vatPayer) {
-            $total = Decimal::minor($invoice['total'] ?? null, $currency) ?? (int) $issued->totalMinor;
-
             if ($refund->money->amount_minor < $total) {
                 throw new ReviewRequired(ReviewRequired::PARTIAL_REFUND_NON_VAT, "A part of Fakturoid invoice {$issued->number} was refunded; an invoice of a non-VAT payer is not corrected, so a person decides.",
                     SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor, 'total_minor' => $total]);
@@ -127,8 +137,8 @@ final class Refunds
 
     /**
      * A bank transfer refunded outside Finance (`fakturoid:refund`, until KR-17): the order must hold a Finance capture
-     * of a Fakturoid payment; the refund goes the same way as one from Finance, and REFUND_NOT_IN_SHOP is raised
-     * whatever happened, since the shop learns nothing of it.
+     * of a Fakturoid payment; the refund goes the same way as one from Finance, and REFUND_NOT_IN_SHOP is raised once
+     * Fakturoid has it (a correction or a cancel), since the shop learns nothing of it. A review instead is thrown.
      *
      * @return array<string, mixed>
      * @throws FakturoidException
@@ -145,12 +155,14 @@ final class Refunds
         $fact = 'manual-' . substr(hash('sha256', implode('|', [$order->source, $order->localId, $money->amount_minor, $money->currency, $refundedAt->format('Y-m-d')])), 0, 24);
         $refund = new Refund($order->source, $order->localId, $money, 'fakturoid', $refundedAt, $fact, $fact, [], true);
 
-        try {
-            $receipt = $this->handle($connection, $refund, $client);
-        } finally {
-            $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP, SubjectResolver::orderKey($order),
-                ['order_local_id' => $order->localId, 'amount_minor' => $money->amount_minor, 'currency' => $money->currency, 'fact_ref' => $fact]);
+        $receipt = $this->handle($connection, $refund, $client);
+
+        if (!isset($receipt['correction_id']) && !isset($receipt['cancelled'])) {
+            return $receipt;
         }
+
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP, SubjectResolver::orderKey($order),
+            ['order_local_id' => $order->localId, 'amount_minor' => $money->amount_minor, 'currency' => $money->currency, 'fact_ref' => $fact]);
 
         return $receipt + ['review' => ReviewRequired::REFUND_NOT_IN_SHOP, 'review_id' => $item->id];
     }

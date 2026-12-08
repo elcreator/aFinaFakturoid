@@ -244,6 +244,15 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
             }
 
+            // Documents alone let only a cancellation through; a live order goes no further without its source and a trigger.
+            if (!$pending && !$this->ourSource($connection, $event->source)) {
+                return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
+            }
+
+            if (!$onStatus && !$onOrder && !$pending) {
+                return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
+            }
+
             $proforma = $pending || ($onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order))
                 ? $this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER)
                 : null;

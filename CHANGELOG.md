@@ -138,7 +138,7 @@ All notable changes to this package are recorded here. The format follows
   non-payer's invoice refunded in full is cancelled (`fire.json`), a partial refund is a review. A cancelled order
   cancels its unpaid proforma, corrects (VAT payer, `invoice.cancel_mode`) or cancels (non-payer) its unpaid invoice,
   and leaves paid documents to their refund. Reviews `CORRECTION_EXISTS`, `CORRECTION_TOTAL_MISMATCH`,
-  `REFUND_MIXED_RATES`, `REFUND_LINE_UNKNOWN`, `REFUND_ON_ADVANCE`, `REFUND_BEFORE_INVOICE`,
+  `REFUND_MIXED_RATES`, `REFUND_LINE_UNKNOWN`, `REFUND_ON_ADVANCE`, `REFUND_BEFORE_INVOICE`, `REFUND_EXCEEDS_INVOICE`,
   `PARTIAL_REFUND_NON_VAT`, `CANCEL_WITH_PAYMENTS`, `CANCEL_REFUSED`, `CANCEL_NEEDS_DECISION`, `REFUND_NOT_IN_SHOP`.
   `fakturoid:refund <order> --amount= --refunded-on= --reason=` records a bank transfer sent back by hand until
   aFina refunds internal payments (KR-17). Config `refunds.reason` and `orders.cancel_reason`. Legal basis

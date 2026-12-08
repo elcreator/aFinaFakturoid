@@ -137,7 +137,8 @@ package that are not listed here will be covered by a later backfill.
   reports the refund or the cancellation, and does not alert on the deadline.
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
-- **Source:** https://e-sbirka.gov.cz/sb/2004/235; https://www.zakonyprolidi.cz/cs/2004-235
+- **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
+  https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
 - **Used in:** `Corrections` (one correction per invoice), `Refunds::handle()` (a VAT payer's refund),
   `Cancellations` (an unpaid invoice of a cancelled order), `invoice.cancel_mode` (config), `fakturoid:refund`
 
@@ -153,7 +154,8 @@ package that are not listed here will be covered by a later backfill.
   Today is used only when the cancellation event's time is not readable.
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
-- **Source:** https://e-sbirka.gov.cz/sb/2004/235; https://www.zakonyprolidi.cz/cs/2004-235
+- **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
+  https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
 - **Used in:** `Corrections::issue()`, `Refund::day()`, `InvoiceDelivery::cancelled()`, `fakturoid:refund --refunded-on`
 
 ### LB-CZ-VAT-45-1: particulars of a corrective tax document
@@ -167,7 +169,8 @@ package that are not listed here will be covered by a later backfill.
   reason as the correction's `note` and the day as its `taxable_fulfillment_due`.
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
-- **Source:** https://e-sbirka.gov.cz/sb/2004/235; https://www.zakonyprolidi.cz/cs/2004-235
+- **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
+  https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
 - **Used in:** `refunds.reason` and `orders.cancel_reason` (config), `Corrections::issue()`, lang keys
   `correction_reason_refund` and `correction_reason_cancel`
 
@@ -185,7 +188,8 @@ package that are not listed here will be covered by a later backfill.
   question that has not been checked against the accounting rules.
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08 (the quotes); the conclusion is unverified
-- **Source:** https://e-sbirka.gov.cz/sb/2004/235; https://www.zakonyprolidi.cz/cs/2004-235
+- **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
+  https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
 - **Used in:** `Refunds::handle()` (`PARTIAL_REFUND_NON_VAT`), `Cancellations` (cancel of a non-payer's invoice)
 
 ### LB-CZ-ACC-NO-DELETE: issued documents are not deleted (unverified)
@@ -343,8 +347,9 @@ package that are not listed here will be covered by a later backfill.
   alebo čiastočnom vrátení dodávky tovaru,“ (písm. a) and „pri znížení ceny tovaru alebo služby po vzniku daňovej
   povinnosti,“ (písm. b).
 - **Summary:** a refund or a cancelled order of a Slovak VAT payer also corrects, and the package issues the same
-  Fakturoid correction for it. **Unverified:** the particulars of the Slovak corrective invoice (candidate § 71)
-  and its deadline (candidate § 73) have not been read.
+  Fakturoid correction for it, with the Czech day (LB-CZ-VAT-42-3) and reason (LB-CZ-VAT-45-1) by default.
+  **Unverified:** the particulars of the Slovak corrective invoice (candidate § 71) and its deadline (candidate
+  § 73) have not been read, so whether those defaults fit is an open decision.
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31 (the HTML text is informative,
   the PDF is binding)
 - **Checked:** 2026-12-08 (§ 25 ods. 1); § 71 and § 73 for corrections unverified

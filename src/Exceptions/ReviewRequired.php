@@ -43,6 +43,7 @@ final class ReviewRequired extends FakturoidException
     public const CANCEL_WITH_PAYMENTS = 'CANCEL_WITH_PAYMENTS';
     public const CANCEL_REFUSED = 'CANCEL_REFUSED';
     public const CANCEL_NEEDS_DECISION = 'CANCEL_NEEDS_DECISION';
+    public const REFUND_EXCEEDS_INVOICE = 'REFUND_EXCEEDS_INVOICE';
 
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)

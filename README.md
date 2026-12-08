@@ -514,8 +514,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   refunded in full, a partial refund is `PARTIAL_REFUND_NON_VAT` (LB-CZ-VAT-NON-PAYER).
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
-  after the refund (`REFUND_BEFORE_INVOICE`) and a correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are
-  reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
+  after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
+  correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
   invoice is skipped.
 - **Cancelled orders.** An order reaching `orders.cancelled_statuses` cancels its unpaid proforma, corrects in full
   the unpaid invoice of a VAT payer (`invoice.cancel_mode = correction`, the reason `orders.cancel_reason`; `review`
@@ -523,8 +523,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. Documents are never deleted
   (LB-CZ-ACC-NO-DELETE).
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
-  --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way and always
-  raises `REFUND_NOT_IN_SHOP`: record the refund in the shop by hand.
+  --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way and then
+  raises `REFUND_NOT_IN_SHOP`: record the refund in the shop by hand. Under the `tax_document` scenario the money
+  sits on advance documents, so the command ends in `REFUND_ON_ADVANCE` for a person.
 
 ## Inbound: webhooks and polling
 

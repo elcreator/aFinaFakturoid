@@ -50,7 +50,7 @@ class RefundCommand extends Command
             $order = $orders->snapshot((string) $this->argument('order'));
 
             foreach ($connections->all() as $candidate) {
-                if ($candidate->status() !== 'disabled' && $references->invoice($candidate, $order) !== null) {
+                if ($candidate->status() !== 'disabled' && $references->hasDocuments($candidate, $order->source, $order->localId)) {
                     $connection = $candidate;
 
                     break;
@@ -66,6 +66,10 @@ class RefundCommand extends Command
             try {
                 $money = Money::fromDecimalString($amount, $order->currency);
             } catch (\Throwable) {
+                $money = null;
+            }
+
+            if ($money === null || $money->amount_minor <= 0) {
                 $this->error(Lang::get('console_refund_options'));
 
                 return self::FAILURE;
@@ -105,7 +109,9 @@ class RefundCommand extends Command
             $this->warn(Lang::get('console_refund_skipped', ['reason' => (string) ($receipt['skipped'] ?? '-')]));
         }
 
-        $this->warn(Lang::get('console_refund_not_in_shop'));
+        if (isset($receipt['review']) && $receipt['review'] === ReviewRequired::REFUND_NOT_IN_SHOP) {
+            $this->warn(Lang::get('console_refund_not_in_shop'));
+        }
 
         return self::SUCCESS;
     }

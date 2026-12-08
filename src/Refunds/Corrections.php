@@ -40,7 +40,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
 
 /**
- * The correction of an order's invoice (spec §13.1, §13.3; A.18), for a VAT payer only (LB-CZ-VAT-42):
+ * The correction of an order's invoice (spec §13.1, §13.3; A.18), for a VAT payer only (LB-CZ-VAT-42; a Slovak
+ * account the same way, LB-SK-VAT-25-1):
  *
  * - **one per invoice**: a correction referenced for the order under another intent, another intent of the order that
  *   may exist (checked again under the order's lock right before the POST), or Fakturoid's 422 on `correction_id` is

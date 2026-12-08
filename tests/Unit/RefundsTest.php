@@ -46,6 +46,17 @@ beforeEach(function () {
     $this->invoice = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))[0];
     $this->reviews = fn (?string $code = null) => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()),
         static fn ($r) => $code === null || $r->code === $code));
+    // A proforma paid by a bank transfer Fakturoid paired, read afresh: the capture and its follow-up documents.
+    $this->bankPaid = function () {
+        $receipt = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+        $this->fake->merchant()->bankTransfer($receipt['variable_symbol'], 121.00, '2026-12-08');
+        $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+        fakturoidWork($this->s);
+
+        return $receipt;
+    };
+    $this->command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), $input, $this->s['reader'], $this->s['connections'],
+        $this->s['orderRefs'], $this->s['clients'], $this->s['refunds'], $this->s['reviews'], $this->s['settings']);
     $this->cancelled = function (string $status = '9') {
         $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => (int) $status]));
 
@@ -327,26 +338,89 @@ it('raises CANCEL_WITH_PAYMENTS for a cancelled order whose proforma has a payme
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
 });
 
-// ---- A bank transfer sent back by hand (until KR-17) ----------------------------------------------------------
-
-it('corrects the invoice of a bank transfer sent back by hand and always raises REFUND_NOT_IN_SHOP', function () {
+it('raises REFUND_EXCEEDS_INVOICE for a refund larger than the invoice', function () {
     ($this->paid)();
     $this->fake->advance(3600);
-    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000bank', 'fakturoid')];
-    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), $input, $this->s['reader'], $this->s['connections'], $this->s['orderRefs'],
-        $this->s['clients'], $this->s['refunds'], $this->s['reviews'], $this->s['settings']);
 
-    [$missing] = $command(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08']);
-    [$code, $out] = $command(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
-    [$again] = $command(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
+    $outcome = ($this->refund)(['amount' => 12200]);
 
-    expect($missing)->toBe(1)
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_EXCEEDS_INVOICE])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('lets a live order with an invoice pass no further without a trigger', function () {
+    ($this->paid)();
+    $calls = count($this->fake->calls());
+    $updated = fn (string $id) => $this->s['delivery']->order($this->s['connection']->id(), new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(),
+        'OrderUpdated', 1, 'shop', 'order', $id, null, '2026-12-08T11:00:00.000Z', '2026-12-08T11:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']));
+
+    expect($updated('1001')->receipt)->toBe(['skipped' => 'trigger'])
+        ->and($this->fake->calls())->toHaveCount($calls)
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('leaves the inbound side nothing to do after its own cancel and correction', function () {
+    ($this->setUp)([], false);
+    ($this->paid)(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+    $this->fake->advance(3600);
+    ($this->refund)(['amount' => 10000]);
+    $id = ($this->invoice)()['id'];
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder());
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $id);
+    fakturoidWork($this->s);
+
+    expect(($this->reviews)())->toBe([])
+        ->and($this->s['queries']->find($documentId)->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::CANCELLED);
+});
+
+it('raises no review on the inbound pass after a correction and its refund payment', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $receipt = ($this->refund)()->receipt;
+    $documentId = $this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder());
+    $this->s['inboundQueue']->enqueue($this->s['connection'], ($this->invoice)()['id']);
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['correction_id']);
+    fakturoidWork($this->s);
+
+    expect(($this->reviews)())->toBe([])
+        ->and($this->s['queries']->find($documentId)->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and($this->s['queries']->find($receipt['document_id'])->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED);
+});
+
+// ---- A bank transfer sent back by hand (until KR-17) ----------------------------------------------------------
+
+it('corrects the follow-up invoice of a bank transfer sent back by hand and raises REFUND_NOT_IN_SHOP', function () {
+    ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']]);
+    ($this->bankPaid)();
+    $followup = ($this->invoice)();
+
+    [$missing] = ($this->command)(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08']);
+    [$zero] = ($this->command)(['order' => '1001', '--amount' => '0', '--refunded-on' => '2026-12-08', '--reason' => 'x']);
+    [$code, $out] = ($this->command)(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
+    [$again] = ($this->command)(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
+
+    expect($followup)->toMatchArray(['document_type' => 'invoice', 'status' => 'paid'])
+        ->and($missing)->toBe(1)
+        ->and($zero)->toBe(1)
         ->and($code)->toBe(0)
         ->and($out)->toContain('Issued Fakturoid correction')
         ->and($again)->toBe(0)
         ->and(($this->corrections)())->toHaveCount(1)
-        ->and(($this->corrections)()[0])->toMatchArray(['total' => -24.2, 'taxable_fulfillment_due' => '2026-12-08'])
+        ->and(($this->corrections)()[0])->toMatchArray(['correction_id' => $followup['id'], 'total' => -24.2, 'taxable_fulfillment_due' => '2026-12-08', 'status' => 'paid'])
         ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP))->toHaveCount(1);
+});
+
+it('asks a person about a bank transfer sent back under the tax_document scenario, without REFUND_NOT_IN_SHOP', function () {
+    ($this->setUp)(['advance' => ['scenario' => 'tax_document']]);
+    ($this->bankPaid)();
+
+    [$code, $out] = ($this->command)(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
+
+    expect($code)->toBe(1)
+        ->and($out)->toContain(ReviewRequired::REFUND_ON_ADVANCE)
+        ->and(($this->reviews)(ReviewRequired::REFUND_ON_ADVANCE))->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP))->toBe([])
+        ->and(($this->corrections)())->toBe([]);
 });
 
 it('refuses a refund by hand of an order paid by a gateway', function () {
