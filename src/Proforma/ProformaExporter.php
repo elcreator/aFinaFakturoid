@@ -103,6 +103,16 @@ final class ProformaExporter
             return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
         }
 
+        $key = self::operationKey($connection, $order);
+        $intent = $this->intents->find($connection->id(), $key);
+
+        // Issued before the reference was attached (a crash between): read it back by its id, never send it again.
+        if ($intent?->status === IssueIntents::ISSUED && $intent->documentId !== null) {
+            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency);
+
+            return $this->record($connection, $order, $client, $proforma, $intent, []);
+        }
+
         if ($this->settings->get($connection, 'proforma.trigger', self::MANUAL) === ProformaTrigger::OFF) {
             throw new OrderRefused(OrderRefused::PROFORMA_DISABLED, 'proforma.trigger is off for this connection; no proforma is issued, not even by hand.');
         }
@@ -113,16 +123,6 @@ final class ProformaExporter
             }
 
             throw self::invoiced($order);
-        }
-
-        $key = self::operationKey($connection, $order);
-        $intent = $this->intents->find($connection->id(), $key);
-
-        // Issued before the reference was attached (a crash between): read it back by its id, never send it again.
-        if ($intent?->status === IssueIntents::ISSUED && $intent->documentId !== null) {
-            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency);
-
-            return $this->record($connection, $order, $client, $proforma, $intent, []);
         }
 
         if ($trigger === self::ON_ORDER && ($skip = $this->paid($order)) !== null) {

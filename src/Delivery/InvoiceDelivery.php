@@ -172,12 +172,17 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
             }
 
-            if ($onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order)) {
-                return DeliveryOutcome::succeeded($this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER));
+            $proforma = $onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order)
+                ? $this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER)
+                : null;
+
+            // A skipped proforma (paid, invoiced, another connection) leaves the order to the invoice's trigger.
+            if (!$onStatus) {
+                return DeliveryOutcome::succeeded($proforma ?? ['skipped' => 'payment_method']);
             }
 
-            if (!$onStatus) {
-                return DeliveryOutcome::succeeded(['skipped' => 'payment_method']);
+            if ($proforma !== null && !isset($proforma['skipped'])) {
+                return DeliveryOutcome::succeeded($proforma);
             }
 
             if (!$this->orders->supplied($connection, $order)) {

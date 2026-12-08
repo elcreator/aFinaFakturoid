@@ -397,6 +397,36 @@ it('registers the inbound jobs, the webhook verifier and processor and the inbou
     }
 });
 
+it('issues a proforma by hand through the container, records it in K44 and starts watching it with the real poller', function () {
+    fakturoidBoot();
+    $fake = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::seeded();
+    fakturoidFreeze($fake, '2026-12-08T10:00:00Z');
+    $s = fakturoidExport($fake);
+    $s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $app = Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->instance(\Illuminate\Http\Client\Factory::class, $s['http']);
+    $app->instance(\Elcreator\aFina\Commerce\OrderProviderInterface::class, $s['orders']);
+    $app->singleton(\Elcreator\aFina\Mappings\MappingRepository::class);
+    $app->singleton(\Elcreator\aFina\References\ExternalReferenceRepository::class);
+    $app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, static fn () => new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $app->instance(\Elcreator\aFina\Documents\DocumentRegistry::class, $s['registry']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentQueries::class, $s['queries']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentFiles::class, $s['files']);
+    $app->singleton(\Elcreator\aFina\Checkpoints\CheckpointRepository::class);
+    $app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Jobs\TaskQueue::class, static fn ($app) => new \Elcreator\aFina\Jobs\DatabaseTaskQueue($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)));
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    $receipt = $app->make(\Elcreator\aFinaFakturoid\Proforma\ProformaActions::class)->issue('1001', 'Customer asked for a payment request', 'console');
+    $state = $app->make(\Elcreator\aFinaFakturoid\Inbound\DocumentStates::class)->find($s['connection']->id(), $receipt['proforma_id']);
+
+    expect($receipt)->toMatchArray(['scenario' => 'tax_document', 'pdf' => 'stored', 'connection_id' => $s['connection']->id()])
+        ->and($s['queries']->find($receipt['document_id'])->kind)->toBe(\Elcreator\aFina\Documents\LegalDocument::ADVANCE_INVOICE)
+        ->and([$state['role'] ?? null, $state['status'] ?? null])->toBe(['proforma', 'open'])
+        ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
+});
+
 it('neither accepts webhooks nor schedules polling while the package is disabled', function () {
     $app = fakturoidBoot(migrate: false);
     $app->instance('config', new Repository(['cms' => ['settings' => ['aFinaFakturoid' => ['enabled' => false]]]]));

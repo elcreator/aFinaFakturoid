@@ -372,7 +372,7 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `bank_transfer`; with no list, any method of kind `bank_transfer`. It needs aFina 0.1.7 or later with the payment
   method on orders (K45); without it the trigger stays manual and the connection check reports
   `payment_method_unknown`. An order already paid by another provider, or whose payments cannot all be read, gets no
-  automatic proforma. `off` refuses even a manual one (`PROFORMA_DISABLED`).
+  automatic proforma; under `invoice.trigger=on_status` it is left to the invoice. `off` refuses even a manual one (`PROFORMA_DISABLED`).
 - **Advance scenario** (`advance.scenario`), which the shop's accountant confirms: `final_on_payment` (Fakturoid
   issues the paid final invoice once the proforma is paid, `proforma_followup_document=final_invoice_paid`),
   `tax_document` (a tax document per received payment, then the final settlement invoice) or `manual` (`none`: you

@@ -471,6 +471,81 @@ it('skips a paid order on_order, and one whose payments cannot all be read', fun
         ->and(($this->posts)())->toBe(0);
 });
 
+it('leaves a paid bank-transfer order to the on_status invoice when both triggers are on', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order'], 'invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'taxable_date' => 'issue_date']]);
+    ($this->order)(['status' => 4, 'paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'pay-1')];
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+    $invoices = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['invoice_id'])->toBe($invoices[0]['id'])
+        ->and(($this->proformas)())->toBe([]);
+});
+
+it('recovers a lost proforma by the custom_id of its first attempt after the site name changed', function () {
+    $order = ($this->order)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+    ($this->setUp)(['site' => 'renamed']);
+    fakturoidTravel($this->fake, 400);
+
+    $receipt = $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL);
+
+    expect(($this->proformas)())->toHaveCount(1)
+        ->and(($this->proformas)()[0]['custom_id'])->toBe('evo:default:shop:order:1001:proforma')
+        ->and($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('records the K44 document on the next pass when the process stopped between the reference and K44', function () {
+    $order = ($this->order)();
+    $proforma = ($this->issue)();
+    // As if the process stopped right after the reference: it names no K44 document yet.
+    $metadata = $this->s['orderRefs']->proforma($this->s['connection'], $order)->metadata;
+    unset($metadata['document_id']);
+    DB::table('afina_external_refs')->where('role', OrderReferences::ROLE_PROFORMA)->update(['metadata' => json_encode($metadata)]);
+    $missing = $this->s['orderRefs']->documentId($this->s['connection'], $order, OrderReferences::ROLE_PROFORMA);
+
+    $again = ($this->issue)();
+
+    expect($missing)->toBeNull()
+        ->and($again['document_id'])->toBe($proforma['document_id'])
+        ->and(($this->posts)())->toBe(1)
+        ->and(DB::table('afina_documents')->count())->toBe(1);
+});
+
+it('finishes a proforma issued before its reference even after proforma.trigger was turned off', function () {
+    $first = ($this->issue)();
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', OrderReferences::ROLE_PROFORMA)->delete();
+    ($this->setUp)(['proforma' => ['trigger' => 'off']]);
+
+    $again = ($this->issue)();
+
+    expect($again['proforma_id'])->toBe($first['proforma_id'])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('raises no review for an invoice recorded before the variable symbol was kept', function () {
+    $s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']], FakeFakturoid::ACCOUNT);
+    $order = $s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $receipt = $s['exporter']->export($s['connection'], $order, $s['client'], InvoiceExporter::MANUAL, null, $this->fake->now());
+    // What 0.1.8 stored: the issued invoice without its variable symbol, and a content hash of the older formula.
+    $ref = DB::table('afina_external_refs')->where('role', OrderReferences::ROLE_INVOICE)->where('local_type', 'order')->first();
+    $metadata = json_decode((string) $ref->metadata, true);
+    unset($metadata['invoice']['variable_symbol']);
+    DB::table('afina_external_refs')->where('id', $ref->id)->update(['metadata' => json_encode($metadata)]);
+    DB::table('fakturoid_documents')->where('invoice_id', $receipt['invoice_id'])->update(['content_hash' => 'sha256:older-formula']);
+
+    $id = $s['inboundQueue']->enqueue($s['connection'], $receipt['invoice_id']);
+    fakturoidWork($s);
+    $result = json_decode((string) DB::table('afina_jobs')->where('id', $id->value)->value('result'), true);
+
+    expect($result['reviews'])->toBe([])
+        ->and($s['reviews']->open($s['connection']->id()))->toBe([]);
+});
+
 it('keeps proformas manual without the payment method on the kernel\'s snapshot', function () {
     ProformaTrigger::$supportOverride = false;
     ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
