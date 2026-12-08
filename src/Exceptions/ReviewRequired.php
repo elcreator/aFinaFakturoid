@@ -31,6 +31,18 @@ final class ReviewRequired extends FakturoidException
     public const PROFORMA_ORDER_CHANGED = 'PROFORMA_ORDER_CHANGED';
     public const PROFORMA_AMBIGUOUS = 'PROFORMA_AMBIGUOUS';
     public const LEGAL_DOCUMENT_MISSING = 'LEGAL_DOCUMENT_MISSING';
+    // Refunds and cancellations (FK09, spec §13).
+    public const CORRECTION_EXISTS = 'CORRECTION_EXISTS';
+    public const CORRECTION_TOTAL_MISMATCH = 'CORRECTION_TOTAL_MISMATCH';
+    public const REFUND_MIXED_RATES = 'REFUND_MIXED_RATES';
+    public const REFUND_LINE_UNKNOWN = 'REFUND_LINE_UNKNOWN';
+    public const REFUND_ON_ADVANCE = 'REFUND_ON_ADVANCE';
+    public const REFUND_BEFORE_INVOICE = 'REFUND_BEFORE_INVOICE';
+    public const REFUND_NOT_IN_SHOP = 'REFUND_NOT_IN_SHOP';
+    public const PARTIAL_REFUND_NON_VAT = 'PARTIAL_REFUND_NON_VAT';
+    public const CANCEL_WITH_PAYMENTS = 'CANCEL_WITH_PAYMENTS';
+    public const CANCEL_REFUSED = 'CANCEL_REFUSED';
+    public const CANCEL_NEEDS_DECISION = 'CANCEL_NEEDS_DECISION';
 
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)

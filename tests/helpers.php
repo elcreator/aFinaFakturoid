@@ -675,6 +675,38 @@ function fakturoidCaptured(array $o = []): \Elcreator\aFina\Events\IntegrationEv
     );
 }
 
+/**
+ * A PaymentRefunded as aFina delivers it to `refunds.v1` (the package's allowlist applied). Keys: amount (minor),
+ * currency, provider, factId, refundId, refundedAt, occurredAt, allocations (list of [source, id, amount|null]), lines
+ * (list of [line_key, amount, quantity|null]), source, eventId.
+ */
+function fakturoidRefunded(array $o = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    $amount = $o['amount'] ?? 2100;
+    $allocations = array_map(static fn (array $a) => array_filter(['commerce_source' => $a[0], 'order_local_id' => $a[1], 'amount_minor' => $a[2] ?? null], static fn ($v) => $v !== null),
+        $o['allocations'] ?? [[FAKTUROID_TEST_SOURCE, $o['orderId'] ?? '1001', $amount]]);
+    $payload = [
+        'refund_id' => $o['refundId'] ?? '0192a4f0-7c1e-7d3a-9b1e-00000000f001',
+        'amount_minor' => $amount,
+        'currency' => $o['currency'] ?? 'CZK',
+        'ledger_kind' => 'final',
+        'provider' => $o['provider'] ?? 'card',
+        'provider_ref' => 're_' . substr(md5((string) ($o['factId'] ?? $amount)), 0, 10),
+        'fact_id' => $o['factId'] ?? 'refund-fact-1',
+        'method_code' => 'card',
+        'refund_of' => ['fact_id' => 'fact-capture-1', 'provider_ref' => 'ch_1'],
+        'refunded_at' => $o['refundedAt'] ?? '2026-12-08T10:30:00.000Z',
+        'environment' => 'live',
+        'allocations' => $allocations,
+        'lines' => array_map(static fn (array $l) => array_filter(['line_key' => $l[0], 'amount_minor' => $l[1], 'quantity' => $l[2] ?? null], static fn ($v) => $v !== null),
+            $o['lines'] ?? []),
+    ];
+
+    return new \Elcreator\aFina\Events\IntegrationEvent($o['eventId'] ?? \Illuminate\Support\Str::uuid()->toString(), 'PaymentRefunded', 1, $o['source'] ?? 'afina', 'payment',
+        '0192a4f0-7c1e-7d3a-9b1e-000000000001', null, $o['occurredAt'] ?? '2026-12-08T10:30:00.000Z', '2026-12-08T10:30:00.000Z', \Illuminate\Support\Str::uuid()->toString(),
+        null, $payload);
+}
+
 /** A Finance payment record of the suite's order. */
 function fakturoidFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'CZK', string $orderId = '1001', int $refunded = 0): \Elcreator\aFina\Finance\Payments\PaymentRecord
 {
@@ -725,8 +757,15 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         $s['reader'], $s['settings']);
     $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE, $s['finalJob']);
+    // FK09: corrections, cancels and refunds.
+    $s['corrections'] = new \Elcreator\aFinaFakturoid\Refunds\Corrections($s['issuer'], $s['issueIntents'], $s['orderRefs'], $s['recorder'], $s['queries'], $s['registry'],
+        $s['runner'], $s['reviews'], $s['settings'], $s['clock']);
+    $s['cancellations'] = new \Elcreator\aFinaFakturoid\Refunds\Cancellations($s['runner'], $s['orderRefs'], $s['corrections'], $s['queries'], $s['registry'], $s['reviews'],
+        $s['settings'], $s['clock']);
+    $s['refunds'] = new \Elcreator\aFinaFakturoid\Refunds\Refunds($s['reader'], $s['orderRefs'], $s['corrections'], $s['cancellations'], $s['issueIntents'], $s['router'],
+        $s['reviews'], $s['settings'], $s['financePayments']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals']);
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations']);
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures']);
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
         $s['inboundQueue'], $s['settings'], $s['clock']);

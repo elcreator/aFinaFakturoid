@@ -28,6 +28,10 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `webhooks_unapproved` | off | How Fakturoid answers webhook management for an OAuth app it has not approved (A.25) | Webhooks are allowed on paid plans | 403 `{"error": "forbidden"}` (assumed body), mapped to `POLICY_REFUSED` |
 | `tax_document_create_existing` | off | How `create_tax_document.json` answers for a payment that has a tax document already (A.20 documents only `422 {"errors": {"document": ["Tax document cannot be created"]}}`) | 422 `document`; the package reads the proforma back and takes the document it names | 201 with the payment as it is |
 | `pairing_partial_amounts` | off | Whether Fakturoid's bank pairing records a transfer of another amount than the document's remaining amount | Only the exact remaining amount pairs; anything else stays in the bank | Any amount up to the remaining amount pairs as a partial payment |
+| `correction_multiple` | off | Whether an invoice takes more than one correction (A.18) | A second uncancelled correction of the same invoice is refused with 422 `correction_id` "has already been corrected" (assumed wording): the package raises `CORRECTION_EXISTS` | Any number of corrections; the package still issues one per invoice |
+| `correction_payment_positive` | off | Which sign a payment on a correction carries (A.18) | Only a negative `amount` (or none: what is left) is accepted; a positive one is 422 `amount` | A positive amount is accepted too. The package sends no amount either way |
+| `cancel_paid_refused` | off | Whether `fire.json?event=cancel` refuses a paid invoice of a non-payer (A.22) | Allowed | 422 `event`: the package raises `CANCEL_REFUSED` |
+| `fire_returns_document` | off | What `fire.json` answers (A.22) | 204 without a body | 200 with the document. The package reads the document back either way |
 
 ## Assumptions without a switch
 
@@ -122,6 +126,17 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `invoices/search.json` fields | The docs now list `variable_symbol` among the searched fields | `proforma.vs_search_verified` stays the owner's switch until checked on the test account |
 | Deadline of a tax document | By the account's country: CZ `paid_on` + 15 days, SK by the day of receipt: the later of `paid_on` + 15 days and the month end before 2027, `paid_on` + 15 days from 2027, `paid_on` + 10 days from 2030-07-01; none elsewhere; `advance.document_deadlines` overrides it | LB-CZ-VAT-28-8, LB-SK-VAT-73-1B, LB-SK-VAT-85O-6, LB-SK-VAT-73-2030 in [legal-basis.md](legal-basis.md) |
 
+## Assumptions of refunds and cancellations (FK09)
+
+| Topic | What the package and the fake do | Why |
+|---|---|---|
+| Correction | `POST invoices.json` with `document_type=correction`, `correction_id` = the invoice, the invoice's subject, currency, rate, language, `oss` and reverse charge, `vat_price_mode=from_total_with_vat` for a refund (the invoice's mode for a cancel), negative quantities, `taxable_fulfillment_due` = the day of the corrective event, `note` = the reason. The fake answers negative `subtotal`, `total` and `remaining_amount`, numbers it `OD<year>-<seq>` and refuses a correction for a non-payer (422 `document_type`) or of a cancelled document or one that is not an invoice (422 `correction_id`) | `document_type=correction` and `correction_id` are documented; the signs, the numbering, the refusals and whether `vat_price_mode` is honoured on a correction are assumed (A.18; switches `correction_multiple`, `correction_payment_positive`) |
+| Refund payment | `POST invoices/{correction}/payments.json` with `paid_on` and no amount, only when the invoice was paid in full; the correction is read first and a payment found is taken. The fake applies it as a negative amount and marks the correction paid | Whether Fakturoid expects a refund payment on a correction, and with which sign, is not documented (A.18) |
+| Cancel | `POST invoices/{id}/fire.json?event=cancel`, no body; the document is read first and after a lost answer. The fake answers 204, emits `invoice_cancelled`, refuses (422 `event`) a cancelled document, a VAT payer's invoice, a proforma with tax documents or paid with a final invoice, a correction or a tax document; a locked document is 403 `document_locked`. `undo_cancel`, `mark_as_sent`, `lock` and `unlock` are served too | `fire.json` and its events are documented (A.22); the refusals and the answer are assumed (switches `cancel_paid_refused`, `fire_returns_document`) |
+| Payment removal | `DELETE invoices/{id}/payments/{payment}.json`: 204, 404 for an unknown payment, 422 `payment` for one with a tax document. The package never calls it | The endpoint is documented; the refusal is assumed (A.23) |
+| Deleting documents | Never: deleting releases the number (A.23; LB-CZ-ACC-NO-DELETE) | Documented |
+| Refunds of bank payments | A Fakturoid bank payment captured in aFina cannot be refunded through Finance yet (KR-17); `fakturoid:refund` records it by hand and raises `REFUND_NOT_IN_SHOP` | Kernel gap, not a Fakturoid fact |
+
 ## Assumptions of the connection (FK02)
 
 | Topic | What the package does | Why |
@@ -141,8 +156,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 ## Not served yet
 
-Added by later cards: cancel rules, `fire.json`, corrections and payment removal
-(FK09). Subject updates (`PATCH subjects/{id}.json`) are not served: the package never changes a contact.
+Subject updates (`PATCH subjects/{id}.json`) are not served: the package never changes a contact.
 
 ## Control endpoints of the HTTP mode
 

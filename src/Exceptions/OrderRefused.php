@@ -50,6 +50,9 @@ final class OrderRefused extends FakturoidException
     public const PROFORMA_DEPOSIT_UNSUPPORTED = 'PROFORMA_DEPOSIT_UNSUPPORTED';
     public const PROFORMA_DISABLED = 'PROFORMA_DISABLED';
 
+    // Refunds (spec §13).
+    public const REFUND_NOT_BANK = 'REFUND_NOT_BANK';
+
     public function retryable(): bool
     {
         return false;

@@ -10,7 +10,7 @@ namespace Elcreator\aFinaFakturoid\Testing;
  * invoices (index, search, detail, create of `invoice` and `proforma` with `proforma_followup_document`, PDF; a paid
  * proforma's follow-up document: the paid final invoice with `related_id`, or a `tax_document` named by the payment's
  * `tax_document_id`) and
- * payments (create); webhooks and events are
+ * payments (create, delete), corrections (A.18) and fire events (A.22, `cancel` with its rules); webhooks and events are
  * FakeWebhooks', and every create here emits its events there. Business rules: no drafts
  * (a created document is numbered at once), the subject limit of the free plan, 403 `upgrade_required` for inventory
  * on a plan without it, 403 on paying a paid document.
@@ -20,7 +20,10 @@ namespace Elcreator\aFinaFakturoid\Testing;
  */
 final class FakeApi
 {
-    public const DOCUMENT_TYPES = ['invoice', 'proforma', 'final_invoice'];
+    public const DOCUMENT_TYPES = ['invoice', 'proforma', 'final_invoice', 'correction'];
+
+    /** The events fire.json serves (A.22). */
+    public const FIRE_EVENTS = ['cancel', 'undo_cancel', 'mark_as_sent', 'lock', 'unlock'];
 
     /** `proforma_followup_document` values (A.19). */
     public const FOLLOWUP_DOCUMENTS = ['final_invoice_paid', 'final_invoice', 'tax_document', 'none'];
@@ -53,7 +56,9 @@ final class FakeApi
             ->route('POST', '/accounts/{slug}/invoices.json', $this->createInvoice(...))
             ->route('GET', '/accounts/{slug}/invoices/{id}/download.pdf', $this->download(...))
             ->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', $this->createPayment(...))
-            ->route('POST', '/accounts/{slug}/invoices/{id}/payments/{payment}/create_tax_document.json', $this->createTaxDocument(...));
+            ->route('POST', '/accounts/{slug}/invoices/{id}/payments/{payment}/create_tax_document.json', $this->createTaxDocument(...))
+            ->route('DELETE', '/accounts/{slug}/invoices/{id}/payments/{payment}.json', $this->deletePayment(...))
+            ->route('POST', '/accounts/{slug}/invoices/{id}/fire.json', $this->fire(...));
     }
 
     // ---- OAuth and user -------------------------------------------------------------------------------------
@@ -362,6 +367,7 @@ final class FakeApi
 
         $symbol = isset($input['variable_symbol']) ? (string) $input['variable_symbol'] : null;
         $advances = $type === 'final_invoice' ? $this->advances($state['invoices'], $input['tax_document_ids'] ?? null) : [];
+        $corrected = $type === 'correction' ? $this->corrected($state, $input['correction_id'] ?? null) : null;
 
         if ($symbol !== null && $this->fake->switchOn('variable_symbol_strict') && preg_match('~^[0-9]{1,10}$~', $symbol) !== 1) {
             return FakeResponse::invalid('variable_symbol', 'is invalid');
@@ -383,7 +389,7 @@ final class FakeApi
         $today = $this->today();
         $sequence = ($this->fake->state()->accounts[$slug]['numbers'][$type] ?? 0) + 1;
         $this->fake->state()->accounts[$slug]['numbers'][$type] = $sequence;
-        $number = ($type === 'proforma' ? 'P' : '') . substr($today, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT);
+        $number = ($type === 'proforma' ? 'P' : ($type === 'correction' ? 'OD' : '')) . substr($today, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT);
         $mode = (string) ($input['vat_price_mode'] ?? $account['vat_price_mode'] ?? 'without_vat');
         $reverseCharge = ($input['transferred_tax_liability'] ?? false) === true;
         [$subtotal, $total] = self::totals($lines, $mode, ($account['vat_mode'] ?? 'vat_payer') === 'vat_payer' && !$reverseCharge, $this->fake->switchOn('vat_per_rate_summary'));
@@ -421,8 +427,10 @@ final class FakeApi
             'lines' => $lines,
             'subtotal' => $subtotal,
             'total' => $total,
-            'remaining_amount' => max(0.0, round($total - array_sum(array_column($advances, 'total')), 2)),
+            // A correction's amounts carry its sign (A.18): what is left to pay back is negative.
+            'remaining_amount' => $type === 'correction' ? $total : max(0.0, round($total - array_sum(array_column($advances, 'total')), 2)),
             'payments' => [],
+            'correction_id' => $corrected === null ? null : (int) $corrected['id'],
             // A.36: a final invoice names its proforma (`related_id`, read and write) and lists the advances it deducts.
             'related_id' => $type === 'final_invoice' && isset($input['related_id']) ? (int) $input['related_id'] : null,
             'paid_advances' => array_map(static fn (array $t) => ['id' => $t['id'], 'number' => $t['number'], 'variable_symbol' => $t['variable_symbol'] ?? null,
@@ -460,7 +468,11 @@ final class FakeApi
 
     // ---- Payments -------------------------------------------------------------------------------------------
 
-    /** 403 on a paid document (A.20); a payment of the whole remaining amount marks it paid. */
+    /**
+     * 403 on a paid document (A.20); a payment of the whole remaining amount marks it paid. Without `amount` the
+     * remaining amount is paid. A correction is paid back with a negative amount (`correction_payment_positive`: a
+     * positive one is taken too).
+     */
     private function createPayment(FakeRequest $request): FakeResponse
     {
         $invoice = $this->invoice($request);
@@ -470,7 +482,13 @@ final class FakeApi
             return FakeResponse::error(403, 'already_paid', 'The document is already paid.');
         }
 
-        if (round((float) ($input['amount'] ?? $invoice['remaining_amount']), 2) <= 0) {
+        $amount = round((float) ($input['amount'] ?? $invoice['remaining_amount']), 2);
+
+        if ($invoice['document_type'] === 'correction') {
+            if ($amount === 0.0 || ($amount > 0 && !$this->fake->switchOn('correction_payment_positive'))) {
+                return FakeResponse::invalid('amount', 'must be less than 0');
+            }
+        } elseif ($amount <= 0) {
             return FakeResponse::invalid('amount', 'must be greater than 0');
         }
 
@@ -491,6 +509,9 @@ final class FakeApi
     {
         $row = &$this->fake->state()->accounts[$slug]['invoices'][(string) $invoiceId];
         $amount = round((float) ($input['amount'] ?? $row['remaining_amount']), 2);
+        // A correction is paid back: its amounts are negative whatever sign was sent.
+        $sign = $row['document_type'] === 'correction' ? -1.0 : 1.0;
+        $amount = $sign * abs($amount);
         $now = $this->timestamp();
         $payment = [
             'id' => $this->fake->nextId(),
@@ -505,9 +526,9 @@ final class FakeApi
             'created_at' => $now,
             'updated_at' => $now,
         ];
-        $remaining = round((float) $row['remaining_amount'] - $amount, 2);
+        $remaining = round(abs((float) $row['remaining_amount']) - abs($amount), 2);
         $row['payments'][] = $payment;
-        $row['remaining_amount'] = max(0.0, $remaining);
+        $row['remaining_amount'] = $sign * max(0.0, $remaining);
 
         if (!$this->fake->switchOn('payments_keep_updated_at')) {
             $row['updated_at'] = $now;
@@ -578,6 +599,139 @@ final class FakeApi
         }
 
         return FakeResponse::json(201, $payment);
+    }
+
+    /**
+     * Deletes a payment of a document (A.20): 204, the document's remaining amount back, `invoice_payment_removed`. A
+     * payment that has a tax document is 422 `payment` (assumed: the document would be orphaned).
+     */
+    private function deletePayment(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->invoice($request);
+        $payment = null;
+
+        foreach ($invoice['payments'] as $p) {
+            if ((int) $p['id'] === (int) $request->params['payment']) {
+                $payment = $p;
+            }
+        }
+
+        if ($payment === null) {
+            return FakeResponse::error(404, 'not_found', 'Unknown payment.');
+        }
+
+        if (($payment['tax_document_id'] ?? null) !== null) {
+            return FakeResponse::invalid('payment', 'has a tax document');
+        }
+
+        $this->fake->merchant()->removePayment((int) $invoice['id'], (int) $payment['id'], $request->params['slug']);
+
+        return new FakeResponse(204, '');
+    }
+
+    /**
+     * Fire events (A.22). `cancel` works for proformas and for invoices of an account that is no VAT payer; it is
+     * 422 `event` for an invoice of a VAT payer, a tax document, a correction, a final invoice, a proforma with tax
+     * documents or settled by a final invoice, a cancelled document, and (with `cancel_paid_refused`) a paid invoice; a
+     * locked document is 403 `document_locked`. Answers 204 (`fire_returns_document`: 200 with the document).
+     */
+    private function fire(FakeRequest $request): FakeResponse
+    {
+        $slug = $request->params['slug'];
+        $invoice = $this->invoice($request);
+        $input = $request->input();
+        $event = (string) ($request->query['event'] ?? $input['event'] ?? '');
+        $vatPayer = ($this->state($request)['account']['vat_mode'] ?? 'vat_payer') === 'vat_payer';
+        $locked = ($invoice['locked_at'] ?? null) !== null;
+        $cancelled = $invoice['status'] === 'cancelled';
+
+        if (!in_array($event, self::FIRE_EVENTS, true)) {
+            return FakeResponse::invalid('event', 'is not included in the list');
+        }
+
+        if ($locked && !in_array($event, ['unlock', 'mark_as_sent'], true)) {
+            return FakeResponse::error(403, 'document_locked', 'The document is locked.');
+        }
+
+        $events = [];
+
+        switch ($event) {
+            case 'cancel':
+                $taxDocuments = array_filter($invoice['payments'] ?? [], static fn (array $p) => ($p['tax_document_id'] ?? null) !== null);
+                $refused = $cancelled
+                    || !in_array($invoice['document_type'], ['invoice', 'proforma'], true)
+                    || ($invoice['document_type'] === 'invoice' && $vatPayer)
+                    || ($invoice['document_type'] === 'proforma' && ($taxDocuments !== [] || ($invoice['status'] === 'paid' && ($invoice['related_id'] ?? null) !== null)))
+                    || ($invoice['document_type'] === 'invoice' && $invoice['status'] === 'paid' && $this->fake->switchOn('cancel_paid_refused'));
+
+                if ($refused) {
+                    return FakeResponse::invalid('event', 'cancel cannot be fired for this document');
+                }
+
+                $invoice['status'] = 'cancelled';
+                $invoice['cancelled_at'] = $this->timestamp();
+                $events[] = 'invoice_cancelled';
+                break;
+            case 'undo_cancel':
+                if (!$cancelled) {
+                    return FakeResponse::invalid('event', 'undo_cancel cannot be fired for this document');
+                }
+
+                $invoice['status'] = abs((float) $invoice['remaining_amount']) <= 0 ? 'paid' : (($invoice['sent_at'] ?? null) !== null ? 'sent' : 'open');
+                $invoice['cancelled_at'] = null;
+                $events[] = 'invoice_cancellation_removed';
+                break;
+            case 'mark_as_sent':
+                $invoice['sent_at'] ??= $this->timestamp();
+                $invoice['status'] = $invoice['status'] === 'open' ? 'sent' : $invoice['status'];
+                $events[] = 'invoice_sent';
+                break;
+            case 'lock':
+                $invoice['locked_at'] = $this->timestamp();
+                $events[] = 'invoice_locked';
+                break;
+            case 'unlock':
+                $invoice['locked_at'] = null;
+                $events[] = 'invoice_unlocked';
+                break;
+        }
+
+        $invoice['updated_at'] = $this->timestamp();
+        $this->fake->state()->accounts[$slug]['invoices'][(string) $invoice['id']] = $invoice;
+
+        foreach ($events as $name) {
+            $this->fake->webhooks()->emit($slug, $name, $invoice);
+        }
+
+        return $this->fake->switchOn('fire_returns_document') ? FakeResponse::json(200, $invoice) : new FakeResponse(204, '');
+    }
+
+    /**
+     * The document a correction corrects (A.18): an issued, uncancelled invoice or final invoice of an account that is a
+     * VAT payer (a rule of the UI), with no other uncancelled correction unless `correction_multiple`; otherwise 422.
+     *
+     * @return array<string, mixed>
+     */
+    private function corrected(array $state, mixed $id): array
+    {
+        $document = is_numeric($id) ? ($state['invoices'][(string) (int) $id] ?? null) : null;
+
+        if (($state['account']['vat_mode'] ?? 'vat_payer') !== 'vat_payer') {
+            throw new FakeRejection(FakeResponse::invalid('document_type', 'correction is available to VAT payers only'));
+        }
+
+        if ($document === null || !in_array($document['document_type'], ['invoice', 'final_invoice'], true) || $document['status'] === 'cancelled') {
+            throw new FakeRejection(FakeResponse::invalid('correction_id', 'is invalid'));
+        }
+
+        foreach ($state['invoices'] as $other) {
+            if ($other['document_type'] === 'correction' && (int) ($other['correction_id'] ?? 0) === (int) $document['id'] && $other['status'] !== 'cancelled'
+                && !$this->fake->switchOn('correction_multiple')) {
+                throw new FakeRejection(FakeResponse::invalid('correction_id', 'has already been corrected'));
+            }
+        }
+
+        return $document;
     }
 
     /**

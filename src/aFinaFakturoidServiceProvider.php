@@ -48,6 +48,10 @@ use Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand;
 use Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand;
 use Elcreator\aFinaFakturoid\Delivery\Consumers;
 use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
+use Elcreator\aFinaFakturoid\Refunds\Cancellations;
+use Elcreator\aFinaFakturoid\Refunds\Corrections;
+use Elcreator\aFinaFakturoid\Refunds\Refunds;
+use Elcreator\aFinaFakturoid\Console\RefundCommand;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
@@ -370,6 +374,42 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(ProformaExporter::class),
             $app->make(FinalInvoices::class),
+            $app->make(Refunds::class),
+            $app->make(Cancellations::class),
+        ));
+        // Refunds and cancellations (FK09, spec §13).
+        $this->app->singleton(Corrections::class, static fn ($app) => new Corrections(
+            $app->make(InvoiceIssuer::class),
+            $app->make(IssueIntents::class),
+            $app->make(OrderReferences::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentRegistry::class),
+            $app->make(OperationRunner::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(Cancellations::class, static fn ($app) => new Cancellations(
+            $app->make(OperationRunner::class),
+            $app->make(OrderReferences::class),
+            $app->make(Corrections::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentRegistry::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(Refunds::class, static fn ($app) => new Refunds(
+            $app->make(OrderReader::class),
+            $app->make(OrderReferences::class),
+            $app->make(Corrections::class),
+            $app->make(Cancellations::class),
+            $app->make(IssueIntents::class),
+            $app->make(Router::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            self::financePayments($app),
         ));
         $this->app->singleton(FinalInvoices::class, static fn ($app) => new FinalInvoices(
             $app->make(OrderReferences::class),
@@ -397,7 +437,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class,
-            FinalInvoiceCommand::class]);
+            FinalInvoiceCommand::class, RefundCommand::class]);
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
             Schedules::everyMinute($this->app, 'fakturoid:poll');
             Schedules::every($this->app, 'fakturoid:advances', 60);

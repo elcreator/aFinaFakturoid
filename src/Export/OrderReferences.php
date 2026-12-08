@@ -26,6 +26,8 @@ final class OrderReferences
     public const ROLE_PROFORMA = 'proforma';
     /** A tax document of a proforma payment, one reference per document: `tax_document:<id>`. */
     public const ROLE_TAX_DOCUMENT = 'tax_document';
+    /** The correction of the order's invoice (FK09): one per invoice, so one per order and connection. */
+    public const ROLE_CORRECTION = 'correction';
 
     public function __construct(private readonly ExternalReferenceRepository $references)
     {
@@ -41,6 +43,24 @@ final class OrderReferences
     public function issuedProforma(Connection $connection, OrderSnapshot $order): ?IssuedInvoice
     {
         return $this->issued($connection, $order, self::ROLE_PROFORMA);
+    }
+
+    /** The correction of the order's invoice in the connection, null before one is attached. */
+    public function correction(Connection $connection, OrderSnapshot $order): ?IssuedInvoice
+    {
+        return $this->issued($connection, $order, self::ROLE_CORRECTION);
+    }
+
+    /** Whether the order has an invoice or a proforma referenced in the connection (an order cancel may concern it). */
+    public function hasDocuments(Connection $connection, string $orderSource, string $orderLocalId): bool
+    {
+        foreach ([self::ROLE_INVOICE, self::ROLE_PROFORMA] as $role) {
+            if ($this->references->find(new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $orderLocalId, $connection->id(), $connection->environment(), $orderSource, $role)) !== null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function issued(Connection $connection, OrderSnapshot $order, string $role): ?IssuedInvoice

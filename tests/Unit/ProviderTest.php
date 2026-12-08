@@ -130,6 +130,7 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\PollCommand::class,
         \Elcreator\aFinaFakturoid\Console\AdvancesCommand::class,
         \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand::class,
+        \Elcreator\aFinaFakturoid\Console\RefundCommand::class,
     ]);
 });
 
@@ -384,7 +385,8 @@ it('registers the consumers of each connection, the PDF job and the export servi
     $consumers = $app->make(SubscriptionRegistry::class)->handledConsumers();
     $jobs = $app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
 
-    expect($consumers)->toBe(['afinafakturoid/' . $s['connection']->id() . '/orders.v1', 'afinafakturoid/' . $s['connection']->id() . '/payments.v1'])
+    expect($consumers)->toBe(['afinafakturoid/' . $s['connection']->id() . '/orders.v1', 'afinafakturoid/' . $s['connection']->id() . '/payments.v1',
+        'afinafakturoid/' . $s['connection']->id() . '/refunds.v1'])
         ->and($app['config']->get('cms.settings.aFina.minimisation.recipients'))->toHaveKey($consumers[0])
         ->and($jobs->handler(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\PdfFetchJob::class)
         ->and($jobs->handler(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::class)

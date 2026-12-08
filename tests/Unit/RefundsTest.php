@@ -1,0 +1,361 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Refunds\Refund;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = [], bool $vatPayer = true): void {
+        if (!$vatPayer) {
+            $this->fake->updateAccount(FakeFakturoid::ACCOUNT, ['vat_mode' => 'non_vat_payer']);
+        }
+
+        // An invoice issued by hand is dated by its issue (its payment date is not known).
+        $this->s = fakturoidInbound($this->fake, array_replace_recursive(['invoice' => ['taxable_date' => 'issue_date']], $package));
+
+        if (!$vatPayer) {
+            $this->s['snapshots']->refresh($this->s['connection'], $this->s['client']);
+            $this->s['connection'] = $this->s['repo']->get($this->s['connection']->id());
+        }
+    };
+    ($this->setUp)();
+    $this->order = fn (array $o = []) => $this->s['orders']->put(fakturoidOrder($o + ['total' => 12100]));
+    // A paid invoice: the capture issues it and posts its payment.
+    $this->paid = function (array $o = []) {
+        $order = ($this->order)($o);
+
+        return $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['eventId' => '0192a4f0-0000-7000-8000-0000000000c1', 'amount' => $order->total->amount_minor]));
+    };
+    // An unpaid invoice, issued by hand.
+    $this->unpaid = fn (array $o = []) => $this->s['exporter']->export($this->s['connection'], ($this->order)($o), $this->s['client'], InvoiceExporter::MANUAL);
+    $this->refund = fn (array $o = []) => $this->s['delivery']->refund($this->s['connection']->id(), fakturoidRefunded($o));
+    $this->corrections = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'correction'));
+    $this->invoice = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))[0];
+    $this->reviews = fn (?string $code = null) => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()),
+        static fn ($r) => $code === null || $r->code === $code));
+    $this->cancelled = function (string $status = '9') {
+        $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => (int) $status]));
+
+        return $this->s['delivery']->order($this->s['connection']->id(), new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1,
+            'shop', 'order', '1001', null, '2026-12-08T11:00:00.000Z', '2026-12-08T11:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']));
+    };
+});
+
+// ---- Refunds of a VAT payer (spec §13.1) ----------------------------------------------------------------------
+
+it('corrects a paid invoice by one line at its rate, dated by the refund, links it in K44 and pays it back, once', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+
+    $first = ($this->refund)(['eventId' => '0192a4f0-0000-7000-8000-0000000000a1', 'amount' => 2420]);
+    $writes = count($this->fake->writes());
+    $again = ($this->refund)(['eventId' => '0192a4f0-0000-7000-8000-0000000000a1', 'amount' => 2420]);
+    $correction = ($this->corrections)()[0];
+    $document = $this->s['queries']->find($first->receipt['document_id']);
+    $invoiceDocument = $this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder());
+
+    expect($first->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($first->receipt)->toMatchArray(['correction_id' => $correction['id'], 'refund_payment_id' => $correction['payments'][0]['id']])
+        ->and($correction)->toMatchArray(['correction_id' => ($this->invoice)()['id'], 'taxable_fulfillment_due' => '2026-12-08', 'vat_price_mode' => 'from_total_with_vat',
+            'note' => 'Refund of a payment', 'total' => -24.2, 'status' => 'paid'])
+        ->and($correction['lines'])->toHaveCount(1)
+        ->and($correction['lines'][0])->toMatchArray(['name' => 'Refund', 'quantity' => -1.0, 'unit_price' => 24.2, 'vat_rate' => 21.0])
+        ->and($correction['custom_id'])->toBe('evo:default:shop:order:1001:correction:' . Refund::fromEvent(fakturoidRefunded())[0]->factRef)
+        ->and($document->kind)->toBe(LegalDocument::CREDIT_NOTE)
+        ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and(array_map(fn (DocumentLink $l) => [$l->type, $l->id, $l->relation], $document->links))->toEqualCanonicalizing([
+            ['order', '1001', 'order'], ['document', $invoiceDocument, 'corrects'], ['payment', '0192a4f0-7c1e-7d3a-9b1e-00000000f001', 'refund'],
+        ])
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('corrects an unpaid invoice without a refund payment', function () {
+    ($this->unpaid)();
+    $this->fake->advance(3600);
+
+    $outcome = ($this->refund)();
+
+    expect($outcome->receipt)->toMatchArray(['refund_payment' => 'invoice_unpaid'])
+        ->and(($this->corrections)()[0]['payments'])->toBe([]);
+});
+
+it('takes one correction per invoice: a second refund raises CORRECTION_EXISTS and issues nothing', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    ($this->refund)(['factId' => 'refund-fact-1']);
+
+    $second = ($this->refund)(['factId' => 'refund-fact-2', 'refundId' => '0192a4f0-7c1e-7d3a-9b1e-00000000f002']);
+
+    expect($second->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_EXISTS])
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
+it('adopts Fakturoid\'s refusal of a second correction as CORRECTION_EXISTS', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->inject(Fault::refused('correction_id', 'has already been corrected'), 'POST', 'accounts/*/invoices.json');
+
+    $outcome = ($this->refund)();
+
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_EXISTS])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('raises REFUND_MIXED_RATES when the invoice has several rates and the refund names no lines', function () {
+    ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
+    $this->fake->advance(3600);
+
+    $outcome = ($this->refund)();
+
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_MIXED_RATES])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('corrects the refunded order lines when the refund names them', function () {
+    ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
+    $this->fake->advance(3600);
+
+    $outcome = ($this->refund)(['amount' => 11200, 'lines' => [['l2', 11200, '1']]]);
+    $correction = ($this->corrections)()[0];
+
+    expect($outcome->receipt)->toHaveKey('correction_id')
+        ->and($correction['lines'])->toHaveCount(1)
+        ->and($correction['lines'][0])->toMatchArray(['name' => 'Book', 'quantity' => -1.0, 'unit_price' => 112.0, 'vat_rate' => 12.0])
+        ->and($correction['total'])->toBe(-112.0);
+});
+
+it('raises REFUND_LINE_UNKNOWN for a refunded line the invoice does not have', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+
+    $outcome = ($this->refund)(['amount' => 2420, 'lines' => [['l9', 2420]]]);
+
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_LINE_UNKNOWN]);
+});
+
+it('raises REFUND_BEFORE_INVOICE when the invoice was issued after the refund', function () {
+    ($this->paid)();
+
+    $outcome = ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_BEFORE_INVOICE])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('skips the refund of a cancelled invoice and of another source, and its own events', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $id = ($this->invoice)()['id'];
+    $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][(string) $id]['status'] = 'cancelled';
+
+    expect(($this->refund)()->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
+        ->and(($this->refund)(['allocations' => [['other-shop', '1001', 2100]]])->receipt)->toMatchArray(['skipped' => 'no_invoice'])
+        ->and(($this->refund)(['source' => 'afinafakturoid'])->receipt)->toBe(['skipped' => 'own_event'])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+// ---- Before the invoice ---------------------------------------------------------------------------------------
+
+it('parks a refund of an order still to be invoiced on the order, and skips one of a cancelled order', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    ($this->order)();
+
+    $parked = ($this->refund)();
+    ($this->order)(['status' => 9]);
+    $cancelled = ($this->refund)();
+
+    expect($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(array_map(fn ($subject) => $subject->toArray(), $parked->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001']])
+        ->and($cancelled->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001']);
+});
+
+it('raises REFUND_ON_ADVANCE for a refund of an order that has a proforma only', function () {
+    $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+
+    $outcome = ($this->refund)();
+
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_ON_ADVANCE])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('handles each refunded order of a refund on its own', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+
+    $refunds = Refund::fromEvent(fakturoidRefunded(['amount' => 3000, 'allocations' => [['shop', '1001', 2000], ['shop', '1002', 1000]]]));
+
+    expect(array_map(fn (Refund $r) => [$r->orderLocalId, $r->money->amount_minor], $refunds))->toBe([['1001', 2000], ['1002', 1000]])
+        ->and($refunds[0]->factRef)->not->toBe($refunds[1]->factRef)
+        ->and(Refund::fromEvent(fakturoidRefunded(['allocations' => []])))->toBe([]);
+});
+
+// ---- A non-VAT payer (LB-CZ-VAT-NON-PAYER) --------------------------------------------------------------------
+
+it('cancels the whole invoice of a non-VAT payer on a full refund, and asks a person about a partial one', function () {
+    ($this->setUp)([], false);
+    ($this->paid)(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+    $this->fake->advance(3600);
+
+    $partial = ($this->refund)(['amount' => 4000]);
+    $full = ($this->refund)(['amount' => 10000, 'factId' => 'refund-fact-2']);
+    $invoice = ($this->invoice)();
+    $document = $this->s['queries']->find($this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder()));
+
+    expect($partial->receipt)->toMatchArray(['review' => ReviewRequired::PARTIAL_REFUND_NON_VAT])
+        ->and($full->receipt)->toMatchArray(['cancelled' => $invoice['id']])
+        ->and($invoice['status'])->toBe('cancelled')
+        ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::CANCELLED)
+        ->and(($this->corrections)())->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json')[0]->query)->toBe(['event' => 'cancel']);
+});
+
+// ---- Cancelled orders (spec §13.3) ----------------------------------------------------------------------------
+
+it('cancels an unpaid proforma of a cancelled order', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $issued = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+
+    $outcome = ($this->cancelled)();
+    $again = ($this->cancelled)();
+    $proforma = $this->fake->record('invoices', (int) $issued['proforma_id']);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['cancellation']['proforma'])->toMatchArray(['cancelled' => $proforma['id']])
+        ->and($proforma['status'])->toBe('cancelled')
+        ->and($again->receipt['cancellation']['proforma'])->toMatchArray(['skipped' => 'cancelled'])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toHaveCount(1);
+});
+
+it('corrects the whole unpaid invoice of a VAT payer when its order is cancelled', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    ($this->unpaid)();
+
+    $outcome = ($this->cancelled)();
+    $again = ($this->cancelled)();
+    $correction = ($this->corrections)()[0];
+
+    expect($outcome->receipt['cancellation']['invoice'])->toMatchArray(['correction_id' => $correction['id']])
+        ->and($correction)->toMatchArray(['total' => -121.0, 'note' => 'Order cancelled', 'taxable_fulfillment_due' => '2026-12-08'])
+        ->and($correction['custom_id'])->toBe('evo:default:shop:order:1001:correction:cancel')
+        ->and($correction['lines'][0])->toMatchArray(['quantity' => -1.0, 'unit_price' => 100.0, 'vat_rate' => 21.0])
+        ->and($again->receipt['cancellation']['invoice'])->toMatchArray(['skipped' => 'corrected'])
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
+it('asks a person when invoice.cancel_mode is review, and leaves a paid invoice to its refund', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]], 'invoice' => ['cancel_mode' => 'review']]);
+    ($this->unpaid)();
+
+    $review = ($this->cancelled)();
+
+    expect($review->receipt['cancellation']['invoice'])->toMatchArray(['review' => ReviewRequired::CANCEL_NEEDS_DECISION])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('leaves a paid invoice to its refund when the order is cancelled', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    ($this->paid)();
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['invoice'])->toMatchArray(['skipped' => 'paid'])
+        ->and(($this->corrections)())->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
+});
+
+it('cancels the unpaid invoice of a non-VAT payer when its order is cancelled', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]], false);
+    ($this->unpaid)(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['invoice'])->toMatchArray(['cancelled' => ($this->invoice)()['id']])
+        ->and(($this->invoice)()['status'])->toBe('cancelled');
+});
+
+it('raises CANCEL_REFUSED when Fakturoid refuses the cancel, and changes nothing', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $issued = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][(string) $issued['proforma_id']]['locked_at'] = '2026-12-08T10:00:00+01:00';
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['proforma'])->toMatchArray(['review' => ReviewRequired::CANCEL_REFUSED])
+        ->and($this->fake->record('invoices', (int) $issued['proforma_id'])['status'])->not->toBe('cancelled');
+});
+
+it('reads a cancel whose answer was lost before sending it again', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $issued = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/fire.json');
+
+    $lost = ($this->cancelled)();
+    $this->fake->advance(600);
+    $found = ($this->cancelled)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($found->receipt['cancellation']['proforma'])->toMatchArray(['skipped' => 'cancelled'])
+        ->and($this->fake->writes('accounts/*/invoices/*/fire.json'))->toHaveCount(1)
+        ->and($this->fake->record('invoices', (int) $issued['proforma_id'])['status'])->toBe('cancelled')
+        ->and($this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $issued['proforma_id'])->status(DocumentStatus::LIFECYCLE))
+        ->toBe(DocumentStatus::CANCELLED);
+});
+
+it('raises CANCEL_WITH_PAYMENTS for a cancelled order whose proforma has a payment', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $issued = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $this->s['client']->post("invoices/{$issued['proforma_id']}/payments.json", ['amount' => '50.00', 'paid_on' => '2026-12-08']);
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['proforma'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
+});
+
+// ---- A bank transfer sent back by hand (until KR-17) ----------------------------------------------------------
+
+it('corrects the invoice of a bank transfer sent back by hand and always raises REFUND_NOT_IN_SHOP', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000bank', 'fakturoid')];
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), $input, $this->s['reader'], $this->s['connections'], $this->s['orderRefs'],
+        $this->s['clients'], $this->s['refunds'], $this->s['reviews'], $this->s['settings']);
+
+    [$missing] = $command(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08']);
+    [$code, $out] = $command(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
+    [$again] = $command(['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank']);
+
+    expect($missing)->toBe(1)
+        ->and($code)->toBe(0)
+        ->and($out)->toContain('Issued Fakturoid correction')
+        ->and($again)->toBe(0)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0])->toMatchArray(['total' => -24.2, 'taxable_fulfillment_due' => '2026-12-08'])
+        ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP))->toHaveCount(1);
+});
+
+it('refuses a refund by hand of an order paid by a gateway', function () {
+    ($this->paid)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000card', 'card')];
+
+    [$code, $out] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), ['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'x'],
+        $this->s['reader'], $this->s['connections'], $this->s['orderRefs'], $this->s['clients'], $this->s['refunds'], $this->s['reviews'], $this->s['settings']);
+
+    expect($code)->toBe(1)
+        ->and(($this->corrections)())->toBe([]);
+});

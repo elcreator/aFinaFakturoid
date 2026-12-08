@@ -47,6 +47,8 @@ final class InvoiceIssuer
     public const INVOICE = 'invoice';
     public const PROFORMA = 'proforma';
     public const FINAL = 'final_invoice';
+    /** A correction of an invoice (FK09, A.18): one per invoice. */
+    public const CORRECTION = 'correction';
 
     /** The last error of an operation whose lookup found several documents. */
     private const SEVERAL = 'IN_DOUBT_AMBIGUOUS: several documents carry the custom_id';
@@ -87,17 +89,18 @@ final class InvoiceIssuer
      * @param array{variable_symbol?: ?string, total_minor?: ?int, currency?: ?string, terms?: array<string, mixed>} $claim
      * @param \Closure(ConnectionInterface): void|null $guard
      * @param \Closure(): void|null $beforeSend
+     * @param OperationClass $class a correction is a financial write (spec §18.1)
      * @throws FakturoidException ReviewRequired, InDoubt, Transient or Fakturoid's refusal
      */
     public function create(Connection $connection, OrderSnapshot $order, array $payload, FakturoidClient $client, IssueIntent $intent, array $claim = [],
-        ?\Closure $guard = null, ?\Closure $beforeSend = null): IssuedInvoice
+        ?\Closure $guard = null, ?\Closure $beforeSend = null, OperationClass $class = OperationClass::NORMAL_WRITE): IssuedInvoice
     {
         $type = $intent->documentType;
         $customId = $intent->customId;
         $payload['custom_id'] = $customId;
         $request = new OperationRequest(
             idempotencyKey: $intent->operationKey,
-            class: OperationClass::NORMAL_WRITE,
+            class: $class,
             // An invoice's body stays the custom_id alone: operations recorded before the proforma keep their hash.
             body: ['custom_id' => $customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]),
             scope: self::SCOPE,

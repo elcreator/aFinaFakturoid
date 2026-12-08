@@ -1,0 +1,265 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Refunds;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\OperationNotSentException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\PolicyRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\Transient;
+use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
+use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Settings;
+
+/**
+ * Cancels Fakturoid documents (spec §13.2, §13.3; A.22). Documents are never deleted: deleting releases their number
+ * (A.23; LB-CZ-ACC-NO-DELETE).
+ *
+ * - **cancel()**: `document.cancel`, a financial write. The document is read first (cancelled already → done), then
+ *   `fire.json?event=cancel`; Fakturoid's refusal (403, 422) is the review CANCEL_REFUSED. Recovery reads the document.
+ *   Its K44 document becomes `cancelled` at once; the inbound side finds nothing left to do.
+ * - **order()**: what a cancelled order does to its documents, each read afresh, so a repeat changes nothing:
+ *   - a proforma without payments or tax documents is cancelled; with them it is CANCEL_WITH_PAYMENTS (money goes back
+ *     first), or nothing when the order's invoice is paid (the refund decides);
+ *   - an unpaid invoice: cancelled for a non-VAT payer (LB-CZ-VAT-NON-PAYER), corrected in full for a VAT payer
+ *     (`invoice.cancel_mode = correction`, LB-CZ-VAT-42) or CANCEL_NEEDS_DECISION (`review`);
+ *   - a paid invoice: nothing (the refund decides); a partly paid one or a final invoice that settles advances:
+ *     CANCEL_WITH_PAYMENTS.
+ */
+final class Cancellations
+{
+    public const SCOPE = 'fakturoid.document.cancel';
+
+    public function __construct(
+        private readonly OperationRunner $runner,
+        private readonly OrderReferences $references,
+        private readonly Corrections $corrections,
+        private readonly DocumentQueries $queries,
+        private readonly DocumentRegistry $registry,
+        private readonly ReviewQueue $reviews,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    /** Whether the order has an invoice or a proforma referenced in the connection. */
+    public function concerns(Connection $connection, string $orderSource, string $orderLocalId): bool
+    {
+        return $this->references->hasDocuments($connection, $orderSource, $orderLocalId);
+    }
+
+    /**
+     * @return array<string, mixed> per document: `invoice`, `proforma` receipts
+     * @throws FakturoidException
+     */
+    public function order(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $day): array
+    {
+        $receipt = [];
+        $invoicePaid = false;
+        $invoice = $this->references->invoice($connection, $order);
+        $proforma = $this->references->issuedProforma($connection, $order);
+
+        if ($invoice !== null) {
+            $receipt['invoice'] = $this->settle($connection, $order, fn (): array => $this->invoice($connection, $order, $invoice, $client, $day, $invoicePaid));
+        }
+
+        if ($proforma !== null) {
+            $receipt['proforma'] = $this->settle($connection, $order, fn (): array => $this->proforma($connection, $order, $proforma, $client, $invoicePaid));
+        }
+
+        return $receipt === [] ? ['skipped' => 'no_documents'] : $receipt;
+    }
+
+    /**
+     * Cancels one document: `['cancelled' => id]` (`existing` when Fakturoid had it cancelled already).
+     *
+     * @throws ReviewRequired CANCEL_REFUSED
+     * @throws FakturoidException
+     */
+    public function cancel(Connection $connection, OrderSnapshot $order, int $documentId, string $number, FakturoidClient $client): array
+    {
+        $refused = null;
+        $result = $this->runner->run(
+            new OperationRequest(
+                idempotencyKey: InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/document.cancel/' . $documentId),
+                class: OperationClass::FINANCIAL_WRITE,
+                body: ['document_id' => $documentId, 'event' => 'cancel'],
+                scope: self::SCOPE,
+                connectionId: $connection->id(),
+                environment: $connection->environment(),
+                accountKey: $connection->accountKey(),
+                target: 'invoice:' . $documentId,
+                recovery: RecoveryStrategy::QUERY,
+            ),
+            function (OperationContext $context) use ($client, $order, $documentId, $number, &$refused): array {
+                try {
+                    if (self::cancelled((array) $client->get("invoices/{$documentId}.json")->data)) {
+                        return ['cancelled' => $documentId, 'existing' => true];
+                    }
+
+                    $client->post("invoices/{$documentId}/fire.json", null, ['event' => 'cancel']);
+                } catch (ValidationFailed|PolicyRefused $e) {
+                    $refused = new ReviewRequired(ReviewRequired::CANCEL_REFUSED, "Fakturoid refused to cancel document {$number} ({$e->errorCode}); nothing was deleted or changed.",
+                        SubjectResolver::orderKey($order), ['document_id' => $documentId, 'error' => strtolower($e->errorCode)]);
+
+                    throw new OperationNotSentException($refused->getMessage());
+                } catch (InDoubt $e) {
+                    throw $e;
+                } catch (Transient $e) {
+                    if ($e->sent) {
+                        throw $e;
+                    }
+
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                } catch (FakturoidException $e) {
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                }
+
+                return ['cancelled' => $documentId];
+            },
+            // A cancel cannot apply twice: not cancelled after a lost answer is safe to send again.
+            static function (OperationContext $context) use ($client, $documentId): Recovery {
+                try {
+                    return self::cancelled((array) $client->get("invoices/{$documentId}.json")->data)
+                        ? Recovery::found(['cancelled' => $documentId, 'existing' => true]) : Recovery::absent();
+                } catch (FakturoidException $e) {
+                    return Recovery::inconclusive($e->errorCode);
+                }
+            },
+        );
+
+        if (!$result->succeeded()) {
+            throw $refused ?? new InDoubt("Whether Fakturoid cancelled document {$number} is not known yet; it is read again before anything is sent.");
+        }
+
+        $this->lifecycle($connection, $documentId);
+
+        return array_filter(['cancelled' => $documentId, 'existing' => ($result->result['existing'] ?? false) ?: null]);
+    }
+
+    /** @param bool $paid set when the invoice is paid in full */
+    private function invoice(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, string $day, bool &$paid): array
+    {
+        $invoice = (array) $client->get("invoices/{$issued->id}.json")->data;
+
+        if (self::cancelled($invoice)) {
+            $this->lifecycle($connection, $issued->id);
+
+            return ['skipped' => 'cancelled', 'invoice_id' => $issued->id];
+        }
+
+        if (($correction = $this->references->correction($connection, $order)) !== null) {
+            return ['skipped' => 'corrected', 'invoice_id' => $issued->id, 'correction_id' => $correction->id];
+        }
+
+        if (($invoice['status'] ?? null) === 'paid') {
+            $paid = true;
+
+            return ['skipped' => 'paid', 'invoice_id' => $issued->id];
+        }
+
+        if (($invoice['document_type'] ?? 'invoice') === InvoiceIssuer::FINAL || (is_array($invoice['payments'] ?? null) && $invoice['payments'] !== [])) {
+            throw self::withPayments($order, $issued);
+        }
+
+        $vatPayer = AccountSnapshots::vatPayer($connection)
+            ?? throw new OrderRefused(OrderRefused::VAT_STATUS_UNKNOWN, 'The VAT status of the Fakturoid account is not known, so whether the invoice is cancelled or corrected is not known either.');
+
+        // LB-CZ-VAT-NON-PAYER: a non-payer's invoice is no tax document; it is cancelled, not corrected.
+        if (!$vatPayer) {
+            return ['invoice_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client);
+        }
+
+        if ((string) $this->settings->get($connection, 'invoice.cancel_mode', 'correction') !== 'correction') {
+            throw new ReviewRequired(ReviewRequired::CANCEL_NEEDS_DECISION, "Order {$order->localId} is cancelled and its unpaid Fakturoid invoice {$issued->number} is a VAT payer's: a person decides how it is corrected.",
+                SubjectResolver::orderKey($order), ['invoice_id' => $issued->id]);
+        }
+
+        // LB-CZ-VAT-42: a VAT payer's invoice is corrected in full, never cancelled.
+        return ['invoice_id' => $issued->id] + $this->corrections->issue($connection, $order, $issued, $invoice, Corrections::CANCEL, Corrections::cancelLines($invoice),
+            (string) ($invoice['vat_price_mode'] ?? 'without_vat'), $day, 'orders.cancel_reason', abs((int) ($issued->totalMinor ?? 0)), $client);
+    }
+
+    private function proforma(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, bool $invoicePaid): array
+    {
+        $proforma = (array) $client->get("invoices/{$issued->id}.json")->data;
+
+        if (self::cancelled($proforma)) {
+            $this->lifecycle($connection, $issued->id);
+
+            return ['skipped' => 'cancelled', 'proforma_id' => $issued->id];
+        }
+
+        $payments = is_array($proforma['payments'] ?? null) ? $proforma['payments'] : [];
+
+        if ($payments !== [] || ($proforma['status'] ?? null) === 'paid') {
+            if ($invoicePaid) {
+                return ['skipped' => 'paid', 'proforma_id' => $issued->id];
+            }
+
+            throw self::withPayments($order, $issued);
+        }
+
+        return ['proforma_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client);
+    }
+
+    /** @param \Closure(): array<string, mixed> $step a review ends only its own document */
+    private function settle(Connection $connection, OrderSnapshot $order, \Closure $step): array
+    {
+        try {
+            return $step();
+        } catch (ReviewRequired $e) {
+            $item = $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, $e->subjectKey, $e->details);
+
+            return ['review' => $e->errorCode, 'review_id' => $item->id];
+        }
+    }
+
+    private function lifecycle(Connection $connection, int $documentId): void
+    {
+        $document = $this->queries->findByExternal('fakturoid', $connection->id(), $connection->environment(), (string) $documentId);
+
+        if ($document !== null && $document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::ISSUED) {
+            $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, $this->clock->now(), source: 'fakturoid'));
+        }
+    }
+
+    private static function withPayments(OrderSnapshot $order, IssuedInvoice $document): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::CANCEL_WITH_PAYMENTS, "Order {$order->localId} is cancelled, but Fakturoid document {$document->number} has payments or advances; the money goes back first, then a person cancels or corrects it.",
+            SubjectResolver::orderKey($order), ['document_id' => $document->id]);
+    }
+
+    /** @param array<string, mixed> $document */
+    private static function cancelled(array $document): bool
+    {
+        return ($document['status'] ?? null) === 'cancelled' || (is_string($document['cancelled_at'] ?? null) && $document['cancelled_at'] !== '');
+    }
+}

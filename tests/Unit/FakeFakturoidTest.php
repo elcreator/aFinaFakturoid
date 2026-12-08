@@ -245,7 +245,8 @@ it('refuses invalid invoices with 422 in the errors format', function (array $ov
     'unknown subject' => [['subject_id' => 4242], 'subject_id'],
     'no lines' => [['lines' => []], 'lines'],
     'line without price' => [['lines' => [['name' => 'x']]], 'lines'],
-    'unsupported type' => [['document_type' => 'correction'], 'document_type'],
+    'unsupported type' => [['document_type' => 'credit_note'], 'document_type'],
+    'correction of nothing' => [['document_type' => 'correction'], 'correction_id'],
     'foreign currency without rate' => [['currency' => 'EUR'], 'exchange_rate'],
 ]);
 
@@ -523,4 +524,85 @@ it('lets a payment by hand issue the proforma\'s follow-up document as the API d
 
     expect($paid['status'])->toBe('paid')
         ->and($this->fake->record('invoices', $paid['related_id']))->toMatchArray(['document_type' => 'invoice', 'status' => 'paid']);
+});
+
+// ---- Corrections, payments and fire events (FK09; A.18, A.22, A.23) ------------------------------------------
+
+it('issues one correction per invoice with negative amounts, and pays it back only with a negative amount', function () {
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
+    $correctionBody = fn () => fakturoidInvoiceBody($invoice['subject_id'], ['document_type' => 'correction', 'correction_id' => $invoice['id'], 'custom_id' => 'c-' . uniqid(),
+        'lines' => [['name' => 'Refund', 'quantity' => -1, 'unit_price' => 24.2, 'vat_rate' => 21]], 'vat_price_mode' => 'from_total_with_vat']);
+
+    $correction = ($this->call)('POST', $this->acct . '/invoices.json', $correctionBody());
+    $second = ($this->call)('POST', $this->acct . '/invoices.json', $correctionBody());
+    $positive = ($this->call)('POST', $this->acct . "/invoices/{$correction->data()['id']}/payments.json", ['amount' => 24.2]);
+    $back = ($this->call)('POST', $this->acct . "/invoices/{$correction->data()['id']}/payments.json", ['paid_on' => '2026-12-08']);
+    $this->fake->switch('correction_multiple');
+    $allowed = ($this->call)('POST', $this->acct . '/invoices.json', $correctionBody());
+
+    expect($correction->status)->toBe(201)
+        ->and($correction->data())->toMatchArray(['document_type' => 'correction', 'correction_id' => $invoice['id'], 'total' => -24.2, 'remaining_amount' => -24.2])
+        ->and($second->status)->toBe(422)
+        ->and(array_keys($second->data()['errors']))->toBe(['correction_id'])
+        ->and($positive->status)->toBe(422)
+        ->and(array_keys($positive->data()['errors']))->toBe(['amount'])
+        ->and($back->status)->toBe(201)
+        ->and($back->data()['amount'])->toBe(-24.2)
+        ->and($this->fake->record('invoices', $correction->data()['id'])['status'])->toBe('paid')
+        ->and($allowed->status)->toBe(201);
+});
+
+it('refuses a correction for a non-VAT payer', function () {
+    $this->fake->updateAccount(FakeFakturoid::ACCOUNT, ['vat_mode' => 'non_vat_payer']);
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
+
+    $refused = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($invoice['subject_id'], ['document_type' => 'correction', 'correction_id' => $invoice['id'],
+        'custom_id' => 'c-1']));
+
+    expect($refused->status)->toBe(422)
+        ->and(array_keys($refused->data()['errors']))->toBe(['document_type']);
+});
+
+it('deletes a payment without a tax document, and refuses one with it', function () {
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
+    $payment = ($this->call)('POST', $this->acct . "/invoices/{$invoice['id']}/payments.json", ['amount' => 50])->data();
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($invoice['subject_id'], ['document_type' => 'proforma', 'custom_id' => 'p-1']))->data();
+    $advance = ($this->call)('POST', $this->acct . "/invoices/{$proforma['id']}/payments.json", ['amount' => 121, 'proforma_followup_document' => 'tax_document'])->data();
+
+    $deleted = ($this->call)('DELETE', $this->acct . "/invoices/{$invoice['id']}/payments/{$payment['id']}.json");
+    $unknown = ($this->call)('DELETE', $this->acct . "/invoices/{$invoice['id']}/payments/{$payment['id']}.json");
+    $withTaxDocument = ($this->call)('DELETE', $this->acct . "/invoices/{$proforma['id']}/payments/{$advance['id']}.json");
+
+    expect($deleted->status)->toBe(204)
+        ->and($this->fake->record('invoices', $invoice['id'])['payments'])->toBe([])
+        ->and($unknown->status)->toBe(404)
+        ->and($advance['tax_document_id'])->not->toBeNull()
+        ->and($withTaxDocument->status)->toBe(422);
+});
+
+it('fires cancel on a proforma and a non-payer\'s invoice, and refuses it on a VAT payer\'s invoice and on a locked document', function () {
+    $subject = fakturoidSubject($this->fake);
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject))->data();
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1']))->data();
+    $locked = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-2']))->data();
+    ($this->call)('POST', $this->acct . "/invoices/{$locked['id']}/fire.json?event=lock");
+
+    $vatInvoice = ($this->call)('POST', $this->acct . "/invoices/{$invoice['id']}/fire.json?event=cancel");
+    $cancelled = ($this->call)('POST', $this->acct . "/invoices/{$proforma['id']}/fire.json?event=cancel");
+    $twice = ($this->call)('POST', $this->acct . "/invoices/{$proforma['id']}/fire.json?event=cancel");
+    $lockedCancel = ($this->call)('POST', $this->acct . "/invoices/{$locked['id']}/fire.json?event=cancel");
+    $undo = ($this->call)('POST', $this->acct . "/invoices/{$proforma['id']}/fire.json?event=undo_cancel");
+    $this->fake->updateAccount(FakeFakturoid::ACCOUNT, ['vat_mode' => 'non_vat_payer']);
+    $nonPayer = ($this->call)('POST', $this->acct . "/invoices/{$invoice['id']}/fire.json?event=cancel");
+    $unknownEvent = ($this->call)('POST', $this->acct . "/invoices/{$invoice['id']}/fire.json?event=delete");
+
+    expect($vatInvoice->status)->toBe(422)
+        ->and($cancelled->status)->toBe(204)
+        ->and($twice->status)->toBe(422)
+        ->and($lockedCancel->status)->toBe(403)
+        ->and($undo->status)->toBe(204)
+        ->and($this->fake->record('invoices', $proforma['id'])['status'])->not->toBe('cancelled')
+        ->and($nonPayer->status)->toBe(204)
+        ->and($this->fake->record('invoices', $invoice['id'])['status'])->toBe('cancelled')
+        ->and($unknownEvent->status)->toBe(422);
 });

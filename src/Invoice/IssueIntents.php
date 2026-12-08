@@ -95,6 +95,14 @@ final class IssueIntents
             ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'))->exists();
     }
 
+    /** Whether another intent of the order and type than `$intent` may exist (sent or issued): one correction per invoice. */
+    public function othersMayExist(IssueIntent $intent, ?ConnectionInterface $db = null): bool
+    {
+        return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $intent->connectionId)->where('order_source', $intent->orderSource)
+            ->where('order_local_id', $intent->orderLocalId)->where('document_type', $intent->documentType)->where('id', '!=', $intent->id)
+            ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'))->exists();
+    }
+
     /**
      * Intents of the order, in any connection, whose document may exist in Fakturoid (sent or issued); a null source
      * matches the order id in any shop (an order the shop no longer knows).

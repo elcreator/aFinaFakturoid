@@ -32,7 +32,8 @@ return [
     'routing' => ['rules' => []],
 
     // The shop's own status codes (values set per site) and the order source id of the shop.
-    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null],
+    // cancel_reason: the reason the full correction of a cancelled order states (LB-CZ-VAT-45-1), per invoice language.
+    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled']],
 
     'subjects' => [
         'mode' => 'per_customer',           // per_customer|catch_all
@@ -70,6 +71,8 @@ return [
         'due_days' => 14,
         'note' => [],
         'lock_after_paid' => false,
+        // A cancelled order's unpaid invoice of a VAT payer: correction (a full correction, LB-CZ-VAT-42) or review (a
+        // person decides). A non-payer's is cancelled (LB-CZ-VAT-NON-PAYER); documents are never deleted (LB-CZ-ACC-NO-DELETE).
         'cancel_mode' => 'correction',
     ],
 
@@ -105,7 +108,14 @@ return [
         'alert_days' => 3,
     ],
 
-    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund']],
+    'refunds' => [
+        // lines: the refunded order lines when the refund names them (aFina sends none yet), else one line; single_line:
+        // always one line at the invoice's single VAT rate (several rates: REFUND_MIXED_RATES).
+        'mode' => 'lines',
+        'line_name' => ['en' => 'Refund'],
+        // The reason a correction states (LB-CZ-VAT-45-1), per invoice language.
+        'reason' => ['en' => 'Refund of a payment'],
+    ],
 
     'peppol' => [
         'supplier_sk_vat_payer' => null,

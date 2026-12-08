@@ -29,11 +29,14 @@ beforeEach(function () {
     ($this->setUp)();
 });
 
-it('registers payments.v1 and orders.v1 for each connection that is not disabled, whatever the triggers', function () {
+it('registers payments.v1, refunds.v1 and orders.v1 for each connection that is not disabled, whatever the triggers', function () {
     $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
     $id = $this->s['connection']->id();
 
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), \Elcreator\aFinaFakturoid\Delivery\RefundsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+        ->and($this->s['subscriptions']->subscriber("afinafakturoid/{$id}/refunds.v1"))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\RefundsSubscriber::class)
+        ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinafakturoid/{$id}/refunds.v1"])
+        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => [...Consumers::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at', '/refund_id'], 'mask' => []])
         ->and($this->s['subscriptions']->subscriber("afinafakturoid/{$id}/payments.v1"))->toBeInstanceOf(PaymentsSubscriber::class)
         ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinafakturoid/{$id}/payments.v1"])
         ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW, 'mask' => []])

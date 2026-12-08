@@ -90,6 +90,16 @@ final class FakeFakturoid
         // Whether bank pairing records a payment of another amount than the document's remaining amount. Off: only the
         // exact remaining amount pairs; on: any amount up to it pairs as a partial payment.
         'pairing_partial_amounts' => false,
+        // A.18: one correction per invoice is a rule of the UI. Off: a second correction of an invoice is 422
+        // `correction_id`; on: the API takes it.
+        'correction_multiple' => false,
+        // A.18: the sign of a payment on a correction is not documented. Off: the amount is negative like the
+        // correction (a positive one is 422 `amount`); on: a positive amount is taken as the refund.
+        'correction_payment_positive' => false,
+        // A.22: whether a paid invoice of a non-VAT payer can be cancelled. Off: it can; on: 422 `event`.
+        'cancel_paid_refused' => false,
+        // Whether fire.json answers the document. Off: 204 without a body; on: 200 with the document.
+        'fire_returns_document' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */
