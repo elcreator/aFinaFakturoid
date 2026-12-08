@@ -1,0 +1,325 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+
+beforeEach(function () {
+    $this->fake = FakeFakturoid::seeded()->freeze('2026-12-08T09:00:00Z');
+    $this->base = 'https://app.fakturoid.cz/api/v3';
+    $this->call = function (string $method, string $path, array $body = [], ?array $headers = null) {
+        $url = str_starts_with($path, 'http') ? $path : $this->base . $path;
+
+        return $this->fake->handle($method, $url, $headers ?? fakturoidFakeHeaders($this->fake), $body === [] ? '' : (string) json_encode($body));
+    };
+    $this->acct = '/accounts/' . FakeFakturoid::ACCOUNT;
+});
+
+it('issues a client-credentials token for the seeded client and refuses anything else', function () {
+    $ua = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')', 'Content-Type' => 'application/json'];
+    $basic = fn (string $secret) => $ua + ['Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . $secret)];
+
+    $ok = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials'], $basic(FakeFakturoid::CLIENT_SECRET));
+    $wrong = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials'], $basic('nope'));
+    $grant = ($this->call)('POST', '/oauth/token', ['grant_type' => 'authorization_code'], $basic(FakeFakturoid::CLIENT_SECRET));
+    $user = ($this->call)('GET', '/user.json', [], $ua + ['Authorization' => 'Bearer ' . $ok->data()['access_token']]);
+
+    expect($ok->status)->toBe(200)
+        ->and($ok->data())->toMatchArray(['token_type' => 'Bearer', 'expires_in' => 7200])
+        ->and($ok->data())->not->toHaveKey('refresh_token')
+        ->and($wrong->status)->toBe(401)
+        ->and($wrong->data()['error'])->toBe('invalid_client')
+        ->and($grant->status)->toBe(400)
+        ->and($user->status)->toBe(200);
+});
+
+it('refuses a request without a well-formed User-Agent with 400 (A.2)', function (?string $agent) {
+    $headers = ['Authorization' => 'Bearer ' . $this->fake->issueToken()] + ($agent === null ? [] : ['User-Agent' => $agent]);
+
+    $response = ($this->call)('GET', '/user.json', [], $headers);
+
+    expect($response->status)->toBe(400)
+        ->and($response->data()['error'])->toBe('user_agent_missing');
+})->with([
+    'missing' => [null],
+    'no email' => ['aFinaFakturoid'],
+    'not an email' => ['aFinaFakturoid (tech)'],
+    'Guzzle default' => ['GuzzleHttp/7'],
+]);
+
+it('answers 401 without a valid token, and after the token expired', function () {
+    $headers = fakturoidFakeHeaders($this->fake);
+    $none = ($this->call)('GET', '/user.json', [], ['Authorization' => ''] + $headers);
+    $ok = ($this->call)('GET', '/user.json', [], $headers);
+    $this->fake->advance(FakeFakturoid::TOKEN_TTL);
+    $expired = ($this->call)('GET', '/user.json', [], $headers);
+
+    expect([$none->status, $ok->status, $expired->status])->toBe([401, 200, 401]);
+});
+
+it('lists the accounts of the credentials in user.json and serves account, bank accounts and number formats', function () {
+    $user = ($this->call)('GET', '/user.json')->data();
+    $account = ($this->call)('GET', $this->acct . '/account.json');
+    $banks = ($this->call)('GET', $this->acct . '/bank_accounts.json')->data();
+    $formats = ($this->call)('GET', $this->acct . '/number_formats/invoices.json')->data();
+    $unknown = ($this->call)('GET', '/accounts/nobody/account.json');
+
+    expect(array_column($user['accounts'], 'slug'))->toBe(['demo-shop', 'free-shop'])
+        ->and($user['email'])->toEndWith('@example.test')
+        ->and($account->data())->toMatchArray(['subdomain' => 'demo-shop', 'vat_mode' => 'vat_payer', 'currency' => 'CZK', 'api_calls_limit' => 3000])
+        ->and($account->headers['X-RateLimit-Policy'])->toBe('default;q=400;w=60')
+        ->and(array_column($banks, 'pairing'))->toBe([true, false])
+        ->and($formats[0]['default'])->toBeTrue()
+        ->and($unknown->status)->toBe(404);
+});
+
+it('counts the monthly requests of each account and starts again in a new month', function () {
+    foreach (range(1, 3) as $i) {
+        ($this->call)('GET', $this->acct . '/bank_accounts.json');
+    }
+
+    expect(($this->call)('GET', $this->acct . '/account.json')->data()['api_calls_used'])->toBe(4)
+        ->and($this->fake->apiCallsUsed(FakeFakturoid::FREE_ACCOUNT))->toBe(0);
+
+    $this->fake->freeze('2027-01-01T00:00:00Z');
+
+    expect(($this->call)('GET', $this->acct . '/account.json')->data()['api_calls_used'])->toBe(1);
+});
+
+it('states the window in X-RateLimit headers and answers 429 once it is spent', function () {
+    $this->fake->rateLimit(3, 60);
+
+    $first = ($this->call)('GET', '/user.json');
+    $this->fake->advance(10);
+    ($this->call)('GET', '/user.json');
+    $third = ($this->call)('GET', '/user.json');
+    $fourth = ($this->call)('GET', '/user.json');
+    $this->fake->advance(50);
+    $reset = ($this->call)('GET', '/user.json');
+
+    expect($first->headers['X-RateLimit'])->toBe('default;r=2;t=60')
+        ->and($first->headers['X-RateLimit-Policy'])->toBe('default;q=3;w=60')
+        ->and($third->headers['X-RateLimit'])->toBe('default;r=0;t=50')
+        ->and($fourth->status)->toBe(429)
+        ->and($fourth->headers['X-RateLimit'])->toBe('default;r=0;t=50')
+        ->and($reset->status)->toBe(200)
+        ->and($reset->headers['X-RateLimit'])->toBe('default;r=2;t=60');
+});
+
+it('finds subjects by custom_id and searches name, email and company ids but not custom_id', function () {
+    fakturoidSubject($this->fake, ['custom_id' => 'evo:default:customer:15', 'registration_no' => '12345679']);
+    fakturoidSubject($this->fake, ['name' => 'Other Buyer', 'email' => 'other@example.test', 'custom_id' => 'evo:default:customer:16']);
+
+    $byCustomId = ($this->call)('GET', $this->acct . '/subjects.json?custom_id=evo:default:customer:16')->data();
+    $byEmail = ($this->call)('GET', $this->acct . '/subjects/search.json?query=JANA@example')->data();
+    $byIco = ($this->call)('GET', $this->acct . '/subjects/search.json?query=12345679')->data();
+    $notCustom = ($this->call)('GET', $this->acct . '/subjects/search.json?query=customer:15')->data();
+
+    expect(array_column($byCustomId, 'name'))->toBe(['Other Buyer'])
+        ->and(array_column($byEmail, 'name'))->toBe(['Jana Example'])
+        ->and(array_column($byIco, 'name'))->toBe(['Jana Example'])
+        ->and($notCustom)->toBe([]);
+});
+
+it('refuses the sixth subject on the free plan with 403', function () {
+    foreach (range(1, 5) as $i) {
+        expect(fakturoidSubject($this->fake, ['name' => "Buyer {$i}"], FakeFakturoid::FREE_ACCOUNT))->toBeGreaterThan(0);
+    }
+
+    $sixth = ($this->call)('POST', '/accounts/' . FakeFakturoid::FREE_ACCOUNT . '/subjects.json', ['name' => 'Buyer 6']);
+    $paid = ($this->call)('POST', $this->acct . '/subjects.json', ['name' => 'Buyer 6']);
+
+    expect($sixth->status)->toBe(403)
+        ->and($sixth->data()['error'])->toBe('subject_limit_reached')
+        ->and(count($this->fake->records('subjects', FakeFakturoid::FREE_ACCOUNT)))->toBe(5)
+        ->and($paid->status)->toBe(201);
+});
+
+it('numbers a document as it is created: no drafts', function () {
+    $subject = fakturoidSubject($this->fake);
+
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject));
+    $second = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'evo:default:order:814']));
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1']));
+    $detail = ($this->call)('GET', $this->acct . '/invoices/' . $invoice->data()['id'] . '.json');
+
+    expect($invoice->status)->toBe(201)
+        ->and($invoice->data())->toMatchArray(['number' => '2026-0001', 'status' => 'open', 'document_type' => 'invoice', 'variable_symbol' => '20260001',
+            'subtotal' => 100.0, 'total' => 121.0, 'remaining_amount' => 121.0, 'issued_on' => '2026-12-08', 'currency' => 'CZK'])
+        ->and($second->data()['number'])->toBe('2026-0002')
+        ->and($proforma->data()['number'])->toBe('P2026-0001')
+        ->and($detail->data())->toBe($invoice->data())
+        ->and(($this->call)('GET', $this->acct . '/invoices/999.json')->status)->toBe(404);
+});
+
+it('refuses invalid invoices with 422 in the errors format', function (array $override, string $field) {
+    $subject = fakturoidSubject($this->fake);
+
+    $response = ($this->call)('POST', $this->acct . '/invoices.json', array_merge(fakturoidInvoiceBody($subject), $override));
+
+    expect($response->status)->toBe(422)
+        ->and(array_keys($response->data()['errors']))->toBe([$field])
+        ->and($this->fake->records('invoices'))->toBe([]);
+})->with([
+    'unknown subject' => [['subject_id' => 4242], 'subject_id'],
+    'no lines' => [['lines' => []], 'lines'],
+    'line without price' => [['lines' => [['name' => 'x']]], 'lines'],
+    'unsupported type' => [['document_type' => 'correction'], 'document_type'],
+    'foreign currency without rate' => [['currency' => 'EUR'], 'exchange_rate'],
+]);
+
+it('lists invoices by custom_id, document_type and updated_since, 40 to a page', function () {
+    $subject = fakturoidSubject($this->fake);
+
+    foreach (range(1, 45) as $i) {
+        ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => "c-{$i}", 'document_type' => $i === 45 ? 'proforma' : 'invoice']));
+        $this->fake->advance(60);
+    }
+
+    $page1 = ($this->call)('GET', $this->acct . '/invoices.json')->data();
+    $page2 = ($this->call)('GET', $this->acct . '/invoices.json?page=2')->data();
+
+    expect(count($page1))->toBe(40)
+        ->and(count($page2))->toBe(5)
+        ->and(($this->call)('GET', $this->acct . '/invoices.json?page=3')->data())->toBe([])
+        ->and(array_column(($this->call)('GET', $this->acct . '/invoices.json?custom_id=c-7')->data(), 'custom_id'))->toBe(['c-7'])
+        ->and(array_column(($this->call)('GET', $this->acct . '/invoices.json?document_type=proforma')->data(), 'custom_id'))->toBe(['c-45'])
+        ->and(count(($this->call)('GET', $this->acct . '/invoices.json?updated_since=2026-12-08T09:40:00Z')->data()))->toBe(5);
+});
+
+it('switches the unverified behaviours: custom_id uniqueness and exchange rate auto-fill', function () {
+    $subject = fakturoidSubject($this->fake);
+    $twiceOff = [($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject))->status,
+        ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject))->status];
+
+    $this->fake->switch('custom_id_unique')->switch('exchange_rate_autofill');
+    $duplicate = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject));
+    $eur = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'eur-1', 'currency' => 'EUR']));
+
+    expect($twiceOff)->toBe([201, 201])
+        ->and($duplicate->status)->toBe(422)
+        ->and($duplicate->data()['errors'])->toHaveKey('custom_id')
+        ->and($eur->status)->toBe(201)
+        ->and($eur->data()['exchange_rate'])->toBe('25.0')
+        ->and(fn () => $this->fake->switch('gremlins'))->toThrow(InvalidArgumentException::class);
+});
+
+it('records payments, marks the invoice paid and refuses paying a paid invoice with 403', function () {
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
+    $path = $this->acct . "/invoices/{$invoice['id']}/payments.json";
+
+    $partial = ($this->call)('POST', $path, ['amount' => 21, 'paid_on' => '2026-12-08']);
+    $afterPartial = $this->fake->record('invoices', $invoice['id']);
+    $rest = ($this->call)('POST', $path, []);
+    $again = ($this->call)('POST', $path, ['amount' => 1]);
+    $paid = $this->fake->record('invoices', $invoice['id']);
+
+    expect($partial->status)->toBe(201)
+        ->and($afterPartial)->toMatchArray(['status' => 'open', 'remaining_amount' => 100.0])
+        ->and($rest->data()['amount'])->toBe(100.0)
+        ->and($paid)->toMatchArray(['status' => 'paid', 'paid_on' => '2026-12-08', 'remaining_amount' => 0.0])
+        ->and($paid['payments'])->toHaveCount(2)
+        ->and($again->status)->toBe(403)
+        ->and($again->data()['error'])->toBe('already_paid');
+});
+
+it('serves the PDF, after 204 answers while it renders', function () {
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
+    $this->fake->inject(Fault::pdfNotReady(), 'GET', '**/download.pdf', 2);
+    $path = $this->acct . "/invoices/{$invoice['id']}/download.pdf";
+
+    $statuses = array_map(fn () => ($this->call)('GET', $path)->status, range(1, 3));
+    $pdf = ($this->call)('GET', $path);
+
+    expect($statuses)->toBe([204, 204, 200])
+        ->and($pdf->headers['Content-Type'])->toBe('application/pdf')
+        ->and($pdf->body)->toStartWith('%PDF-')
+        ->and($pdf->body)->toContain('2026-0001');
+});
+
+it('injects 429, 5xx, 402 and timeouts on matching requests only, as often as asked', function () {
+    $this->fake->inject(Fault::rateLimited(42), 'GET', 'user.json');
+    $this->fake->inject(Fault::serverError(503), '*', 'accounts/*/account.json', 2);
+    $this->fake->inject(Fault::accountBlocked(), 'GET', 'accounts/*/bank_accounts.json');
+    $this->fake->inject(Fault::timeout(), 'GET', 'accounts/*/number_formats/invoices.json');
+
+    $limited = ($this->call)('GET', '/user.json');
+    $statuses = [
+        ($this->call)('GET', '/user.json')->status,
+        ($this->call)('GET', $this->acct . '/account.json')->status,
+        ($this->call)('GET', $this->acct . '/account.json')->status,
+        ($this->call)('GET', $this->acct . '/account.json')->status,
+        ($this->call)('GET', $this->acct . '/bank_accounts.json')->status,
+    ];
+    $timeout = ($this->call)('GET', $this->acct . '/number_formats/invoices.json');
+
+    expect($limited->status)->toBe(429)
+        ->and($limited->headers['X-RateLimit'])->toBe('default;r=0;t=42')
+        ->and($statuses)->toBe([200, 503, 503, 200, 402])
+        ->and($timeout->timeout?->kind)->toBe(Fault::TIMEOUT)
+        ->and(array_column(array_map(fn ($c) => $c->toArray(), $this->fake->calls()), 'fault'))
+            ->toBe([Fault::RATE_LIMITED, null, Fault::SERVER_ERROR, Fault::SERVER_ERROR, null, Fault::ACCOUNT_BLOCKED, Fault::TIMEOUT]);
+});
+
+it('applies a write whose answer it then loses, and duplicates a create by custom_id on request', function () {
+    $subject = fakturoidSubject($this->fake);
+    $this->fake->clearJournal();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $lost = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'lost-1']));
+
+    $this->fake->inject(Fault::duplicateCustomId(), 'POST', 'accounts/*/invoices.json');
+    ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'dup-1']));
+    $found = ($this->call)('GET', $this->acct . '/invoices.json?custom_id=dup-1')->data();
+
+    expect($lost->timeout?->kind)->toBe(Fault::TIMEOUT_AFTER_WRITE)
+        ->and(array_column($this->fake->records('invoices'), 'custom_id'))->toBe(['lost-1', 'dup-1', 'dup-1'])
+        ->and(count($found))->toBe(2)
+        ->and(count($this->fake->writes('accounts/*/invoices.json')))->toBe(2);
+});
+
+it('journals method, path, masked body, status and time, and never a token or the Authorization header', function () {
+    $headers = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')', 'Content-Type' => 'application/json',
+        'Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET)];
+    $token = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials', 'client_secret' => FakeFakturoid::CLIENT_SECRET], $headers)->data()['access_token'];
+    ($this->call)('POST', $this->acct . '/subjects.json?access_token=' . $token, ['name' => 'Jana Example', 'webhook_token' => 'wh-secret-value'],
+        ['Authorization' => 'Bearer ' . $token] + $headers);
+
+    $journal = json_encode($this->fake->toArray()['journal']);
+    $calls = $this->fake->calls();
+
+    expect($calls)->toHaveCount(2)
+        ->and($calls[0]->toArray())->toMatchArray(['method' => 'POST', 'path' => '/api/v3/oauth/token', 'status' => 200, 'auth' => 'basic', 'at' => '2026-12-08T09:00:00.000+00:00'])
+        ->and($calls[0]->body)->toBe(['grant_type' => 'client_credentials', 'client_secret' => FakeFakturoid::MASK])
+        ->and($calls[1]->auth)->toBe('bearer')
+        ->and($calls[1]->query['access_token'])->toBe(FakeFakturoid::MASK)
+        ->and($calls[1]->body['webhook_token'])->toBe(FakeFakturoid::MASK)
+        ->and($journal)->not->toContain($token)
+        ->and($journal)->not->toContain(FakeFakturoid::CLIENT_SECRET)
+        ->and($journal)->not->toContain(base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET))
+        ->and($journal)->not->toContain('wh-secret-value')
+        ->and(stripos($journal, 'authorization'))->toBeFalse();
+});
+
+it('keeps its whole state in plain arrays, so it survives a JSON round trip', function () {
+    $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
+    $this->fake->inject(Fault::serverError(), 'GET', '**');
+
+    $copy = FakeFakturoid::fromArray(json_decode(json_encode($this->fake->toArray()), true));
+
+    expect($copy->record('invoices', $invoice['id'])['number'])->toBe('2026-0001')
+        ->and($copy->handle('GET', $this->base . '/user.json', fakturoidFakeHeaders($copy))->status)->toBe(500)
+        ->and($copy->now()->format(DATE_ATOM))->toBe('2026-12-08T09:00:00+00:00');
+});
+
+it('lets later steps add routes to the same table', function () {
+    $this->fake->route('GET', '/accounts/{slug}/events/paid.json', fn ($r) => \Elcreator\aFinaFakturoid\Testing\FakeResponse::json(200, [['slug' => $r->params['slug']]]));
+
+    $response = ($this->call)('GET', $this->acct . '/events/paid.json');
+
+    expect($response->status)->toBe(200)
+        ->and($response->data())->toBe([['slug' => 'demo-shop']])
+        ->and(($this->call)('DELETE', $this->acct . '/events/paid.json')->status)->toBe(405)
+        ->and(($this->call)('GET', $this->acct . '/nothing.json')->status)->toBe(404)
+        ->and($this->fake->recognises('https://example.test/api/v3/user.json'))->toBeFalse();
+});

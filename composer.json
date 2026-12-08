@@ -1,0 +1,45 @@
+{
+  "name": "elcreator/afinafakturoid",
+  "description": "aFinaFakturoid: Fakturoid invoicing connector for Evolution CMS shops, built on the aFina integration kernel.",
+  "type": "evolutioncms-plugin",
+  "keywords": ["evo", "evocms", "evolution-cms", "fakturoid", "invoicing", "accounting", "integration"],
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": "^8.3",
+    "ext-json": "*",
+    "evolution-cms/evolution": "^3.5.9",
+    "elcreator/afina": "@dev"
+  },
+  "require-dev": {
+    "pestphp/pest": "^4.0"
+  },
+  "suggest": {
+    "evolution-cms/emcp": "Exposes the fakturoid.* tools to AI agents on aFina's MCP server (optional)"
+  },
+  "repositories": [
+    {
+      "type": "path",
+      "url": "../aFina"
+    }
+  ],
+  "autoload": {
+    "psr-4": {
+      "Elcreator\\aFinaFakturoid\\": "src/"
+    }
+  },
+  "scripts": {
+    "test": "pest --no-coverage"
+  },
+  "extra": {
+    "laravel": {
+      "providers": [
+        "Elcreator\\aFinaFakturoid\\aFinaFakturoidServiceProvider"
+      ]
+    }
+  },
+  "config": {
+    "allow-plugins": {
+      "pestphp/pest-plugin": true
+    }
+  }
+}

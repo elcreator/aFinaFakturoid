@@ -1,0 +1,413 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Testing;
+
+/**
+ * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): token, user, account, bank accounts, number
+ * formats, subjects (index, search, create), invoices (index, detail, create of `invoice` and `proforma`, PDF) and
+ * payments (create). Business rules: no drafts (a created document is numbered at once), the subject limit of the
+ * free plan, 403 on paying a paid document.
+ *
+ * Shapes follow Appendix A; error wording and the 403 `error` values are the fake's assumption
+ * (docs/fakturoid-api-notes.md).
+ */
+final class FakeApi
+{
+    public const DOCUMENT_TYPES = ['invoice', 'proforma'];
+
+    private const TIME_ZONE = 'Europe/Prague';
+
+    public function __construct(private readonly FakeFakturoid $fake)
+    {
+    }
+
+    public function register(): void
+    {
+        $this->fake
+            ->route('POST', '/oauth/token', $this->token(...))
+            ->route('GET', '/user.json', $this->user(...))
+            ->route('GET', '/accounts/{slug}/account.json', $this->account(...))
+            ->route('GET', '/accounts/{slug}/bank_accounts.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->state($r)['bank_accounts']))
+            ->route('GET', '/accounts/{slug}/number_formats/invoices.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->state($r)['number_formats']))
+            ->route('GET', '/accounts/{slug}/subjects.json', $this->subjects(...))
+            ->route('GET', '/accounts/{slug}/subjects/search.json', $this->searchSubjects(...))
+            ->route('POST', '/accounts/{slug}/subjects.json', $this->createSubject(...))
+            ->route('GET', '/accounts/{slug}/invoices.json', $this->invoices(...))
+            ->route('GET', '/accounts/{slug}/invoices/{id}.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->invoice($r)))
+            ->route('POST', '/accounts/{slug}/invoices.json', $this->createInvoice(...))
+            ->route('GET', '/accounts/{slug}/invoices/{id}/download.pdf', $this->download(...))
+            ->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', $this->createPayment(...));
+    }
+
+    // ---- OAuth and user -------------------------------------------------------------------------------------
+
+    /** Client credentials with HTTP Basic (A.4); no refresh token. */
+    private function token(FakeRequest $request): FakeResponse
+    {
+        if (($request->input()['grant_type'] ?? null) !== 'client_credentials') {
+            return FakeResponse::error(400, 'unsupported_grant_type', 'Only client_credentials is served by the fake.');
+        }
+
+        $basic = preg_match('~^Basic\s+(\S+)$~i', $request->headers['authorization'] ?? '', $m) === 1 ? base64_decode($m[1], true) : false;
+        [$id, $secret] = is_string($basic) && str_contains($basic, ':') ? explode(':', $basic, 2) : ['', ''];
+        $client = $this->fake->state()->clients[$id] ?? null;
+
+        if ($client === null || !hash_equals($client['secret'], $secret)) {
+            return FakeResponse::error(401, 'invalid_client', 'Client authentication failed.');
+        }
+
+        return FakeResponse::json(200, ['access_token' => $this->fake->issueToken($id), 'token_type' => 'Bearer', 'expires_in' => FakeFakturoid::TOKEN_TTL]);
+    }
+
+    private function user(FakeRequest $request): FakeResponse
+    {
+        $accounts = [];
+
+        foreach ($this->fake->state()->accounts as $slug => $state) {
+            $accounts[] = [
+                'slug' => $slug,
+                'logo' => null,
+                'name' => $state['account']['name'],
+                'registration_no' => $state['account']['registration_no'],
+                'permission' => 'owner',
+                'allowed_scope' => ['reports', 'expenses', 'invoices'],
+            ];
+        }
+
+        return FakeResponse::json(200, $this->fake->state()->user + ['accounts' => $accounts]);
+    }
+
+    private function account(FakeRequest $request): FakeResponse
+    {
+        $state = $this->state($request);
+
+        return FakeResponse::json(200, ['api_calls_used' => $state['api_calls_used']] + $state['account']);
+    }
+
+    // ---- Subjects -------------------------------------------------------------------------------------------
+
+    private function subjects(FakeRequest $request): FakeResponse
+    {
+        $rows = array_filter($this->state($request)['subjects'], fn (array $s) => $this->matches($s, $request->query, ['custom_id']));
+
+        return FakeResponse::json(200, $this->page($rows, $request->query));
+    }
+
+    /** `query` over name, email, registration_no and vat_no, not custom_id (A.10). */
+    private function searchSubjects(FakeRequest $request): FakeResponse
+    {
+        $needle = mb_strtolower(trim((string) ($request->query['query'] ?? '')));
+        $rows = array_filter($this->state($request)['subjects'], static function (array $s) use ($needle): bool {
+            foreach (['name', 'email', 'registration_no', 'vat_no'] as $field) {
+                if ($needle !== '' && str_contains(mb_strtolower((string) ($s[$field] ?? '')), $needle)) {
+                    return true;
+                }
+            }
+
+            return false;
+        });
+
+        return FakeResponse::json(200, $this->page($rows, $request->query));
+    }
+
+    private function createSubject(FakeRequest $request): FakeResponse
+    {
+        $slug = $request->params['slug'];
+        $state = $this->state($request);
+        $input = $request->input();
+
+        if ($state['subject_limit'] !== null && count($state['subjects']) >= $state['subject_limit']) {
+            return FakeResponse::error(403, 'subject_limit_reached', 'The plan allows no more subjects.');
+        }
+
+        if (trim((string) ($input['name'] ?? '')) === '') {
+            return FakeResponse::invalid('name', "can't be blank");
+        }
+
+        $this->checkCustomId($state['subjects'], $input);
+        $id = $this->fake->nextId();
+        $now = $this->timestamp();
+        $subject = [
+            'id' => $id,
+            'custom_id' => $input['custom_id'] ?? null,
+            'type' => $input['type'] ?? 'customer',
+            'name' => (string) $input['name'],
+            'full_name' => $input['full_name'] ?? null,
+            'email' => $input['email'] ?? null,
+            'street' => $input['street'] ?? null,
+            'city' => $input['city'] ?? null,
+            'zip' => $input['zip'] ?? null,
+            'country' => $input['country'] ?? $state['account']['country'],
+            'registration_no' => $input['registration_no'] ?? null,
+            'vat_no' => $input['vat_no'] ?? null,
+            'local_vat_no' => $input['local_vat_no'] ?? null,
+            'setting_update_from_ares' => $input['setting_update_from_ares'] ?? 'inherit',
+            'url' => $this->url($slug, "subjects/{$id}.json"),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+        $this->fake->state()->accounts[$slug]['subjects'][(string) $id] = $subject;
+
+        return FakeResponse::json(201, $subject);
+    }
+
+    // ---- Invoices -------------------------------------------------------------------------------------------
+
+    private function invoices(FakeRequest $request): FakeResponse
+    {
+        $rows = array_filter($this->state($request)['invoices'], fn (array $i) => $this->matches($i, $request->query, ['custom_id', 'document_type', 'subject_id']));
+
+        return FakeResponse::json(200, $this->page($rows, $request->query));
+    }
+
+    /** @return array<string, mixed> */
+    private function invoice(FakeRequest $request): array
+    {
+        $invoice = $this->state($request)['invoices'][$request->params['id']] ?? null;
+
+        if ($invoice === null) {
+            throw new FakeRejection(FakeResponse::error(404, 'not_found', 'Unknown invoice.'));
+        }
+
+        return $invoice;
+    }
+
+    /** No drafts (A.12): the document is issued and numbered as it is created. */
+    private function createInvoice(FakeRequest $request): FakeResponse
+    {
+        $slug = $request->params['slug'];
+        $state = $this->state($request);
+        $account = $state['account'];
+        $input = $request->input();
+        $type = (string) ($input['document_type'] ?? 'invoice');
+
+        if (!in_array($type, self::DOCUMENT_TYPES, true)) {
+            return FakeResponse::invalid('document_type', 'is not supported by the fake yet');
+        }
+
+        if (!isset($state['subjects'][(string) ($input['subject_id'] ?? '')])) {
+            return FakeResponse::invalid('subject_id', "can't be blank");
+        }
+
+        $lines = $this->lines($input['lines'] ?? null);
+        $this->checkCustomId($state['invoices'], $input);
+        $currency = strtoupper((string) ($input['currency'] ?? $account['currency']));
+        $rate = $input['exchange_rate'] ?? null;
+
+        if ($currency !== $account['currency'] && ($rate === null || $rate === '')) {
+            $rate = $this->fake->switchOn('exchange_rate_autofill') ? (FakeFakturoid::FX_RATES[$account['currency']][$currency] ?? null) : null;
+
+            if ($rate === null) {
+                return FakeResponse::invalid('exchange_rate', 'is required for a foreign currency');
+            }
+        }
+
+        $id = $this->fake->nextId();
+        $now = $this->timestamp();
+        $today = $this->today();
+        $sequence = ($this->fake->state()->accounts[$slug]['numbers'][$type] ?? 0) + 1;
+        $this->fake->state()->accounts[$slug]['numbers'][$type] = $sequence;
+        $number = ($type === 'proforma' ? 'P' : '') . substr($today, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT);
+        [$subtotal, $total] = self::totals($lines);
+        $due = (int) ($input['due'] ?? $account['due']);
+
+        $invoice = [
+            'id' => $id,
+            'custom_id' => $input['custom_id'] ?? null,
+            'document_type' => $type,
+            'number' => $number,
+            'variable_symbol' => (string) ($input['variable_symbol'] ?? preg_replace('~\D~', '', $number)),
+            'order_number' => $input['order_number'] ?? null,
+            'subject_id' => (int) $input['subject_id'],
+            'status' => 'open',
+            'issued_on' => (string) ($input['issued_on'] ?? $today),
+            'taxable_fulfillment_due' => $input['taxable_fulfillment_due'] ?? ($type === 'proforma' ? null : $today),
+            'due' => $due,
+            'due_on' => (new \DateTimeImmutable((string) ($input['issued_on'] ?? $today)))->modify("+{$due} days")->format('Y-m-d'),
+            'paid_on' => null,
+            'payment_method' => $input['payment_method'] ?? $account['invoice_payment_method'],
+            'bank_account_id' => $input['bank_account_id'] ?? null,
+            'currency' => $currency,
+            'exchange_rate' => $currency === $account['currency'] ? '1.0' : (string) $rate,
+            'language' => $input['language'] ?? $account['invoice_language'],
+            'lines' => $lines,
+            'subtotal' => $subtotal,
+            'total' => $total,
+            'remaining_amount' => $total,
+            'payments' => [],
+            'related_id' => null,
+            'url' => $this->url($slug, "invoices/{$id}.json"),
+            'pdf_url' => $this->url($slug, "invoices/{$id}/download.pdf"),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+        $this->fake->state()->accounts[$slug]['invoices'][(string) $id] = $invoice;
+
+        return FakeResponse::json(201, $invoice);
+    }
+
+    private function download(FakeRequest $request): FakeResponse
+    {
+        $invoice = $this->invoice($request);
+
+        return new FakeResponse(200, "%PDF-1.4\n% FakeFakturoid {$invoice['document_type']} {$invoice['number']}\n%%EOF\n", ['Content-Type' => 'application/pdf']);
+    }
+
+    // ---- Payments -------------------------------------------------------------------------------------------
+
+    /** 403 on a paid document (A.20); a payment of the whole remaining amount marks it paid. */
+    private function createPayment(FakeRequest $request): FakeResponse
+    {
+        $slug = $request->params['slug'];
+        $invoice = $this->invoice($request);
+        $input = $request->input();
+
+        if ($invoice['status'] === 'paid') {
+            return FakeResponse::error(403, 'already_paid', 'The document is already paid.');
+        }
+
+        $amount = round((float) ($input['amount'] ?? $invoice['remaining_amount']), 2);
+
+        if ($amount <= 0) {
+            return FakeResponse::invalid('amount', 'must be greater than 0');
+        }
+
+        $now = $this->timestamp();
+        $payment = [
+            'id' => $this->fake->nextId(),
+            'paid_on' => (string) ($input['paid_on'] ?? $this->today()),
+            'currency' => $invoice['currency'],
+            'amount' => $amount,
+            'native_amount' => round($amount * (float) $invoice['exchange_rate'], 2),
+            'variable_symbol' => (string) ($input['variable_symbol'] ?? $invoice['variable_symbol']),
+            'bank_account_id' => $input['bank_account_id'] ?? null,
+            'tax_document_id' => null,
+            'credit_note_id' => null,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+        $remaining = round($invoice['remaining_amount'] - $amount, 2);
+        $row = &$this->fake->state()->accounts[$slug]['invoices'][$request->params['id']];
+        $row['payments'][] = $payment;
+        $row['remaining_amount'] = max(0.0, $remaining);
+        $row['updated_at'] = $now;
+
+        if ($remaining <= 0 && ($input['mark_document_as_paid'] ?? true) !== false) {
+            $row['status'] = 'paid';
+            $row['paid_on'] = $payment['paid_on'];
+        }
+
+        return FakeResponse::json(201, $payment);
+    }
+
+    // ---- Helpers --------------------------------------------------------------------------------------------
+
+    /** @return array<string, mixed> */
+    private function state(FakeRequest $request): array
+    {
+        return $this->fake->account($request->params['slug']);
+    }
+
+    /** @return list<array<string, mixed>> lines with `id`, as Fakturoid returns them */
+    private function lines(mixed $lines): array
+    {
+        if (!is_array($lines) || $lines === [] || !array_is_list($lines)) {
+            throw new FakeRejection(FakeResponse::invalid('lines', "can't be blank"));
+        }
+
+        $out = [];
+
+        foreach ($lines as $line) {
+            if (!is_array($line) || trim((string) ($line['name'] ?? '')) === '' || !is_numeric($line['unit_price'] ?? null)) {
+                throw new FakeRejection(FakeResponse::invalid('lines', 'need a name and a numeric unit_price'));
+            }
+
+            $out[] = [
+                'id' => $this->fake->nextId(),
+                'name' => (string) $line['name'],
+                'quantity' => (float) ($line['quantity'] ?? 1),
+                'unit_name' => $line['unit_name'] ?? null,
+                'unit_price' => (float) $line['unit_price'],
+                'vat_rate' => (float) ($line['vat_rate'] ?? 0),
+                'sku' => $line['sku'] ?? null,
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @return array{0: float, 1: float} subtotal and total with VAT, prices without VAT */
+    private static function totals(array $lines): array
+    {
+        $subtotal = 0.0;
+        $total = 0.0;
+
+        foreach ($lines as $line) {
+            $net = round($line['quantity'] * $line['unit_price'], 2);
+            $subtotal += $net;
+            $total += round($net * (1 + $line['vat_rate'] / 100), 2);
+        }
+
+        return [round($subtotal, 2), round($total, 2)];
+    }
+
+    /** A.11 switch: a second record with the same custom_id is refused only when `custom_id_unique` is on. */
+    private function checkCustomId(array $records, array $input): void
+    {
+        $customId = $input['custom_id'] ?? null;
+
+        if ($customId === null || $customId === '' || !$this->fake->switchOn('custom_id_unique')) {
+            return;
+        }
+
+        foreach ($records as $record) {
+            if (($record['custom_id'] ?? null) === $customId) {
+                throw new FakeRejection(FakeResponse::invalid('custom_id', 'has already been taken'));
+            }
+        }
+    }
+
+    /** Exact filters plus `since` (created) and `updated_since` (ISO times). */
+    private function matches(array $record, array $query, array $exact): bool
+    {
+        foreach ($exact as $field) {
+            if (isset($query[$field]) && (string) ($record[$field] ?? '') !== (string) $query[$field]) {
+                return false;
+            }
+        }
+
+        foreach (['since' => 'created_at', 'updated_since' => 'updated_at'] as $param => $field) {
+            if (isset($query[$param]) && new \DateTimeImmutable((string) $record[$field]) < new \DateTimeImmutable((string) $query[$param])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** One page of 40, oldest first (A.8). */
+    private function page(array $rows, array $query): array
+    {
+        ksort($rows, SORT_NUMERIC);
+        $page = max(1, (int) ($query['page'] ?? 1));
+
+        return array_slice(array_values($rows), ($page - 1) * FakeFakturoid::PAGE_SIZE, FakeFakturoid::PAGE_SIZE);
+    }
+
+    private function url(string $slug, string $path): string
+    {
+        return 'https://' . FakeFakturoid::HOST . FakeFakturoid::API_PREFIX . "/accounts/{$slug}/{$path}";
+    }
+
+    private function today(): string
+    {
+        return $this->fake->now()->setTimezone(new \DateTimeZone(self::TIME_ZONE))->format('Y-m-d');
+    }
+
+    private function timestamp(): string
+    {
+        return $this->fake->now()->setTimezone(new \DateTimeZone(self::TIME_ZONE))->format('Y-m-d\TH:i:s.vP');
+    }
+}
