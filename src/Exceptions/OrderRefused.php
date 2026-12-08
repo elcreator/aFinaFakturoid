@@ -19,6 +19,20 @@ final class OrderRefused extends FakturoidException
     public const CATCH_ALL_SUBJECT = 'CONFIG_CATCH_ALL_SUBJECT';
     public const PLAN_UPGRADE_REQUIRED = 'PLAN_UPGRADE_REQUIRED';
 
+    // Tax and the invoice (spec §9, §10.2).
+    public const VAT_STATUS_UNKNOWN = 'VAT_STATUS_UNKNOWN';
+    public const INVALID_VAT_RATE = 'INVALID_VAT_RATE';
+    public const PRICE_MODE_UNKNOWN = 'PRICE_MODE_UNKNOWN';
+    public const PRICE_MODE_MIXED = 'PRICE_MODE_MIXED';
+    public const PRICE_MISSING = 'PRICE_MISSING';
+    public const DISCOUNT_MIXED_RATES = 'DISCOUNT_MIXED_RATES';
+    public const EXCHANGE_RATE_REQUIRED = 'EXCHANGE_RATE_REQUIRED';
+    public const REVERSE_CHARGE_NO_VAT_ID = 'REVERSE_CHARGE_NO_VAT_ID';
+    public const TAX_SCENARIO_UNSUPPORTED = 'TAX_SCENARIO_UNSUPPORTED';
+    public const TAXABLE_DATE_UNKNOWN = 'TAXABLE_DATE_UNKNOWN';
+    public const LINE_AMOUNT_INVALID = 'LINE_AMOUNT_INVALID';
+    public const PAYLOAD_HOOK_INVALID = 'PAYLOAD_HOOK_INVALID';
+
     public function retryable(): bool
     {
         return false;

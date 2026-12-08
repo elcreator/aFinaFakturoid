@@ -221,13 +221,13 @@ by key (`rate:21` of the source, then `rate:21` of all sources, then `*` of the 
 
 | Domain | Key | Value |
 |---|---|---|
-| `fakturoid.vat_rate` | `rate:<percent>`, `code:<tax code>`, `shipping`, `*` | `{"vat_rate": "21"}`, one of `tax.allowed_rates` of the account's country |
+| `fakturoid.vat_rate` | `rate:<percent>`, `code:<tax code>`, `shipping`, `*`; under OSS each with `country:<ISO>:` in front | `{"vat_rate": "21"}`, one of `tax.allowed_rates` of the account's country (of `<ISO>` for a `country:` key) |
 | `fakturoid.item` | `sku:<sku>` | `{"inventory_item_id": 123}` (Na maximum) |
 | `fakturoid.payment_method` | the shop's method code, `kind:<kind>`, `*` | `{"payment_method": "bank"}`: bank, cash, cod, card, paypal, or custom with `custom_payment_method` |
 | `fakturoid.number_format` | `invoice`, `proforma`, `correction`, `currency:<ISO>` | `{"number_format_id": 5}` |
 | `fakturoid.bank_account` | `currency:<ISO>`, `*` | `{"bank_account_id": 7}` |
 | `fakturoid.language` | the order's language, `*` | `{"language": "sk"}` |
-| `fakturoid.tax_scenario` | `country:<ISO>`, `*` | `{"oss": "disabled", "transferred_tax_liability": false}`, optional `supply_code` |
+| `fakturoid.tax_scenario` | `country:<ISO>`, `*` | `{"oss": "disabled", "transferred_tax_liability": false}`, optional `supply_code`; not OSS and reverse charge together |
 
 Without a payment method mapping, bank transfer, card, cash on delivery and cash map to bank, card, cod and cash.
 
@@ -244,3 +244,50 @@ Lines link to inventory by `items.mode`: `adhoc` (default), `sku` (Fakturoid loa
 SKU) or `mapped` (`fakturoid.item`, for the order source first, then for all sources). With
 `items.require_inventory`, a line without an item is `UNMAPPED_PRODUCT`, so in `adhoc` mode every line is.
 Below Na maximum lines stay ad hoc.
+
+## Tax and the invoice
+
+`Invoice\InvoiceBuilder` turns an order into the body of a Fakturoid invoice without sending it; later steps send
+it. The package computes no tax and decides no tax treatment: it carries what the shop stored and what you mapped,
+and refuses with a code and a remedy where neither answers. It never leaves a VAT rate to Fakturoid's default of
+0 %.
+
+- **VAT status** comes from the account (`vat_mode`, read when the connection is tested) or the connection's *VAT
+  payer* setting. `non_vat_payer` and `identified_person` (a Slovak identified person) invoice without VAT: no
+  `vat_rate`, no `vat_price_mode`, prices as the buyer paid them.
+- **Price mode** (VAT payers): the lines' `prices_include_tax`, else the order totals', else
+  `tax.prices_include_tax_default`. With VAT: `from_total_with_vat`; without: `without_vat`. One invoice has one
+  mode, so an order mixing both is refused.
+- **VAT rate of a line**, first found wins: the mapping `code:<tax code>`, the mapping `rate:<shop rate>`, the shop's
+  rate, the mapping `*`. Shipping: `rate:<shipping rate>`, the shipping rate, `shipping`, `*`. The rate must be one
+  of `tax.allowed_rates` for the account's country. Nothing found is `MAPPING_INVALID` naming the keys to add.
+- **Discounts**: a line discount becomes a negative line at the line's rate; a discount on the whole order becomes
+  one negative line only when all lines share one rate (else `DISCOUNT_MIXED_RATES`).
+- **Shipping** is its own line, named by `shipping.line_name` or the shop's method; none when nothing is delivered
+  or it costs nothing.
+- **Totals**: the lines add up to the order total exactly. A difference within `rounding.tolerance_minor` per line
+  (at most `rounding.tolerance_max_minor`) becomes a visible rounding line at 0 %; a larger one is the review item
+  `TOTAL_MISMATCH` with both amounts, never a silent correction.
+- **Currency**: the order's. Another currency than the account's needs `currency.rate_source` `fixed` and a rate in
+  `currency.fixed` (`'EUR' => '25.10'`, units of the account currency per unit), else `EXCHANGE_RATE_REQUIRED`.
+- **OSS and reverse charge** come only from the mapping `fakturoid.tax_scenario` of the billing country. Under OSS
+  the rates are the destination's: add `tax.allowed_rates` for it and map `country:<ISO>:rate:<shop rate>`.
+  Reverse charge needs the buyer's VAT id and prices without VAT, and adds no VAT to the total. An account that
+  charges no VAT gets neither.
+- **Buyer**: the invoice's `client_*` fields come from the order (name, address, company ids as for contacts), so a
+  shared contact (`catch_all`) still prints the right buyer.
+- `custom_id` is `evo:<site>:<order source>:order:<id>`. `number` and `variable_symbol` are never sent.
+
+A listener may add fields to the payload before it is sent:
+
+```php
+use Elcreator\aFinaFakturoid\Invoice\InvoicePayloadEvent;
+
+app('events')->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $event) {
+    $event->payload['footer_note'] = 'Thank you for your order.';
+});
+```
+
+The result is checked again: `custom_id`, `subject_id`, `currency` and `document_type` unchanged, no `number` or
+`variable_symbol`, a rate on every line of a VAT payer, and the same total. Otherwise the order is refused
+(`PAYLOAD_HOOK_INVALID`).

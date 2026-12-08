@@ -1,0 +1,34 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Invoice;
+
+/**
+ * What the delivery knows and the invoice builder does not look up itself, so that building stays free of clocks and
+ * requests: the resolved subject, the time of issue, the capture and the line links (LineItems::link() per line).
+ */
+final readonly class InvoiceContext
+{
+    /**
+     * @param \DateTimeImmutable $now the moment of issue; `issued_on` is its date in `fakturoid.timezone`
+     * @param \DateTimeImmutable|null $paymentDate when the capture that paid the order happened (`payment_date`)
+     * @param \DateTimeImmutable|null $triggerDate when the trigger fired (`trigger_date`)
+     * @param string|null $trigger `on_payment`, `on_status` or `manual`; null reads `invoice.trigger`
+     * @param string|null $paymentMethodCode the capture's `method_code`, mapped before the order's own method
+     * @param array<string, array{sku?: string, inventory_item_id?: int}> $links inventory links by line key
+     */
+    public function __construct(
+        public int $subjectId,
+        public \DateTimeImmutable $now,
+        public ?\DateTimeImmutable $paymentDate = null,
+        public ?\DateTimeImmutable $triggerDate = null,
+        public ?string $trigger = null,
+        public ?string $paymentMethodCode = null,
+        public array $links = [],
+    ) {
+        if ($subjectId < 1) {
+            throw new \InvalidArgumentException('An invoice needs a Fakturoid subject id.');
+        }
+    }
+}

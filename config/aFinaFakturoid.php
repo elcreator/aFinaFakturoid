@@ -50,12 +50,15 @@ return [
     ],
 
     'tax' => [
+        // Per country; under OSS add the destination's rates too (e.g. 'DE' => ['0', '7', '19']).
         'allowed_rates' => ['CZ' => ['0', '10', '12', '21'], 'SK' => ['0', '5', '19', '23']],
+        // true or false when the shop does not say whether its prices include VAT; null refuses such orders.
         'prices_include_tax_default' => null,
     ],
 
     'rounding' => ['tolerance_minor' => 1, 'tolerance_max_minor' => 5, 'line_name' => ['en' => 'Rounding']],
 
+    // none|fixed. fixed: units of the account currency per unit, e.g. ['EUR' => '25.10']; the accountant chooses.
     'currency' => ['rate_source' => 'none', 'fixed' => []],
 
     'shipping' => ['line_name' => []],

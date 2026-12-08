@@ -28,7 +28,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `api_calls_used` | Counted live per account and restarted each month | Fakturoid updates it hourly (A.9); the package corrects its own count from it (FK02) |
 | `plan` strings | `Zdarma`, `Na každý den` | The values `account.json` returns are not documented (A.40) |
 | Proforma numbers | A separate series with a `P` prefix | Number formats of proformas are not documented |
-| Totals | Prices without VAT; `total` adds VAT per line, rounded to 2 decimals | `vat_price_mode` values conflict between pages (A.16); rounding is not documented |
+| Totals | `without_vat`: `total` adds VAT per line, rounded to 2 decimals; `from_total_with_vat`: prices include VAT; an account that is no VAT payer, or reverse charge, adds no VAT | `vat_price_mode` values conflict between pages (A.16); whether VAT is rounded per line or per rate summary is not documented; what reverse charge does to the total is not documented |
 | Partial payments | Accepted; the document is paid when nothing remains | Implied, not stated (A.20) |
 | PDF | `download.pdf` answers 204 only when the `pdf_not_ready` fault is injected | Fakturoid answers 204 "for a second or two" while rendering (A.29); the client waits 2, 4 and 8 s |
 
@@ -44,6 +44,17 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `inventory_items.json?sku=` | An exact SKU filter; the package compares the SKU again | The filter is documented, its matching is not |
 | `language` values | `cz`, `sk`, `en`, `de`, `fr`, `it`, `es`, `ru`, `pl`, `hu`, `ro` | Not checked against the API reference; a wrong value is a 422 at the first invoice |
 | A deleted subject | The package does not re-read a linked subject before use (quota); the invoice step turns a 404 for it into the review item `SUBJECT_REFERENCE_STALE` (`SubjectResolver::staleReference()`) | The kernel cannot replace a stored reference yet |
+
+## Assumptions of the invoice (FK04)
+
+| Topic | What the package does | Why |
+|---|---|---|
+| Line amounts | Predicts Fakturoid's total as round(quantity × unit price) per line, plus round(line × rate / 100) per line with prices without VAT, half away from zero; sends `round_total: false` | Not documented. After creation FK05 compares Fakturoid's `total` and records a difference as `drift_minor`; an issued invoice is never edited |
+| `vat_price_mode` | Sends only `without_vat` and `from_total_with_vat`, never on an account that is no VAT payer | The invoice page lists these two; the account page lists more (A.16) |
+| `vat_rate` | Sent on every line of a VAT payer, also on discount, shipping and rounding lines | Its default is 0 (A.15) |
+| Reverse charge | `transferred_tax_liability: true` with the lines' rates as resolved, prices without VAT, the expected total without VAT | Which rate the lines should carry and how Fakturoid totals them is not documented; to confirm with the accountant and on the test account |
+| `client_*` | Sent from the order next to `subject_id`; Fakturoid is assumed to print them instead of the contact's | Documented as fields of the invoice; which wins over the subject is not. The fake prints the sent ones and falls back to the subject's |
+| `exchange_rate` | A decimal string, units of the account currency per unit of the invoice currency (`25.10` for EUR on a CZK account) | The direction is the ČNB convention; not stated on the invoice page (A.17) |
 
 ## Assumptions of the connection (FK02)
 

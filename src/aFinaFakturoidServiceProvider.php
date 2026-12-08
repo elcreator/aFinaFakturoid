@@ -20,6 +20,7 @@ use Elcreator\aFinaFakturoid\Console\MappingsCheckCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsExportCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsImportCommand;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappingValidator;
@@ -29,6 +30,7 @@ use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Elcreator\aFinaFakturoid\Tax\TaxResolver;
 use Illuminate\Http\Client\Factory;
 use EvolutionCMS\ServiceProvider;
 use Illuminate\Contracts\Container\Container;
@@ -77,6 +79,13 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(QuotaBudget::class)->clock(),
         ));
         $this->app->singleton(LineItems::class, static fn ($app) => new LineItems($app->make(FakturoidMappings::class), $app->make(Settings::class)));
+        $this->app->singleton(TaxResolver::class, static fn ($app) => new TaxResolver($app->make(FakturoidMappings::class), $app->make(Settings::class)));
+        $this->app->singleton(InvoiceBuilder::class, static fn ($app) => new InvoiceBuilder(
+            $app->make(TaxResolver::class),
+            $app->make(FakturoidMappings::class),
+            $app->make(Settings::class),
+            $app->bound('events') ? $app->make('events') : null,
+        ));
 
         // The Fakturoid kind in aFina's Connections tab, `afina:connection:*` commands and agent tools; connecting it
         // with OAuth is the kernel's (Connect on the connection's card).

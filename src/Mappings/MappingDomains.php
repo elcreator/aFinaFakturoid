@@ -33,7 +33,7 @@ final class MappingDomains
 
     /** Source keys by domain. */
     public const KEYS = [
-        self::VAT_RATE => '~^(?:rate:\d{1,2}(?:\.\d{1,2})?|code:[A-Za-z0-9_.\-]{1,64}|shipping|\*)$~',
+        self::VAT_RATE => '~^(?:country:[A-Z]{2}:)?(?:rate:\d{1,2}(?:\.\d{1,2})?|code:[A-Za-z0-9_.\-]{1,64}|shipping|\*)$~',
         self::ITEM => '~^sku:\S(?:.{0,185}\S)?$~u',
         self::PAYMENT_METHOD => '~^(?:kind:[a-z_]{2,32}|\*|[A-Za-z0-9_.:\-]{1,64})$~',
         self::NUMBER_FORMAT => '~^(?:invoice|proforma|correction|currency:[A-Z]{3})$~',
@@ -86,7 +86,7 @@ final class MappingDomains
         }
 
         return match ($domain) {
-            self::VAT_RATE => $this->vatRate($value),
+            self::VAT_RATE => $this->vatRate($value, self::destination($key)),
             self::ITEM => self::id($value, 'inventory_item_id'),
             self::PAYMENT_METHOD => self::paymentMethod($value),
             self::NUMBER_FORMAT => self::id($value, 'number_format_id'),
@@ -102,12 +102,21 @@ final class MappingDomains
         return $check->normalized ? $check->value : $value;
     }
 
-    /** @return list<string> the rates a VAT rate mapping may name */
-    public function allowedRates(): array
+    /**
+     * The rates a VAT rate mapping may name: those of the given country (an OSS destination), else of the account's
+     * country, else of every configured country. A destination without a configured list allows none.
+     *
+     * @return list<string>
+     */
+    public function allowedRates(?string $destination = null): array
     {
-        $lists = $this->country !== null && isset($this->allowedRates[$this->country])
-            ? [$this->allowedRates[$this->country]]
-            : array_values($this->allowedRates);
+        if ($destination !== null) {
+            $lists = isset($this->allowedRates[$destination]) ? [$this->allowedRates[$destination]] : [];
+        } else {
+            $lists = $this->country !== null && isset($this->allowedRates[$this->country])
+                ? [$this->allowedRates[$this->country]]
+                : array_values($this->allowedRates);
+        }
         $rates = [];
 
         foreach ($lists as $list) {
@@ -119,7 +128,13 @@ final class MappingDomains
         return array_values(array_unique($rates));
     }
 
-    private function vatRate(array $value): MappingCheck
+    /** The OSS destination country of a `country:<ISO>:…` VAT rate key, else null. */
+    public static function destination(string $key): ?string
+    {
+        return preg_match('~^country:([A-Z]{2}):~', $key, $m) === 1 ? $m[1] : null;
+    }
+
+    private function vatRate(array $value, ?string $destination = null): MappingCheck
     {
         if (($extra = self::extra($value, ['vat_rate'])) !== null) {
             return $extra;
@@ -131,10 +146,10 @@ final class MappingDomains
             return self::invalid('mapping_vat_rate_number', []);
         }
 
-        $allowed = $this->allowedRates();
+        $allowed = $this->allowedRates($destination);
 
-        if ($allowed !== [] && !in_array($rate, $allowed, true)) {
-            return self::invalid('mapping_vat_rate_not_allowed', ['rate' => $rate, 'rates' => implode(', ', $allowed), 'country' => $this->country ?? '-']);
+        if (($allowed !== [] || $destination !== null) && !in_array($rate, $allowed, true)) {
+            return self::invalid('mapping_vat_rate_not_allowed', ['rate' => $rate, 'rates' => $allowed === [] ? '-' : implode(', ', $allowed), 'country' => $destination ?? $this->country ?? '-']);
         }
 
         return $value['vat_rate'] === $rate ? MappingCheck::valid() : MappingCheck::normalized(['vat_rate' => $rate]);
@@ -199,6 +214,10 @@ final class MappingDomains
 
         if (!in_array($value['oss'] ?? null, self::OSS, true) || !is_bool($value['transferred_tax_liability'] ?? null)) {
             return self::invalid('mapping_tax_scenario', ['oss' => implode(', ', self::OSS)]);
+        }
+
+        if ($value['oss'] !== 'disabled' && $value['transferred_tax_liability']) {
+            return self::invalid('mapping_tax_scenario_both', []);
         }
 
         $code = $value['supply_code'] ?? null;
