@@ -180,7 +180,8 @@ final class Advances
 
     /**
      * Whether the row's deadline has passed with alerts on it (Advances::alerts()) and no person allowed the late
-     * issue: then the package never issues its tax document by itself (`fakturoid:advances --issue-late`).
+     * issue: then the package never issues its tax document by itself (`fakturoid:advances --issue-late`;
+     * LB-CZ-VAT-28-8, LB-SK-VAT-73-1B).
      */
     public static function late(Connection $connection, Settings $settings, \DateTimeInterface $now, object $row): bool
     {

@@ -477,8 +477,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   VAT id, or marked a company), as the duty covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72);
   `advance.deadline_alerts = all` alerts for every buyer. A consumer's tax document is still issued. The same pass
   retries tax documents and held payments.
-- **Nothing after the deadline.** Where alerts apply, a tax document is never issued or back-dated automatically once
-  its deadline has passed: the job checks the deadline when it starts and again under the proforma's lock right
+- **Nothing after the deadline** (LB-CZ-VAT-28-8, LB-SK-VAT-73-1B). Where alerts apply, a tax document is never
+  issued or back-dated automatically once its deadline has passed: the job checks the deadline when it starts and again under the proforma's lock right
   before the POST, so a job queued in time that runs late sends nothing. The row is `overdue` with
   `ADVANCE_DOCUMENT_OVERDUE`, which names the operator's action: `fakturoid:advances --issue-late=<payment id>
   --reason="…"` (`--connection=<id>` when the payment id is known in several) issues it once and closes the review.
@@ -491,8 +491,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   already settles the tax documents, and raises `FINAL_INVOICE_ADVANCES_MISMATCH` when Fakturoid deducts other
   ones, a final invoice found after a lost answer included. It also waits (`AWAITING_REVIEW`) while a payment's
   amount, currency or day in Fakturoid differs from what the shop captured (raising `PAYMENT_CHANGED`), or while a
-  `PAYMENT_CHANGED` or `PAYMENT_REMOVED` of the proforma is open: correct the payment in Fakturoid, or issue the
-  final invoice by hand outside the package.
+  `PAYMENT_CHANGED` or `PAYMENT_REMOVED` of the proforma is open. The way out is to correct the payment in Fakturoid
+  so that it matches the capture again and close the review; closing the review alone parks the final invoice
+  again, and a final invoice issued by hand is not adopted while the payments differ.
 
 ## Inbound: webhooks and polling
 

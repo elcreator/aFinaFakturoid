@@ -148,7 +148,8 @@ All notable changes to this package are recorded here. The format follows
   `PAYMENT_REMOVED` is open; a final invoice found after a lost answer is compared with the tax documents sent.
 - The poller's index queues a fresh read of a proforma whose payment amount or day changed or whose captured payment
   is gone, and does not mark it synced before that read.
-- `tax.allowed_rates.CZ` is `0`, `12` and `21`: the 10 % rate was abolished on 2024-01-01 (LB-CZ-VAT-RATES).
+- `tax.allowed_rates.CZ` is `0`, `12` and `21`: the 10 % rate was abolished on 2024-01-01 (LB-CZ-VAT-RATES). A site
+  whose `fakturoid.vat_rate` mappings still name `10` gets `MAPPING_INVALID` until it sets `tax.allowed_rates` itself.
 - A captured bank payment is never bound to a payment intent or adopted by a gateway capture.
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
   `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and

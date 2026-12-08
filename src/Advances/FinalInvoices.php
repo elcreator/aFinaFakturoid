@@ -206,9 +206,11 @@ final class FinalInvoices
             if ($row !== null && $row->capture_status === Advances::CAPTURED && ($amount !== (int) $row->amount_minor || $currency !== strtoupper((string) $row->currency)
                 || Dates::orNull($payment['paid_on'] ?? null) !== substr((string) $row->received_on, 0, 10))) {
                 // The shop holds other money than Fakturoid shows now: a person settles it before anything is deducted.
-                $blocking[] = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $id, [
-                    'order_local_id' => $order->localId, 'proforma_id' => $proforma->id, 'payment_id' => $id, 'amount_minor' => $amount,
-                    'paid_on' => Dates::orNull($payment['paid_on'] ?? null), 'captured_minor' => (int) $row->amount_minor])->id;
+                // An open one is kept as it is: retries must not count as repeats.
+                $blocking[] = ($this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $id)
+                    ?? $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $id, [
+                        'order_local_id' => $order->localId, 'proforma_id' => $proforma->id, 'payment_id' => $id, 'amount_minor' => $amount,
+                        'paid_on' => Dates::orNull($payment['paid_on'] ?? null), 'captured_minor' => (int) $row->amount_minor]))->id;
             }
 
             if ($id <= 0 || $row === null || $row->capture_status !== Advances::CAPTURED || $document <= 0) {
