@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid;
 
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
+use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
@@ -79,9 +80,16 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
 
         // The Fakturoid kind in aFina's Connections tab, `afina:connection:*` commands and agent tools; connecting it
         // with OAuth is the kernel's (Connect on the connection's card).
-        $this->whenResolved(ConnectionSources::class, static fn (ConnectionSources $sources, Container $app) => $sources->add(
-            new FakturoidConnectionSource(static fn () => $app->make(FakturoidClients::class)),
-        ));
+        $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
+            // Loading the source on an older kernel would be a fatal error in aFina's Connections tab.
+            if (!static::kernelSupported()) {
+                self::warn($app, 'aFinaFakturoid: the Fakturoid connection kind needs aFina 0.1.7 or later (OAuth connect); it is not registered.');
+
+                return;
+            }
+
+            $sources->add(new FakturoidConnectionSource(static fn () => $app->make(FakturoidClients::class)));
+        });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
     }
 
@@ -120,6 +128,23 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             // One consumer per active or degraded connection is registered here from FK02 on.
         } catch (\Throwable $e) {
             self::report($app, $e);
+        }
+    }
+
+    /** Whether the kernel has what the package needs: the OAuth connect of aFina 0.1.7. */
+    protected static function kernelSupported(): bool
+    {
+        return interface_exists(OAuthConnectionSource::class);
+    }
+
+    private static function warn(Container $app, string $message): void
+    {
+        try {
+            if ($app->bound('log')) {
+                $app->make('log')->warning($message);
+            }
+        } catch (\Throwable) {
+            // Reporting must not take the site down either.
         }
     }
 

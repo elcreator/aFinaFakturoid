@@ -66,6 +66,8 @@ All notable changes to this package are recorded here. The format follows
 - `TokenProvider` has `refused($token)`, called when Fakturoid answers 401 for the token handed out after
   `invalidate()`. `FakeFakturoid` refuses a `localhost` redirect URL and has the fault `unauthorized()` (401 on an
   API call). `fakturoid:doctor` warns about a `localhost` redirect URL.
+- `composer.json` requires aFina `^0.1.7` (or `dev-main` for a path checkout); on an older kernel the provider
+  leaves the Fakturoid kind out and logs a warning instead of failing to load it.
 
 ### Removed
 

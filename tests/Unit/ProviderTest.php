@@ -261,3 +261,25 @@ it('lints every PHP file of the package on this PHP version', function () {
 
     expect($failed)->toBe([]);
 });
+
+it('leaves the Fakturoid kind out and logs once on a kernel without the OAuth connect, instead of a fatal error', function () {
+    fakturoidBoot();
+    $app = \Illuminate\Container\Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $logger = fakturoidLogger();
+    $app->instance('log', $logger);
+    $app->singleton(\Elcreator\aFina\Connections\ConnectionSources::class, static fn () => new \Elcreator\aFina\Connections\ConnectionSources());
+    $provider = new class ($app) extends aFinaFakturoidServiceProvider {
+        protected static function kernelSupported(): bool
+        {
+            return false;
+        }
+    };
+    $provider->register();
+
+    $schemas = $app->make(\Elcreator\aFina\Connections\ConnectionSources::class)->schemas();
+
+    expect(array_map(fn ($s) => $s->provider, $schemas))->not->toContain('fakturoid')
+        ->and($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['message'])->toContain('aFina 0.1.7');
+});
