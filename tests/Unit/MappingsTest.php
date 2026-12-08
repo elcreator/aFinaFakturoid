@@ -307,3 +307,15 @@ it('checks every stored mapping and exits with 1 when one is broken', function (
         ->and($local)->toBe(1)
         ->and($localOutput)->toContain('1 mapping(s) are not valid');
 });
+
+it('writes every rate in one canonical form', function (mixed $rate, ?string $canonical) {
+    expect(MappingDomains::rate($rate))->toBe($canonical);
+})->with([
+    'leading zeros with a fraction' => ['023.0', '23'],
+    'leading zeros kept short' => ['005.25', '5.25'],
+    'zero fraction' => ['0.50', '0.5'],
+    'zeros only' => ['00', '0'],
+    'zero with zeros' => ['0.0', '0'],
+    'integer' => [21, '21'],
+    'over 100' => ['100.5', null],
+]);
