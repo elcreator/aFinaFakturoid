@@ -80,6 +80,9 @@ return [
         'methods' => [],
         // fakturoid: the number Fakturoid gives. order: the order number when it is 1 to 10 digits, else fakturoid.
         'variable_symbol' => 'fakturoid',
+        // order needs this true: Fakturoid documents no exact filter by variable symbol, and whether its full-text
+        // search finds one is not verified (A.41). Until it is, order-mode proformas are refused (VS_CHECK_UNAVAILABLE).
+        'vs_search_verified' => false,
         'due_days' => 7,
         'email' => false,
         'deposit_from_schedule' => false,

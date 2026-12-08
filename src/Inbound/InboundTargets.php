@@ -67,7 +67,9 @@ final class InboundTargets
     {
         $local = $reference->local;
 
-        if ($local->localType !== 'order' || !in_array($local->role, [OrderReferences::ROLE_INVOICE, OrderReferences::ROLE_PROFORMA], true)) {
+        $role = str_starts_with((string) $local->role, OrderReferences::ROLE_TAX_DOCUMENT . ':') ? OrderReferences::ROLE_TAX_DOCUMENT : (string) $local->role;
+
+        if ($local->localType !== 'order' || !in_array($role, [OrderReferences::ROLE_INVOICE, OrderReferences::ROLE_PROFORMA, OrderReferences::ROLE_TAX_DOCUMENT], true)) {
             return null;
         }
 
@@ -78,7 +80,7 @@ final class InboundTargets
             $connection->id(),
             $connection->environment(),
             (int) $reference->externalId,
-            (string) $local->role,
+            $role,
             $local->source,
             $local->localId,
             $issued !== null && $issued->id === (int) $reference->externalId ? $issued : null,

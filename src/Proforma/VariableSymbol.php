@@ -29,6 +29,15 @@ final class VariableSymbol
     /** Statuses of documents whose symbol no payment is expected for any more. */
     public const SETTLED = ['paid', 'cancelled'];
 
+    /**
+     * Whether collisions() can be trusted: Fakturoid documents no exact `variable_symbol` filter on the invoice index,
+     * and that its full-text search covers the symbol is unverified (A.41); the owner confirms it per connection.
+     */
+    public static function searchVerified(Connection $connection, Settings $settings): bool
+    {
+        return (bool) $settings->get($connection, 'proforma.vs_search_verified', false);
+    }
+
     public static function mode(Connection $connection, Settings $settings): string
     {
         return $settings->get($connection, 'proforma.variable_symbol', self::FAKTUROID) === self::ORDER ? self::ORDER : self::FAKTUROID;
@@ -69,7 +78,9 @@ final class VariableSymbol
 
     /**
      * Documents in Fakturoid that carry the symbol and still wait for a payment, other than the one with
-     * `$ownCustomId`. Fakturoid's full-text search (`invoices/search.json?query=`) is filtered exactly here.
+     * `$ownCustomId`. Fakturoid's full-text search (`invoices/search.json?query=`) is filtered exactly here; the
+     * index has no documented filter by symbol, and a search that does not index it misses a document created
+     * outside the package (hence searchVerified()).
      *
      * @return list<int> their ids; a search too long to read counts as one hit (0)
      */

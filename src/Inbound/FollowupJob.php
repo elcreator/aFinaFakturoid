@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaFakturoid\Inbound;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Events\Money;
@@ -33,7 +34,8 @@ use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
  *   `tax_invoice`, referenced per document (`tax_document:<id>`).
  *
  * Both are recorded as Fakturoid issued them (read back here), with the PDF role stored for the buyer the proforma was
- * issued to; a document that is not tied to the proforma, or whose role is not known, is left alone.
+ * issued to, and then watched by the poller as the proforma is; a document that is not tied to the proforma, or whose
+ * role is not known, is left alone.
  */
 final class FollowupJob implements JobHandlerInterface
 {
@@ -47,6 +49,8 @@ final class FollowupJob implements JobHandlerInterface
         private readonly InboundTargets $targets,
         private readonly OrderReferences $references,
         private readonly DocumentRecorder $documents,
+        /** @var \Closure(Connection, int): void|null Poller::openDocumentCreated(), as for the proforma */
+        private readonly ?\Closure $recorded = null,
     ) {
     }
 
@@ -120,6 +124,11 @@ final class FollowupJob implements JobHandlerInterface
             }
 
             $recorded = $this->documents->record($connection, $order, IssuedInvoice::fromApi($data, $currency), $client, $reference, $role);
+
+            // Watched from now on, so the daily reconcile finds it changed or deleted in Fakturoid.
+            if ($this->recorded !== null) {
+                ($this->recorded)($connection, $documentId);
+            }
 
             return JobOutcome::succeeded(['document_id' => $documentId, 'k44' => $recorded['document_id'], 'reference' => $reference]);
         } catch (NotFound) {

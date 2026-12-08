@@ -205,7 +205,7 @@ it('has an English message and remedy for every code of issuing invoices and pay
     $codes = ['ORDER_SOURCE_MISSING', 'ORDER_NOT_FOUND', 'ORDER_DELETED', 'ORDER_CANCELLED', 'ORDER_ENVIRONMENT_MISMATCH', 'MINIMISATION_POLICY_MISSING',
         'PAYMENT_ALLOCATION_UNKNOWN', 'CURRENCY_MISMATCH', 'IN_DOUBT_AMBIGUOUS', 'ALREADY_PAID', 'PROFORMA_OPEN', 'PDF_NOT_READY',
         'DOCUMENT_CHANGED_AFTER_ISSUE', 'AWAITING_FULL_PAYMENT', 'AWAITING_INVOICE', 'ROUTE_PIN_CONFLICT', 'AWAITING_PDF',
-        'PROFORMA_ORDER_CHANGED', 'LEGAL_DOCUMENT_MISSING', 'AWAITING_REVIEW'];
+        'PROFORMA_ORDER_CHANGED', 'LEGAL_DOCUMENT_MISSING', 'AWAITING_REVIEW', 'VS_CHECK_UNAVAILABLE'];
     $constants = [
         ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::class))->getConstants(),
         ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\ReviewRequired::class))->getConstants(),

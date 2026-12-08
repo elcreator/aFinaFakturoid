@@ -97,7 +97,8 @@ All notable changes to this package are recorded here. The format follows
   status for a non-VAT payer or a Czech VAT payer, refused as `ADVANCE_SCENARIO_UNSET` elsewhere) sends
   `proforma_followup_document` and is stored with the proforma. `proforma.variable_symbol=order` sends the order's
   number as the variable symbol (digits only, at most 10); a symbol used by another unpaid document is the review
-  `VS_COLLISION`, another symbol answered `VS_MISMATCH`. The proforma is recorded in K44 as an `advance_invoice` in
+  `VS_COLLISION`, another symbol answered `VS_MISMATCH`; until `proforma.vs_search_verified` is set (Fakturoid's
+  search is not documented to cover the symbol) such a proforma is refused with `VS_CHECK_UNAVAILABLE`. The proforma is recorded in K44 as an `advance_invoice` in
   its own series with its PDF and is watched for its payment at once. No proforma next to an invoice
   (`ORDER_INVOICED`) and no invoice next to a proforma, both checked again under the order's lock. A proforma that
   may exist is always looked up first, whatever the order says now, even when the shop no longer knows it, and is
@@ -107,11 +108,11 @@ All notable changes to this package are recorded here. The format follows
   `PROFORMA_ORDER_CHANGED` until a person closes it. Captures of an order with a proforma are posted on the
   proforma (partial ones too), parked while it is held (`AWAITING_REVIEW`) or its legal document is missing
   (`LEGAL_DOCUMENT_MISSING`); the paid final invoice and payment tax documents Fakturoid issues are recorded in K44
-  (job `fakturoid.followup`). The PDF of a proforma keeps the K44 role of the buyer it was issued to. The orders
+  (job `fakturoid.followup`) and watched by the poller like the proforma. The PDF of a proforma keeps the K44 role of the buyer it was issued to. The orders
   consumer is registered for every connection. A payload listener can no longer change a proforma's follow-up
   document or any payment method. Table `fakturoid_issue_intents` keeps each create intent with the `custom_id` of
-  its first attempt and the hold of a changed order. The connection check reports `advance_scenario_invalid` and
-  `payment_method_unknown`.
+  its first attempt and the hold of a changed order. The connection check reports `advance_scenario_invalid`,
+  `payment_method_unknown` and `vs_check_unavailable`.
 - `FakeFakturoid`: `invoices/search.json`, `proforma_followup_document` (the paid final invoice or a payment's tax
   document after a proforma payment) and the switches `search_omits_variable_symbol`, `variable_symbol_rewritten`,
   `variable_symbol_strict` and `tax_document_on_partial_payment`.

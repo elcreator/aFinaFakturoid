@@ -700,11 +700,13 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
                 $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::request($proforma, $id));
             }
         });
-    $s['followupJob'] = new \Elcreator\aFinaFakturoid\Inbound\FollowupJob($s['repo'], $s['clients'], $s['targets'], $s['orderRefs'], $s['recorder']);
+    $poller = new \ArrayObject();
+    $s['followupJob'] = new \Elcreator\aFinaFakturoid\Inbound\FollowupJob($s['repo'], $s['clients'], $s['targets'], $s['orderRefs'], $s['recorder'],
+        static fn (\Elcreator\aFina\Connections\Connection $connection, int $id) => $poller['poller']->openDocumentCreated($connection, $id));
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE, $s['followupJob']);
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync']);
     $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
-    $s['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock']);
+    $s['poller'] = $poller['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock']);
     $s['pollJob'] = new \Elcreator\aFinaFakturoid\Inbound\PollJob($s['repo'], $s['poller']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE, $s['inboundJob']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE, $s['pollJob']);

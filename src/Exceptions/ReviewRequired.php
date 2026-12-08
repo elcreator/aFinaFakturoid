@@ -26,6 +26,7 @@ final class ReviewRequired extends FakturoidException
     public const PAYMENT_CHANGED = 'PAYMENT_CHANGED';
     public const POSSIBLE_DUPLICATE_PAYMENT = 'POSSIBLE_DUPLICATE_PAYMENT';
     public const VS_COLLISION = 'VS_COLLISION';
+    public const VS_CHECK_UNAVAILABLE = 'VS_CHECK_UNAVAILABLE';
     public const VS_MISMATCH = 'VS_MISMATCH';
     public const PROFORMA_ORDER_CHANGED = 'PROFORMA_ORDER_CHANGED';
     public const LEGAL_DOCUMENT_MISSING = 'LEGAL_DOCUMENT_MISSING';

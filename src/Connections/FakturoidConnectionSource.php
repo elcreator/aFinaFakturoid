@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Connections;
 
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
+use Elcreator\aFinaFakturoid\Proforma\VariableSymbol;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionField;
@@ -61,6 +62,7 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
     public const ADVANCE_SCENARIO_UNSET = 'advance_scenario_unset';
     public const ADVANCE_SCENARIO_INVALID = 'advance_scenario_invalid';
     public const PAYMENT_METHOD_UNKNOWN = 'payment_method_unknown';
+    public const VS_CHECK_UNAVAILABLE = 'vs_check_unavailable';
     public const ACCOUNT_BLOCKED = 'account_blocked';
 
     /** @var \Closure(): FakturoidClients */
@@ -277,6 +279,11 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
         // `on_order` needs the payment method on the order snapshot (K45); without it proformas stay manual.
         if ($settings->get($connection, 'proforma.trigger') === ProformaTrigger::ON_ORDER && !ProformaTrigger::supported()) {
             $codes[] = self::PAYMENT_METHOD_UNKNOWN;
+        }
+
+        if ($settings->get($connection, 'proforma.trigger', 'manual') !== ProformaTrigger::OFF && VariableSymbol::mode($connection, $settings) === VariableSymbol::ORDER
+            && !VariableSymbol::searchVerified($connection, $settings)) {
+            $codes[] = self::VS_CHECK_UNAVAILABLE;
         }
 
         return [$codes, [

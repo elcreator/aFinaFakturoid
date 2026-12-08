@@ -194,6 +194,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(InboundTargets::class),
             $app->make(OrderReferences::class),
             $app->make(DocumentRecorder::class),
+            static fn (Connection $connection, int $id) => $app->make(Poller::class)->openDocumentCreated($connection, $id),
         ));
         $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
             $app->make(ConnectionRepository::class),

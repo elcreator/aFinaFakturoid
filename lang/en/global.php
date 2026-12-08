@@ -100,6 +100,7 @@ return [
     'code_quota_exhausted' => 'The monthly Fakturoid request quota is used up. Fakturoid bills the overage; with quota.on_exhausted defer, requests wait for the next month.',
     'code_advance_scenario_unset' => 'Proformas are on, advance.scenario is not set and the VAT status of the account is unknown. Set vat_payer or advance.scenario (final_on_payment, tax_document or manual); the accountant confirms it.',
     'code_advance_scenario_invalid' => 'advance.scenario has an unknown value; proformas are refused. Set final_on_payment, tax_document or manual; the accountant confirms it.',
+    'code_vs_check_unavailable' => 'proforma.variable_symbol is order, but proforma.vs_search_verified is not set: Fakturoid documents no exact search by variable symbol, so proformas that would carry the order\'s symbol are refused.',
     'code_payment_method_unknown' => 'proforma.trigger is on_order, but this aFina does not carry the payment method on orders; proformas are issued by hand only.',
     'code_account_blocked' => 'The Fakturoid account is blocked, usually for an unpaid Fakturoid invoice.',
 
@@ -204,6 +205,8 @@ return [
 
     // Proformas (spec §11).
     'error_vs_collision' => 'The variable symbol of the proforma is already used by another unpaid Fakturoid document, so no proforma was issued; the symbol is never changed silently.',
+    'error_vs_check_unavailable' => 'The proforma would carry the order\'s variable symbol, but it cannot be checked that no other Fakturoid document uses it, so no proforma was issued.',
+    'remedy_vs_check_unavailable' => 'Set proforma.variable_symbol to fakturoid for this connection, or, once it is confirmed that Fakturoid\'s invoice search finds a document by its variable symbol, set proforma.vs_search_verified to true. Then resolve the review item and issue the proforma again.',
     'remedy_vs_collision' => 'Open the documents named in the review item in Fakturoid. Cancel the one that should not wait for a payment, or set proforma.variable_symbol to fakturoid for this connection; then resolve the review item and issue the proforma again.',
     'error_vs_mismatch' => 'Fakturoid issued the proforma with another variable symbol than the one sent.',
     'remedy_vs_mismatch' => 'Check the proforma in Fakturoid: the buyer pays with the symbol it shows, which aFina keeps. Correct the symbol in Fakturoid or tell the buyer, then resolve the review item.',

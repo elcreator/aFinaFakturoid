@@ -77,7 +77,8 @@ the kernel's `ConnectionManager` every way; connecting needs the manager, whatev
 The result is `active`, or `degraded` with codes: `no_bank_account`, `no_webhooks`, `no_pairing`, `no_inventory`
 (only when `items.mode` is `sku` or `items.require_inventory` is on), `quota_low`, `quota_exhausted`,
 `advance_scenario_unset` (only when proformas are issued automatically or for payment methods, `advance.scenario`
-is not set and the account's VAT status is unknown) and `account_blocked`. The check also shows the advance scenario
+is not set and the account's VAT status is unknown), `vs_check_unavailable` (`proforma.variable_symbol` is `order`
+and `proforma.vs_search_verified` is not set) and `account_blocked`. The check also shows the advance scenario
 in effect: `tax_document` for a VAT payer, `final_on_payment` otherwise, unless `advance.scenario` says otherwise.
 When Fakturoid does not answer, the connection stays usable as `degraded`. A connection that needs to be connected
 again becomes active only after its authorization was refreshed at Fakturoid in that check.
@@ -391,6 +392,12 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   and at most 10 digits; anything else falls back to Fakturoid's. Before the create the symbol is searched in
   Fakturoid and among the package's own proformas being issued: one used by another document that is neither paid
   nor cancelled is the review `VS_COLLISION`, and no proforma is issued; the symbol is never replaced silently.
+  Fakturoid documents no exact filter by variable symbol, and whether its full-text search (`invoices/search.json`)
+  covers the symbol is not documented. So `order` fails closed: a proforma that would carry the order's symbol is
+  refused with `VS_CHECK_UNAVAILABLE` (nothing is sent; the connection check shows `vs_check_unavailable`) until
+  `proforma.vs_search_verified` is `true`. Set it only once a search on the account has found a document by its
+  symbol. **Known risk:** if the search does not index the symbol after all, a document created outside the package
+  with the same symbol is not found; the package's own proformas are still checked locally.
   If Fakturoid answers another symbol than the one sent, the proforma stands with the review `VS_MISMATCH`. The
   symbol Fakturoid issued is kept with the order's reference and as the K44 identifier `payment_reference`; a later
   change in Fakturoid is the review `DOCUMENT_CHANGED_AFTER_ISSUE`.
@@ -433,7 +440,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Follow-up documents.** When the proforma's sync sees what Fakturoid issued after a payment, the job
   `fakturoid.followup` records it in aFina's legal documents as Fakturoid issued it: the paid final invoice
   (`final_invoice_paid`, `related_id` = the proforma) as an `invoice`, which becomes the order's invoice so no second
-  one is issued, and the tax document of a payment (`tax_document`) as a `tax_invoice`. Issuing tax documents and the
+  one is issued, and the tax document of a payment (`tax_document`) as a `tax_invoice`. Each is then watched by the
+  poller as the proforma is, so the daily reconcile finds one changed or deleted in Fakturoid without a webhook
+  (`DOCUMENT_CHANGED_AFTER_ISSUE`). Issuing tax documents and the
   final settlement invoice of the `tax_document` scenario themselves is a later step.
 
 ## Inbound: webhooks and polling

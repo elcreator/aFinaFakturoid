@@ -526,6 +526,13 @@ final class ProformaExporter
     {
         $symbol = $claim['variable_symbol'];
 
+        // Fail closed: a collision check that may not see the symbol is no check (a first send only).
+        if ($symbol !== null && $intent->sentAt === null && !VariableSymbol::searchVerified($connection, $this->settings)) {
+            throw new ReviewRequired(ReviewRequired::VS_CHECK_UNAVAILABLE, "Order {$order->localId} would get the variable symbol {$symbol}, but Fakturoid's search is not verified "
+                . 'to find a symbol (proforma.vs_search_verified); no proforma was issued.', SubjectResolver::orderKey($order),
+                ['order_local_id' => $order->localId, 'variable_symbol' => $symbol]);
+        }
+
         try {
             return $this->issuer->create($connection, $order, $draft->payload, $client, $intent, $claim,
                 function (ConnectionInterface $db) use ($connection, $order, $intent, $symbol): void {

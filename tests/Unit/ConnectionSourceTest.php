@@ -393,3 +393,14 @@ it('counts proformas as enabled only when they are issued automatically or for p
 it('has no delete blockers of its own', function () {
     expect((new FakturoidConnectionSource(fn () => $this->s['clients']))->deleteBlockers(fakturoidConnection($this->s)))->toBe([]);
 });
+
+it('reports vs_check_unavailable while order-mode variable symbols wait for a verified search, and not for Fakturoid\'s', function () {
+    $id = fakturoidConnection(fakturoidServices($this->fake), ['vat_payer' => 'no'])->id();
+    $codes = fn (array $proforma): array => explode(',', (string) fakturoidServices($this->fake, ['proforma' => $proforma])['manager']->test($id)->check->checks['codes']);
+
+    expect($codes(['variable_symbol' => 'order']))->toContain('vs_check_unavailable')
+        ->and($codes(['variable_symbol' => 'order', 'vs_search_verified' => true]))->not->toContain('vs_check_unavailable')
+        ->and($codes(['variable_symbol' => 'fakturoid']))->not->toContain('vs_check_unavailable')
+        ->and($codes(['variable_symbol' => 'order', 'trigger' => 'off']))->not->toContain('vs_check_unavailable')
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('code_vs_check_unavailable'))->toBeTrue();
+});

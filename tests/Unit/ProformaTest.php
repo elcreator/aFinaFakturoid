@@ -177,7 +177,7 @@ it('reviews an adopted proforma of another total than the order, beyond the roun
 });
 
 it('gives the claim back when the create is refused, so the next attempt sends the current order', function () {
-    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
     $this->fake->inject(Fault::accountBlocked(), 'POST', 'accounts/*/invoices.json');
     $refused = fakturoidCatch(fn () => ($this->issue)());
     $intent = DB::table(IssueIntents::TABLE)->first();
@@ -204,8 +204,38 @@ it('takes the variable symbol from the order when asked, digits only and at most
     'only zeros' => [['reference' => '000', 'localId' => 'X-7'], null],
 ]);
 
-it('sends the order\'s variable symbol and stores it with the order', function () {
+it('refuses an order-mode proforma with VS_CHECK_UNAVAILABLE and sends nothing until the search is verified', function () {
     ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+
+    ($this->order)(['reference' => '20261001']);
+    $refused = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'console'));
+    $review = ($this->reviews)(ReviewRequired::VS_CHECK_UNAVAILABLE)[0] ?? null;
+    $fallback = ($this->issue)(['localId' => 'A-1002', 'reference' => 'DEMO-X']);
+
+    expect($refused)->toBeInstanceOf(ReviewRequired::class)
+        ->and($refused->errorCode)->toBe(ReviewRequired::VS_CHECK_UNAVAILABLE)
+        ->and($review?->details)->toMatchArray(['variable_symbol' => '20261001'])
+        ->and($this->fake->calls('GET', 'accounts/*/invoices/search.json'))->toBe([])
+        ->and(DB::table(IssueIntents::TABLE)->where('order_local_id', '1001')->value('sent_at'))->toBeNull()
+        // An order without a digit symbol falls back to Fakturoid's, which needs no check.
+        ->and($fallback['variable_symbol'])->not->toBeNull()
+        ->and(($this->proformas)())->toHaveCount(1);
+});
+
+it('misses a symbol used outside the package when the search does not index it, once vs_search_verified is set: a known risk', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
+    $this->fake->switch('search_omits_variable_symbol');
+    // Created by hand in Fakturoid, unpaid, with the symbol the order will ask for.
+    $this->s['client']->post('invoices.json', ['variable_symbol' => '777'] + fakturoidInvoiceBody(fakturoidSubject($this->fake)));
+
+    $receipt = ($this->issue)(['reference' => '777']);
+
+    expect($receipt['variable_symbol'])->toBe('777')
+        ->and(($this->reviews)(ReviewRequired::VS_COLLISION))->toBe([]);
+});
+
+it('sends the order\'s variable symbol and stores it with the order', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
     $this->fake->switch('variable_symbol_strict');
 
     $receipt = ($this->issue)(['reference' => '20261001']);
@@ -218,7 +248,7 @@ it('sends the order\'s variable symbol and stores it with the order', function (
 });
 
 it('raises VS_COLLISION and issues nothing when an unpaid Fakturoid document carries the symbol, and never changes it', function () {
-    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
     // Another order's proforma, open in Fakturoid, has the symbol.
     $other = ($this->issue)(['localId' => '2002', 'reference' => '777']);
     $paidOrCancelled = ($this->issue)(['localId' => '2003', 'reference' => '888']);
@@ -241,7 +271,7 @@ it('raises VS_COLLISION and issues nothing when an unpaid Fakturoid document car
 });
 
 it('finds a collision among its own proformas still in flight when Fakturoid\'s search does not show the symbol', function () {
-    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
     $this->fake->switch('search_omits_variable_symbol');
     // Its symbol comes from the local id, so the search finds it by nothing else either.
     ($this->issue)(['localId' => '777', 'reference' => 'X-ONE']);
@@ -255,7 +285,7 @@ it('finds a collision among its own proformas still in flight when Fakturoid\'s 
 });
 
 it('frees the symbol of a proforma the poller saw paid', function () {
-    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
     $this->fake->switch('search_omits_variable_symbol');
     $first = ($this->issue)(['localId' => '777', 'reference' => 'X-ONE']);
     $this->fake->merchant()->pay($first['proforma_id']);
@@ -267,7 +297,7 @@ it('frees the symbol of a proforma the poller saw paid', function () {
 });
 
 it('keeps the proforma when Fakturoid answers another symbol than the one sent, and raises VS_MISMATCH', function () {
-    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order', 'vs_search_verified' => true]]);
     $this->fake->switch('variable_symbol_rewritten');
 
     $receipt = ($this->issue)(['reference' => '777']);
@@ -1154,6 +1184,51 @@ it('records the paid final invoice from the poller\'s run, with no job queued by
     expect($final)->toBeInt()
         ->and($this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $final)?->kind)->toBe(LegalDocument::INVOICE)
         ->and($this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder())?->id)->toBe($final);
+});
+
+it('watches the paid final invoice it recorded, so the daily reconcile finds it deleted in Fakturoid without a webhook', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date'], 'advance' => ['scenario' => 'final_on_payment']]);
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 12100]);
+    $final = $this->fake->record('invoices', $receipt['proforma_id'])['related_id'];
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+    $tracked = $this->s['states']->find($this->s['connection']->id(), $final);
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidWork($this->s);
+    $this->fake->merchant()->remove($final);
+    fakturoidTravel($this->fake, 86400 + 60);
+
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidWork($this->s);
+    $review = ($this->reviews)(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)[0] ?? null;
+
+    expect($tracked)->toMatchArray(['role' => OrderReferences::ROLE_INVOICE])
+        ->and($this->s['states']->find($this->s['connection']->id(), $final)['status'])->toBe('removed')
+        ->and($review?->details)->toMatchArray(['invoice_id' => $final, 'removed' => true]);
+});
+
+it('watches each tax document it recorded, and finds one deleted in Fakturoid on the daily reconcile', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 12100]);
+    $tax = $this->fake->record('invoices', $receipt['proforma_id'])['payments'][0]['tax_document_id'];
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+    $tracked = $this->s['states']->find($this->s['connection']->id(), $tax);
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidWork($this->s);
+    $synced = ($this->reviews)();
+    $this->fake->merchant()->remove($tax);
+    fakturoidTravel($this->fake, 86400 + 60);
+
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidWork($this->s);
+
+    expect($tracked)->toMatchArray(['role' => OrderReferences::ROLE_TAX_DOCUMENT])
+        ->and($synced)->toBe([])
+        ->and($this->s['states']->find($this->s['connection']->id(), $tax)['status'])->toBe('removed')
+        ->and(($this->reviews)(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)[0]->details ?? null)->toMatchArray(['invoice_id' => $tax, 'removed' => true]);
 });
 
 it('records no follow-up document while the package is disabled', function () {
