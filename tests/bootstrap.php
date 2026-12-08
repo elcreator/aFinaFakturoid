@@ -29,6 +29,12 @@ final class FakturoidTestCore
 
     public static array $config = [];
 
+    /** The signed-in manager and its permissions, for the kernel's `Access`. */
+    public static int $manager = 0;
+
+    /** @var list<string> */
+    public static array $permissions = [];
+
     public function getInstance(): self
     {
         return self::$instance ??= new self();
@@ -47,6 +53,16 @@ final class FakturoidTestCore
     public function getConfig(string $key, $default = null)
     {
         return self::$config[$key] ?? $default;
+    }
+
+    public function getLoginUserID(string $context = '')
+    {
+        return self::$manager;
+    }
+
+    public function hasPermission(string $permission, string $context = ''): bool
+    {
+        return in_array($permission, self::$permissions, true);
     }
 }
 

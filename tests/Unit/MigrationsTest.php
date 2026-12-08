@@ -42,6 +42,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100001_create_fakturoid_tables.php',
         '2026_12_08_100002_add_fakturoid_quota_warned_on.php',
         '2026_12_08_100003_create_fakturoid_oauth_states.php',
+        '2026_12_08_100004_drop_fakturoid_oauth_states.php',
     ]);
 
     ($this->migration)()->up();
@@ -94,6 +95,28 @@ it('creates the OAuth state table with one row per state hash, harmlessly twice 
     $states()->down();
 
     expect(Schema::hasTable('fakturoid_oauth_states'))->toBeFalse();
+});
+
+it('drops the OAuth state table for the kernel\'s, harmlessly twice and reversibly', function () {
+    $states = fn () => require fakturoidPath('database/migrations/2026_12_08_100003_create_fakturoid_oauth_states.php');
+    $drop = fn () => require fakturoidPath('database/migrations/2026_12_08_100004_drop_fakturoid_oauth_states.php');
+    $states()->up();
+    $drop()->up();
+    $drop()->up();
+
+    expect(Schema::hasTable('fakturoid_oauth_states'))->toBeFalse();
+
+    $drop()->down();
+    $drop()->down();
+
+    expect(Schema::getColumnListing('fakturoid_oauth_states'))->toEqualCanonicalizing(['id', 'state_hash', 'connection_id', 'user_id', 'redirect_uri', 'expires_at', 'consumed_at', 'created_at']);
+});
+
+it('leaves no package OAuth state table after every migration, the kernel\'s holds the states', function () {
+    fakturoidBoot();
+
+    expect(Schema::hasTable('fakturoid_oauth_states'))->toBeFalse()
+        ->and(Schema::hasTable(\Elcreator\aFina\Connections\OAuth\OAuthStates::TABLE))->toBeTrue();
 });
 
 it('holds no column for personal data', function () {

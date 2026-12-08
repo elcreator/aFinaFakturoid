@@ -11,6 +11,7 @@ namespace Elcreator\aFinaFakturoid\Testing;
  * - `server_error`: a 5xx (503 is Fakturoid's maintenance answer);
  * - `account_blocked`: 402;
  * - `grant_revoked`: 400 `invalid_grant` (meant for `oauth/token`: a revoked authorization);
+ * - `unauthorized`: 401 on an API call, as for an access token Fakturoid no longer accepts;
  * - `timeout`: the request never reaches Fakturoid (in-process: a connect timeout);
  * - `timeout_after_write`: Fakturoid applies the request, then the answer is lost. In-process the client gets a
  *   read timeout; over HTTP the fake sleeps `delaySeconds` before answering, past the client's timeout;
@@ -24,6 +25,7 @@ final class Fault
     public const SERVER_ERROR = 'server_error';
     public const ACCOUNT_BLOCKED = 'account_blocked';
     public const GRANT_REVOKED = 'grant_revoked';
+    public const UNAUTHORIZED = 'unauthorized';
     public const TIMEOUT = 'timeout';
     public const TIMEOUT_AFTER_WRITE = 'timeout_after_write';
     public const PDF_NOT_READY = 'pdf_not_ready';
@@ -63,6 +65,12 @@ final class Fault
     public static function grantRevoked(): self
     {
         return new self(self::GRANT_REVOKED, 400);
+    }
+
+    /** An API call refused with 401, whatever its access token. */
+    public static function unauthorized(): self
+    {
+        return new self(self::UNAUTHORIZED, 401);
     }
 
     public static function timeout(float $delaySeconds = 31.0): self
@@ -109,6 +117,7 @@ final class Fault
             self::SERVER_ERROR => self::serverError((int) ($data['status'] ?? 500)),
             self::ACCOUNT_BLOCKED => self::accountBlocked(),
             self::GRANT_REVOKED => self::grantRevoked(),
+            self::UNAUTHORIZED => self::unauthorized(),
             self::TIMEOUT => self::timeout($delay),
             self::TIMEOUT_AFTER_WRITE => self::timeoutAfterWrite($delay),
             self::PDF_NOT_READY => self::pdfNotReady(),

@@ -9,7 +9,7 @@ mappings, operations and webhooks through the kernel.
 > matching, mappings and the review queue exist; invoices do not yet. Nothing here is ready for
 > production use yet.
 
-Documentation lives in [docs/](docs/).
+Documentation lives in [docs/](docs/). The package needs aFina 0.1.7 or later, whose OAuth connect it uses.
 
 ## Connection
 
@@ -22,7 +22,7 @@ tab, in the `afina:connection:*` commands and in the agent tools like any other.
 | `label` | setting | Optional name in the manager |
 | `account_slug` | setting, required | The account part of your Fakturoid address (`app.fakturoid.cz/<slug>`). It is also the connection's **account key**: create the connection with the slug as its account, and one account has at most one connection per environment. `fakturoid:accounts` lists the slugs your credentials can use |
 | `contact_email` | setting, required | Your own technical contact. Fakturoid requires it in the `User-Agent` of every request. Never a customer's address |
-| `client_id` | secret, required | Of your own OAuth 2 app (integration) in Fakturoid, registered as Fakturoid's help "OAuth 2 pro tvůrce aplikací" describes, with the redirect URL the aFinaFakturoid module page shows |
+| `client_id` | secret, required | Of your own OAuth 2 app (integration) in Fakturoid, registered as Fakturoid's help "OAuth 2 pro tvůrce aplikací" describes, with the redirect URL shown on the connection's card in aFina → Connections |
 | `client_secret` | secret, required | Shown next to the client id. Stored encrypted |
 | `webhook_token` | secret, optional | What Fakturoid sends with each webhook; generated when webhooks are installed |
 | `vat_payer` | `auto`, `yes`, `no` | `auto` reads the account's VAT mode |
@@ -34,8 +34,8 @@ valid, and `test` is refused on a live connection. A secret passed as a setting 
 ### Creating and connecting
 
 A connection is created with its settings and the OAuth app's client id and secret, then **connected**: a manager
-with the aFina permission `afina_manage` opens **Modules → aFinaFakturoid**, clicks **Connect** and approves the app
-on Fakturoid's page. Until then the connection is `pending_auth` and nothing is sent for it. Creating goes through
+with the aFina permission `afina_manage` clicks **Connect** on the connection's card in **aFina → Connections** and
+approves the app on Fakturoid's page. Until then the connection is `pending_auth` and nothing is sent for it. Creating goes through
 the kernel's `ConnectionManager` every way; connecting needs the manager, whatever way created the connection.
 
 - **Manager:** aFina → Connections → New → Fakturoid, then fill in the form.
@@ -60,7 +60,7 @@ the kernel's `ConnectionManager` every way; connecting needs the manager, whatev
   ]],
   ```
 
-  The sync keeps what the package stores itself (the account snapshot and the authorization from Connect).
+  The sync keeps the account snapshot the package stores and the authorization the kernel keeps from Connect.
 
 ### What the check does
 
@@ -89,21 +89,26 @@ moves an active connection to `needs_reauth`, and a 402 (account blocked for an 
 ### Connecting: the authorization code flow
 
 The package uses Fakturoid's OAuth2 authorization code flow, which Fakturoid asks for in integrations used by many
-accounts, such as a shop plugin; access through client credentials can be removed there. Each shop registers its own
-OAuth app in its Fakturoid account, with the redirect URL of its own manager:
+accounts, such as a shop plugin; access through client credentials can be removed there. Connecting is the aFina
+kernel's OAuth connect (see "Connecting with OAuth" in aFina's README): the package only declares how Fakturoid
+speaks OAuth. Each shop registers its own OAuth app in its Fakturoid account, with aFina's redirect URL:
 
-`https://<your site>/<manager>/modules/<md5 of "aFinaFakturoid">/oauth/callback`
+`https://<your site>/<manager>/modules/<md5 of "aFina">/oauth/callback` (or aFina's `oauth.callback_url`)
 
-The module page and `fakturoid:doctor` print it. Fakturoid refuses `localhost` as a redirect URL; for development map
-a domain to your machine in the hosts file.
+The connection's card in aFina → Connections and `fakturoid:doctor` print it. Fakturoid refuses `localhost` as a
+redirect URL; for development open the site under a host on nip.io, such as `shop.127.0.0.1.nip.io`, which resolves
+to your machine.
 
-- **Connect** sends the browser to Fakturoid with a one-time `state`: random, stored only as a hash, bound to the
-  connection, the manager who clicked and the redirect URL, valid for 10 minutes, usable once.
-- The callback runs inside the manager (session, module access, `afina_manage`) and only for the manager who
-  started. It exchanges the code within Fakturoid's 5 minutes and stores the refresh grant (it does not expire) and
-  the first access grant encrypted with the connection, then tests the connection.
-- Access grants last two hours and are refreshed five minutes before they expire, once for all processes; one
-  grant per connection is kept, never one per worker.
+- **Connect** sends the browser to Fakturoid's authorize page with aFina's one-time `state` (bound to the connection,
+  the manager who clicked and the redirect URL, valid for 10 minutes, usable once), without PKCE or scopes, which
+  Fakturoid does not use.
+- aFina's callback runs inside the manager (session, `afina_manage`) and only for the manager who started. It
+  exchanges the code within Fakturoid's 5 minutes with HTTP Basic and the connection's `User-Agent`, keeps the
+  refresh token (it does not expire and is never rotated) and the first access token encrypted with the
+  connection, then tests the connection.
+- Access tokens last two hours and the kernel refreshes them five minutes before they expire, once for all
+  processes; one token per connection is kept, never one per worker. A 401 on a call gets one new token and one
+  repeat; a 401 for that token too moves the connection to `needs_reauth` and drops the token.
 - A refused refresh moves the connection to `needs_reauth`; **Connect again** fixes it. A new secret of the same app
   keeps the authorization; another app needs a new connect.
 
@@ -124,7 +129,7 @@ and would hide this one.
   name and company id. Nothing about the user behind it is shown.
 - `php artisan fakturoid:doctor [<connection id or slug>]`: tests one or every Fakturoid connection and prints the
   check's steps and codes, the plan, the quota (used, limit, the estimate of orders left, the poll interval), the
-  environment and the redirect URL to register.
+  environment and aFina's redirect URL to register in the Fakturoid OAuth app.
 
 ## Plans and quotas
 

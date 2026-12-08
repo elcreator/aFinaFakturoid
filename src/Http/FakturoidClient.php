@@ -27,7 +27,7 @@ use Psr\Log\NullLogger;
  * - Paths: `invoices.json` is account-relative (`/accounts/{slug}/invoices.json`); a leading slash (`/user.json`)
  *   is relative to the base URL.
  * - Every request carries the User-Agent and the bearer token; on a 401 the token is invalidated once and the
- *   request sent once more, a second 401 is AuthFailed.
+ *   request sent once more, a second 401 is reported to the token provider and is AuthFailed.
  * - The window limit is read from each answer. When few requests are left, the next request first waits for the
  *   reset (up to 10 s) or is refused with RateLimited; a successful answer is never turned into an error.
  * - No other retries: a write whose answer was lost is InDoubt and never sent again here.
@@ -238,6 +238,7 @@ final class FakturoidClient
 
                 if ($response->status() === 401) {
                     $status = 401;
+                    $this->tokens->refused($token);
 
                     throw $this->refused($logPath, new AuthFailed('Fakturoid refused the credentials again after a renewal (HTTP 401).', 401, [...$this->config->secrets, $token]));
                 }

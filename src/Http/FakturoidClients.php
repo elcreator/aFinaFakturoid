@@ -6,9 +6,10 @@ namespace Elcreator\aFinaFakturoid\Http;
 
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
-use Elcreator\aFinaFakturoid\Auth\AuthorizationCodeTokens;
-use Elcreator\aFinaFakturoid\Auth\OAuthEndpoint;
+use Elcreator\aFinaFakturoid\Auth\KernelTokens;
+use Elcreator\aFinaFakturoid\Exceptions\ConfigurationError;
 use Elcreator\aFinaFakturoid\Quota\ConnectionGuard;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
 use Elcreator\aFinaFakturoid\Support\Settings;
@@ -17,8 +18,8 @@ use Illuminate\Http\Client\Factory;
 use Psr\Log\LoggerInterface;
 
 /**
- * Builds the client of a connection: its settings (with the connection's `overrides`), the access grant refreshed
- * from its OAuth authorization and cached in its credentials, and the guard with its throttle, quota and status.
+ * Builds the client of a connection: its settings (with the connection's `overrides`), the access token of its OAuth
+ * grant from the aFina kernel, and the guard with its throttle, quota and status.
  */
 final class FakturoidClients
 {
@@ -48,18 +49,18 @@ final class FakturoidClients
         ], $connection->environment(), array_values(array_intersect_key($credentials, array_flip(self::SECRET_KEYS))));
     }
 
-    /** Fakturoid's OAuth endpoints with the connection's User-Agent and timeouts. */
-    public function endpoint(Connection $connection): OAuthEndpoint
+    /**
+     * The connection's access token from the kernel's OAuth grant. Its client is built first, so a setting the
+     * User-Agent or the base URL cannot be made from fails here, before anything is sent.
+     *
+     * @param bool $anyStatus true only for the connection check: it may refresh the grant in any status but paused or disabled
+     * @throws ConfigurationError
+     */
+    public function tokens(Connection $connection, bool $anyStatus = false): KernelTokens
     {
-        $config = $this->config($connection, false);
+        $this->config($connection, false);
 
-        return new OAuthEndpoint($this->http, $config->baseUrl, $config->userAgent, $this->logger, $config->timeout, $config->connectTimeout);
-    }
-
-    /** @param bool $anyStatus true only for the connection check: it may refresh the grant in any status */
-    public function tokens(Connection $connection, bool $anyStatus = false): AuthorizationCodeTokens
-    {
-        return new AuthorizationCodeTokens($this->connections, $connection->id(), $this->endpoint($connection), $this->quota->clock(), $anyStatus);
+        return new KernelTokens($anyStatus ? OAuthTokens::forCheck($connection) : OAuthTokens::for($connection), $this->connections, $connection->id());
     }
 
     /** @param bool $checking only for the connection check and `fakturoid:accounts`: health reads in any status but paused or disabled */

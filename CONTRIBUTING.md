@@ -30,11 +30,14 @@ Signed-off-by: Your Name <you@example.com>
 
 ## Tests
 
-Every change comes with tests. The suite borrows an Evolution CMS core's autoloader and loads aFina from a
-checkout; never run Composer inside that core:
+Every change comes with tests. The suite borrows an Evolution CMS core's autoloader and loads aFina (0.1.7 or
+later) from a checkout; never run Composer inside that core. The kernel's OAuth client needs
+`elcreator/hybridauth`, found as aFina's own suite finds it: `HYBRIDAUTH_PATH_TEST`, or the `vendor/` of a
+checkout next to aFina's.
 
 ```sh
 export AFINA_PATH_TEST=/path/to/aFina EVO_CORE_PATH_TEST=/path/to/evolution/core
+export HYBRIDAUTH_PATH_TEST=/path/to/hybridauth   # when no checkout next to aFina has it
 php8.3 "$EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest" --no-coverage
 php8.4 "$EVO_CORE_PATH_TEST/vendor/pestphp/pest/bin/pest" --no-coverage
 ```

@@ -4,7 +4,8 @@
 
 /**
  * Borrowed-core autoloading for the Pest bootstrap: Illuminate and Pest come from an Evolution CMS core
- * (`EVO_CORE_PATH_TEST`), the aFina kernel from source (`AFINA_PATH_TEST` or the sibling `aFina/` checkout).
+ * (`EVO_CORE_PATH_TEST`), the aFina kernel from source (`AFINA_PATH_TEST` or the sibling `aFina/` checkout) and
+ * elcreator/hybridauth the way aFina's own suite finds it (`HYBRIDAUTH_PATH_TEST`).
  */
 
 $core = getenv('EVO_CORE_PATH_TEST') ?: dirname(__DIR__, 2) . '/evolution/core';
@@ -43,3 +44,14 @@ foreach (['Elcreator\\aFina\\' => $afina . '/src/', 'Elcreator\\aFinaFakturoid\\
         }
     });
 }
+
+// elcreator/hybridauth for the kernel's OAuth client, found as aFina's own suite finds it (HYBRIDAUTH_PATH_TEST or a
+// sibling checkout's vendor/); the OAuth tests run through it and must not pass by being skipped.
+$hybridauth = $afina . '/tests/Support/hybridauth.php';
+
+if (!is_file($hybridauth)) {
+    fwrite(STDERR, "aFinaFakturoid tests need aFina's tests/Support/hybridauth.php (an aFina checkout with K47).\nLooked in: {$afina}\n");
+    exit(1);
+}
+
+require $hybridauth;

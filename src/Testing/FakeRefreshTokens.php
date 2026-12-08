@@ -9,7 +9,7 @@ use Illuminate\Http\Client\Factory;
 
 /**
  * A TokenProvider that refreshes access tokens at the fake's `oauth/token` with the seeded refresh grant, kept in
- * memory. Tests and the fake demo only; connections use AuthorizationCodeTokens.
+ * memory. Tests and the fake demo only; connections use KernelTokens.
  */
 final class FakeRefreshTokens implements TokenProvider
 {
@@ -44,6 +44,11 @@ final class FakeRefreshTokens implements TokenProvider
     }
 
     public function invalidate(): void
+    {
+        $this->token = null;
+    }
+
+    public function refused(string $token): void
     {
         $this->token = null;
     }
