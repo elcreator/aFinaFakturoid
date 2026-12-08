@@ -1,0 +1,93 @@
+{
+  "_meta": "Invented data for FakeFakturoid. Company ids are fictitious (valid checksum, not registered), addresses and emails use example.test. The plan strings are not documented by Fakturoid (A.40).",
+  "user": {
+    "id": 9001,
+    "full_name": "Demo Owner",
+    "email": "owner@example.test",
+    "avatar_url": null,
+    "default_account": "demo-shop",
+    "permission": "owner",
+    "allowed_scope": ["reports", "expenses", "invoices"]
+  },
+  "accounts": {
+    "demo-shop": {
+      "subject_limit": null,
+      "account": {
+        "subdomain": "demo-shop",
+        "plan": "Na každý den",
+        "plan_price": 0,
+        "plan_paid_users": 1,
+        "invoice_email": "billing@example.test",
+        "phone": null,
+        "web": "https://shop.example.test",
+        "name": "Demo Shop s.r.o.",
+        "full_name": "Demo Shop s.r.o.",
+        "registration_no": "12345679",
+        "vat_no": "CZ12345679",
+        "vat_mode": "vat_payer",
+        "vat_price_mode": "without_vat",
+        "vat_rate": 21,
+        "street": "Ukázková 1",
+        "city": "Praha",
+        "zip": "11000",
+        "country": "CZ",
+        "currency": "CZK",
+        "unit_name": "ks",
+        "due": 14,
+        "invoice_language": "cz",
+        "invoice_payment_method": "bank",
+        "invoice_proforma": true,
+        "send_thank_you_email": false,
+        "api_calls_limit": 3000,
+        "created_at": "2026-01-05T09:00:00.000+01:00",
+        "updated_at": "2026-12-01T09:00:00.000+01:00"
+      },
+      "bank_accounts": [
+        {"id": 501, "name": "Main CZK", "currency": "CZK", "number": "1234567890/0100", "iban": "CZ0001000000001234567890", "pairing": true, "payment_adjustment": false, "default": true},
+        {"id": 502, "name": "EUR account", "currency": "EUR", "number": "2234567890/0100", "iban": "CZ0001000000002234567890", "pairing": false, "payment_adjustment": false, "default": false}
+      ],
+      "number_formats": [
+        {"id": 601, "format": "#yyyy#-#dddd#", "preview": "2026-0001", "default": true}
+      ]
+    },
+    "free-shop": {
+      "subject_limit": 5,
+      "account": {
+        "subdomain": "free-shop",
+        "plan": "Zdarma",
+        "plan_price": 0,
+        "plan_paid_users": 1,
+        "invoice_email": "free@example.test",
+        "phone": null,
+        "web": null,
+        "name": "Free Example",
+        "full_name": "Free Example",
+        "registration_no": "87654326",
+        "vat_no": null,
+        "vat_mode": "non_vat_payer",
+        "vat_price_mode": "without_vat",
+        "vat_rate": 0,
+        "street": "Vzorová 2",
+        "city": "Brno",
+        "zip": "60200",
+        "country": "CZ",
+        "currency": "CZK",
+        "unit_name": "ks",
+        "due": 14,
+        "invoice_language": "cz",
+        "invoice_payment_method": "bank",
+        "invoice_proforma": false,
+        "send_thank_you_email": false,
+        "api_calls_limit": 1500,
+        "created_at": "2026-02-01T09:00:00.000+01:00",
+        "updated_at": "2026-12-01T09:00:00.000+01:00"
+      },
+      "bank_accounts": [
+        {"id": 511, "name": "Account", "currency": "CZK", "number": "3234567890/0100", "iban": "CZ0001000000003234567890", "pairing": false, "payment_adjustment": false, "default": true}
+      ],
+      "number_formats": [
+        {"id": 611, "format": "#yyyy#-#dddd#", "preview": "2026-0001", "default": true}
+      ]
+    }
+  }
+}

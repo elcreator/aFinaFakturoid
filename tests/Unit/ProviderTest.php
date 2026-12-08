@@ -1,0 +1,153 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFinaFakturoid\aFinaFakturoidServiceProvider;
+use Illuminate\Config\Repository;
+use Illuminate\Container\Container;
+use Illuminate\Filesystem\Filesystem;
+use Illuminate\Translation\FileLoader;
+use Illuminate\Translation\Translator;
+
+beforeEach(function () {
+    $this->app = new Container();
+    Container::setInstance($this->app);
+    $this->app->instance('config', new Repository());
+});
+
+it('merges the §21 defaults under cms.settings.aFinaFakturoid in register()', function () {
+    (new aFinaFakturoidServiceProvider($this->app))->register();
+
+    expect($this->app['config']->get('cms.settings.aFinaFakturoid'))->toBe(require fakturoidPath('config/aFinaFakturoid.php'));
+});
+
+it('keeps nested defaults next to a nested site override and replaces lists whole', function () {
+    $this->app['config']->set('cms.settings.aFinaFakturoid', [
+        'enabled' => false,
+        'http' => ['timeout' => 5],
+        'tax' => ['allowed_rates' => ['CZ' => ['21']]],
+        'orders' => ['cancelled_statuses' => [5, 6]],
+    ]);
+
+    (new aFinaFakturoidServiceProvider($this->app))->register();
+    $config = $this->app['config'];
+
+    expect($config->get('cms.settings.aFinaFakturoid.enabled'))->toBeFalse()
+        ->and($config->get('cms.settings.aFinaFakturoid.http'))->toBe([
+            'timeout' => 5, 'connect_timeout' => 10, 'reserve' => 5, 'base_url' => null,
+            'allow_custom_base_url' => false, 'app_name' => 'aFinaFakturoid',
+        ])
+        ->and($config->get('cms.settings.aFinaFakturoid.tax.allowed_rates'))->toBe(['CZ' => ['21'], 'SK' => ['0', '5', '19', '23']])
+        ->and($config->get('cms.settings.aFinaFakturoid.orders.cancelled_statuses'))->toBe([5, 6]);
+});
+
+it('registers its translations and migrations on boot', function () {
+    $paths = [];
+    $this->app->instance('translator', new Translator(new FileLoader(new Filesystem(), fakturoidPath('lang')), 'en'));
+    $this->app->bind('migrator', function () use (&$paths) {
+        return new class ($paths) {
+            public function __construct(private array &$paths)
+            {
+            }
+
+            public function path(string $path): void
+            {
+                $this->paths[] = str_replace('\\', '/', $path);
+            }
+        };
+    });
+
+    $provider = new aFinaFakturoidServiceProvider($this->app);
+    $provider->register();
+    $provider->boot();
+    $this->app->make('migrator');
+
+    expect($this->app['translator']->get('aFinaFakturoid::global.module_name'))->toBe('aFinaFakturoid')
+        ->and($paths)->toBe([str_replace('\\', '/', fakturoidPath('database/migrations'))]);
+});
+
+it('hooks into an already resolved subscription registry as well as a later one', function () {
+    $app = fakturoidBoot(migrate: false);
+    $app->instance('config', new Repository());
+    $app->singleton(SubscriptionRegistry::class);
+    $early = $app->make(SubscriptionRegistry::class);
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    expect($app->make(SubscriptionRegistry::class))->toBe($early);
+});
+
+it('registers nothing and logs nothing before the kernel tables exist', function () {
+    $app = fakturoidBoot(migrate: false);
+    $logger = fakturoidLogger();
+    $app->instance('log', $logger);
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toBe([]);
+});
+
+it('logs a kernel failure during registration instead of taking the site down', function () {
+    $app = new Container();
+    Container::setInstance($app);
+    \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+    \Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+    $app->instance('config', new Repository());
+    $logger = fakturoidLogger();
+    $app->instance('log', $logger);
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toHaveCount(1)
+        ->and($logger->records[0]['level'])->toBe('error')
+        ->and($logger->records[0]['message'])->toStartWith('aFinaFakturoid: registration skipped');
+});
+
+it('does not touch the kernel when the package is disabled', function () {
+    $app = new Container();
+    Container::setInstance($app);
+    \Illuminate\Support\Facades\Facade::clearResolvedInstances();
+    \Illuminate\Support\Facades\Facade::setFacadeApplication($app);
+    $app->instance('config', new Repository(['cms' => ['settings' => ['aFinaFakturoid' => ['enabled' => false]]]]));
+    $logger = fakturoidLogger();
+    $app->instance('log', $logger);
+    $app->singleton(SubscriptionRegistry::class);
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+    $app->make(SubscriptionRegistry::class);
+
+    expect($logger->records)->toBe([]);
+});
+
+it('boots in a fresh process without a database, Finance, eMCP, an order source or kernel documents', function () {
+    $process = proc_open([PHP_BINARY, fakturoidPath('tests/Support/boot-bare.php')], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out = stream_get_contents($pipes[1]);
+    $err = stream_get_contents($pipes[2]);
+    $code = proc_close($process);
+    $result = json_decode($out, true);
+
+    expect($code)->toBe(0, $err)
+        ->and($result)->toMatchArray(['enabled' => true, 'optional' => []])
+        // No database at all: the hook caught the failure and logged it.
+        ->and($result['logged'])->toHaveCount(1)
+        ->and($result['logged'][0])->toStartWith('error aFinaFakturoid: registration skipped');
+});
+
+it('lints every PHP file of the package on this PHP version', function () {
+    $failed = [];
+
+    foreach (fakturoidFiles(['php']) as $file) {
+        exec(escapeshellarg(PHP_BINARY) . ' -l ' . escapeshellarg(fakturoidPath($file)) . ' 2>&1', $output, $code);
+
+        if ($code !== 0) {
+            $failed[] = $file;
+        }
+    }
+
+    expect($failed)->toBe([]);
+});

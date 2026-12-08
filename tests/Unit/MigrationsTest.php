@@ -1,0 +1,130 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+const FAKTUROID_TABLES = ['fakturoid_advances', 'fakturoid_payment_intents', 'fakturoid_quota', 'fakturoid_reviews'];
+
+beforeEach(function () {
+    $this->app = fakturoidBoot(migrate: false);
+
+    foreach (fakturoidMigrations('aFina') as $file) {
+        (require $file)->up();
+    }
+
+    $this->migration = fn () => require fakturoidPath('database/migrations/2026_12_08_100001_create_fakturoid_tables.php');
+});
+
+/** @return list<string> */
+function fakturoidTablesNow(): array
+{
+    return array_map(static fn ($row) => $row->name, DB::select("select name from sqlite_master where type = 'table' and name like 'fakturoid_%' order by name"));
+}
+
+function fakturoidReview(array $override = []): array
+{
+    return $override + [
+        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001',
+        'environment' => 'live',
+        'code' => 'SUBJECT_AMBIGUOUS',
+        'subject_key' => 'order:813',
+        'details' => '{"candidates":2}',
+        'created_at' => '2026-12-08 10:00:00',
+        'updated_at' => '2026-12-08 10:00:00',
+    ];
+}
+
+it('ships one migration and creates the four §22 tables with their columns', function () {
+    expect(fakturoidMigrations())->toHaveCount(1);
+
+    ($this->migration)()->up();
+
+    expect(fakturoidTablesNow())->toBe(FAKTUROID_TABLES)
+        ->and(Schema::getColumnListing('fakturoid_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'used', 'limit', 'synced_at'])
+        ->and(Schema::getColumnListing('fakturoid_advances'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'environment', 'order_local_id', 'commerce_source', 'proforma_id', 'payment_id', 'amount_minor',
+            'currency', 'received_on', 'due_on', 'capture_ref', 'tax_document_id', 'status', 'created_at', 'updated_at',
+        ])
+        ->and(Schema::getColumnListing('fakturoid_reviews'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'environment', 'code', 'subject_key', 'details', 'count', 'status', 'open_marker',
+            'resolved_by', 'reason', 'created_at', 'updated_at',
+        ])
+        ->and(Schema::getColumnListing('fakturoid_payment_intents'))->toEqualCanonicalizing([
+            'id', 'connection_id', 'environment', 'document_id', 'amount_minor', 'currency', 'paid_on', 'fact_ref', 'operation_key',
+            'payment_id', 'status', 'created_at', 'updated_at',
+        ]);
+});
+
+it('holds no column for personal data', function () {
+    ($this->migration)()->up();
+
+    foreach (FAKTUROID_TABLES as $table) {
+        expect(preg_grep('~name|email|phone|address|street|city|ico|vat|registration~i', Schema::getColumnListing($table)))->toBe([]);
+    }
+});
+
+it('is harmless to run twice and reversible', function () {
+    ($this->migration)()->up();
+    DB::table('fakturoid_quota')->insert(['connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'month' => '2026-12', 'used' => 7]);
+
+    ($this->migration)()->up();
+
+    expect(DB::table('fakturoid_quota')->value('used'))->toBe(7);
+
+    ($this->migration)()->down();
+
+    expect(fakturoidTablesNow())->toBe([])
+        ->and(Schema::hasTable('afina_connections'))->toBeTrue();
+
+    ($this->migration)()->down();
+    ($this->migration)()->up();
+
+    expect(fakturoidTablesNow())->toBe(FAKTUROID_TABLES);
+});
+
+it('keeps one quota row per connection and month', function () {
+    ($this->migration)()->up();
+    $row = ['connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'month' => '2026-12'];
+    DB::table('fakturoid_quota')->insert($row);
+    DB::table('fakturoid_quota')->insert(['month' => '2027-01'] + $row);
+
+    expect(fn () => DB::table('fakturoid_quota')->insert($row))->toThrow(QueryException::class);
+});
+
+it('allows one open review item per connection, code and subject, and any number of closed ones', function () {
+    ($this->migration)()->up();
+    DB::table('fakturoid_reviews')->insert(fakturoidReview());
+
+    expect(fn () => DB::table('fakturoid_reviews')->insert(fakturoidReview()))->toThrow(QueryException::class);
+
+    DB::table('fakturoid_reviews')->update(['status' => 'resolved', 'open_marker' => null]);
+    DB::table('fakturoid_reviews')->insert(fakturoidReview(['status' => 'dismissed', 'open_marker' => null]));
+    DB::table('fakturoid_reviews')->insert(fakturoidReview());
+    DB::table('fakturoid_reviews')->insert(fakturoidReview(['subject_key' => 'order:814']));
+
+    expect(DB::table('fakturoid_reviews')->count())->toBe(4)
+        ->and(DB::table('fakturoid_reviews')->where('status', 'open')->count())->toBe(2)
+        ->and(DB::table('fakturoid_reviews')->where('subject_key', 'order:813')->where('status', 'open')->value('count'))->toBe(1);
+});
+
+it('keeps one advance per Fakturoid payment and one payment intent per operation key', function () {
+    ($this->migration)()->up();
+    $advance = [
+        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'live', 'order_local_id' => '813',
+        'commerce_source' => 'shop', 'proforma_id' => 101, 'payment_id' => 501, 'amount_minor' => 12100, 'currency' => 'CZK',
+        'received_on' => '2026-12-08', 'due_on' => '2026-12-23', 'status' => 'received',
+    ];
+    $intent = [
+        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'live', 'document_id' => 101, 'amount_minor' => 12100,
+        'currency' => 'CZK', 'paid_on' => '2026-12-08', 'fact_ref' => 'fact:1', 'operation_key' => 'afinafakturoid/c/payment.create/101',
+    ];
+    DB::table('fakturoid_advances')->insert($advance);
+    DB::table('fakturoid_payment_intents')->insert($intent);
+
+    expect(fn () => DB::table('fakturoid_advances')->insert($advance))->toThrow(QueryException::class)
+        ->and(fn () => DB::table('fakturoid_payment_intents')->insert($intent))->toThrow(QueryException::class)
+        ->and(DB::table('fakturoid_payment_intents')->value('status'))->toBe('pending');
+});

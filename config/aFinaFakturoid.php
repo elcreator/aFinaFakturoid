@@ -1,0 +1,109 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * aFinaFakturoid defaults, merged under `cms.settings.aFinaFakturoid`. Override them in
+ * `core/custom/config/cms/settings/aFinaFakturoid.php`; one connection overrides them under its setting
+ * `overrides`. Secrets never go here: client id, client secret and webhook token are connection credentials.
+ */
+return [
+    'enabled' => true,
+
+    // Part of every custom_id the package writes: evo:<site>:order:<id>.
+    'site' => 'default',
+
+    // The time zone Fakturoid dates (issued_on, paid_on, taxable dates) are written in.
+    'fakturoid' => ['timezone' => 'Europe/Prague'],
+
+    'http' => [
+        'timeout' => 30,
+        'connect_timeout' => 10,
+        // At or below this many requests left in the window the client waits for the reset (up to 10 s) or defers.
+        'reserve' => 5,
+        // Only for the fake server; refused on live connections unless allow_custom_base_url is true.
+        'base_url' => null,
+        'allow_custom_base_url' => false,
+        // User-Agent: "<app_name> (<connection contact email>)", required by Fakturoid.
+        'app_name' => 'aFinaFakturoid',
+    ],
+
+    // Which connection takes an order when several are active in one environment.
+    'routing' => ['rules' => []],
+
+    // The shop's own status codes (values set per site) and the order source id of the shop.
+    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null],
+
+    'subjects' => [
+        'mode' => 'per_customer',           // per_customer|catch_all
+        'catch_all_subject_id' => null,
+        'update' => 'never',
+        'ares' => 'inherit',
+        'country_map' => [],
+    ],
+
+    'items' => [
+        'mode' => 'adhoc',                  // adhoc|sku|mapped
+        'require_inventory' => false,
+        'unit_name' => 'ks',
+        'discount_line_name' => ['en' => 'Discount'],
+    ],
+
+    'tax' => [
+        'allowed_rates' => ['CZ' => ['0', '10', '12', '21'], 'SK' => ['0', '5', '19', '23']],
+        'prices_include_tax_default' => null,
+    ],
+
+    'rounding' => ['tolerance_minor' => 1, 'tolerance_max_minor' => 5, 'line_name' => ['en' => 'Rounding']],
+
+    'currency' => ['rate_source' => 'none', 'fixed' => []],
+
+    'shipping' => ['line_name' => []],
+
+    'invoice' => [
+        'trigger' => 'on_payment',          // on_payment|on_status|manual
+        'taxable_date' => 'payment_date',
+        'supply_statuses' => [],            // the shop's status codes
+        'due_days' => 14,
+        'note' => [],
+        'lock_after_paid' => false,
+        'cancel_mode' => 'correction',
+    ],
+
+    'payments' => ['thank_you_email' => false],
+
+    'proforma' => [
+        'trigger' => 'manual',
+        'methods' => [],
+        'variable_symbol' => 'order',
+        'due_days' => 7,
+        'email' => false,
+        'deposit_from_schedule' => false,
+    ],
+
+    'advance' => [
+        // Required with proformas: final_on_payment|tax_document|manual. The accountant decides.
+        'scenario' => null,
+        'final_trigger' => 'on_status',
+        'document_days' => 15,
+        'alert_days' => 3,
+    ],
+
+    'refunds' => ['mode' => 'lines', 'line_name' => ['en' => 'Refund']],
+
+    'peppol' => [
+        'supplier_sk_vat_payer' => null,
+        'excluded_scenarios' => [],
+        'block_on_unknown' => false,
+        'status_alert_days' => 2,
+    ],
+
+    'poll' => ['min_minutes' => 5, 'budget_share' => 0.2],
+
+    // monthly: auto reads the account's api_calls_limit; on_exhausted: continue|defer.
+    'quota' => ['monthly' => 'auto', 'on_exhausted' => 'continue'],
+
+    'operations' => ['absent_margin_seconds' => 120],
+
+    'mcp' => ['enabled' => true, 'server' => null],
+];
