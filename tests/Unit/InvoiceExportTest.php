@@ -281,13 +281,17 @@ it('acknowledges its own events and Fakturoid captures without a call to Fakturo
         ->and(($this->invoices)())->toBe([]);
 });
 
-it('issues no second invoice for an order with a proforma: review PROFORMA_OPEN', function () {
+it('issues no invoice for an order with a proforma: the capture goes on the proforma, and parks while its legal document is missing', function () {
     $order = ($this->order)();
     $this->s['references']->attach(new \Elcreator\aFina\References\ReferenceBinding($this->s['orderRefs']->query($this->s['connection'], $order, 'proforma'), '9001'));
 
     $outcome = ($this->deliver)();
+    $direct = fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
 
-    expect($outcome->receipt['review'])->toBe('PROFORMA_OPEN')
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_REVIEW'])
+        ->and($this->s['reviews']->open($this->s['connection']->id(), 'LEGAL_DOCUMENT_MISSING'))->toHaveCount(1)
+        ->and($direct->errorCode)->toBe('PROFORMA_OPEN')
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([])
         ->and(($this->invoices)())->toBe([]);
 });
 

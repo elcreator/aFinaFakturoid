@@ -21,7 +21,9 @@ use Illuminate\Support\Facades\DB;
  * - right before each POST, claim() records what is sent (variable symbol, total, terms) under the order's named
  *   lock, after a guard that refuses what may not exist next to it (rule 4: an invoice next to a proforma); an
  *   attempt that did not leave puts the previous values back (restore());
- * - issued() binds the Fakturoid document.
+ * - issued() binds the Fakturoid document;
+ * - hold() keeps a difference of the order from what was sent under its review, accept() the difference a person
+ *   accepted by closing that review.
  *
  * No lock is held while a request is in flight.
  */
@@ -56,6 +58,26 @@ final class IssueIntents
         ]);
 
         return $this->find($connection->id(), $operationKey) ?? throw new \RuntimeException('The issue intent was not stored.');
+    }
+
+    public function reload(IssueIntent $intent): IssueIntent
+    {
+        $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first();
+
+        return $row === null ? $intent : IssueIntent::fromRow($row);
+    }
+
+    /** @param list<string> $fields the difference held (for people), `$fingerprint` its identity, under review `$reviewId` */
+    public function hold(IssueIntent $intent, array $fields, string $fingerprint, int $reviewId): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['changed_fields' => mb_strcut(implode(',', $fields), 0, 191, 'UTF-8'),
+            'held_fingerprint' => $fingerprint, 'hold_review_id' => $reviewId, 'updated_at' => Carbon::now()]);
+    }
+
+    /** A closed review accepted the difference `$fingerprint`: the gate does not raise it again. */
+    public function accept(IssueIntent $intent, string $fingerprint): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['accepted_fingerprint' => $fingerprint, 'updated_at' => Carbon::now()]);
     }
 
     public function find(string $connectionId, string $operationKey): ?IssueIntent

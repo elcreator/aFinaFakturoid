@@ -24,6 +24,8 @@ final class OrderReferences
     public const ENTITY = 'invoice';
     public const ROLE_INVOICE = 'invoice';
     public const ROLE_PROFORMA = 'proforma';
+    /** A tax document of a proforma payment, one reference per document: `tax_document:<id>`. */
+    public const ROLE_TAX_DOCUMENT = 'tax_document';
 
     public function __construct(private readonly ExternalReferenceRepository $references)
     {

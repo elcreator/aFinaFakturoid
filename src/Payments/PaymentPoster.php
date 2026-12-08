@@ -72,10 +72,11 @@ final class PaymentPoster
     /**
      * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
      * @param bool $repriced internal: the attempt was just lowered to what is left, and is sent once more under its new key
+     * @param array<string, string> $extra more fields of the payment (a proforma's `proforma_followup_document`)
      * @return array{payment_id: ?int, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post
      * @throws FakturoidException
      */
-    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null, bool $repriced = false): array
+    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null, bool $repriced = false, array $extra = []): array
     {
         $currency = $invoice->currency !== '' ? $invoice->currency : $order->currency;
 
@@ -108,7 +109,7 @@ final class PaymentPoster
             return $this->finish($connection, $capture, $intent->paymentId, true);
         }
 
-        $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)];
+        $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)] + $extra;
         $request = new OperationRequest(
             // The amount is in the key: an attempt retried at another amount is another request to the kernel.
             idempotencyKey: InvoiceIssuer::key($key . '/amount-' . $amount),
@@ -223,7 +224,7 @@ final class PaymentPoster
 
         // Lowered: another amount is another request, under its own key; the old one keeps its history.
         if ($lowered !== null && !$repriced) {
-            return $this->post($connection, $order, $invoice, $capture, $client, $remaining, true);
+            return $this->post($connection, $order, $invoice, $capture, $client, $remaining, true, $extra);
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {
@@ -244,6 +245,23 @@ final class PaymentPoster
         }
 
         throw new InDoubt('Whether Fakturoid recorded the payment is not known yet; it is looked up on the invoice before anything is sent again.');
+    }
+
+    /**
+     * The capture's Finance payment, captured less refunded (what all its captures may post together); null when
+     * Finance has no record of it.
+     *
+     * @param list<\Elcreator\aFina\Finance\Payments\PaymentRecord> $all the order's Finance payments
+     */
+    public static function remainingOf(array $all, Capture $capture): ?int
+    {
+        foreach ($all as $p) {
+            if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
+                return max(0, $p->capturedMinor - $p->refundedMinor);
+            }
+        }
+
+        return null;
     }
 
     /** The reference of a capture's Fakturoid payment (`fakturoid/payment/payment_fact/<fact ref>`). */

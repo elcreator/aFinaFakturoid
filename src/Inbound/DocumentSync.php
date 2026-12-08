@@ -37,6 +37,8 @@ use Illuminate\Support\Facades\DB;
  *   PAYMENT_REMOVED or PAYMENT_CHANGED; payments beyond the document's total are POSSIBLE_DUPLICATE_PAYMENT, again
  *   whenever the overpaid sum changes.
  *   Nothing is captured here (FK08). A review is raised when its set of payments changes, not on every poll.
+ * - **Follow-up documents** of a proforma (its paid final invoice, the tax documents of its payments) that K44 does not
+ *   hold yet are handed to `$followups`, which queues FollowupJob for each: no HTTP inside the transaction.
  */
 final class DocumentSync
 {
@@ -50,6 +52,8 @@ final class DocumentSync
         private readonly DocumentStates $states,
         private readonly Clock $clock,
         private readonly Settings $settings,
+        /** @var \Closure(InboundTarget, list<int>): void|null */
+        private readonly ?\Closure $followups = null,
     ) {
     }
 
@@ -98,6 +102,16 @@ final class DocumentSync
             if (is_array($invoice['payments'] ?? null)) {
                 $payments = $this->payments($connection, $target, $invoice['payments'], $current, $payments, $receipt['reviews']);
                 $receipt['payments'] = $payments;
+            }
+
+            if ($target->role === \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA && $this->followups !== null) {
+                $new = array_values(array_filter(FollowupJob::named($invoice), fn (int $id) => $id !== $target->invoiceId
+                    && $this->queries->findByExternal('fakturoid', $target->connectionId, $target->environment, (string) $id) === null));
+
+                if ($new !== []) {
+                    ($this->followups)($target, $new);
+                    $receipt['followups'] = $new;
+                }
             }
 
             $this->states->save($target, [

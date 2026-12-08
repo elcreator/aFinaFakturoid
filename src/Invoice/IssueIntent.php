@@ -24,6 +24,12 @@ final readonly class IssueIntent
         public ?int $documentId,
         public ?string $issuedVariableSymbol,
         public ?string $sentAt,
+        public ?string $trigger = null,
+        /** @var list<string> the difference held, for people */
+        public array $changedFields = [],
+        public ?string $heldFingerprint = null,
+        public ?int $holdReviewId = null,
+        public ?string $acceptedFingerprint = null,
     ) {
     }
 
@@ -35,7 +41,16 @@ final readonly class IssueIntent
             (string) $row->operation_key, (string) $row->custom_id, (string) $row->status, $row->variable_symbol === null ? null : (string) $row->variable_symbol,
             $row->total_minor === null ? null : (int) $row->total_minor, $row->currency === null ? null : (string) $row->currency, is_array($terms) ? $terms : [],
             $row->document_id === null ? null : (int) $row->document_id, $row->issued_variable_symbol === null ? null : (string) $row->issued_variable_symbol,
-            $row->sent_at === null ? null : (string) $row->sent_at);
+            $row->sent_at === null ? null : (string) $row->sent_at, isset($row->trigger) ? (string) $row->trigger : null,
+            isset($row->changed_fields) && $row->changed_fields !== '' ? explode(',', (string) $row->changed_fields) : [],
+            isset($row->held_fingerprint) ? (string) $row->held_fingerprint : null, isset($row->hold_review_id) ? (int) $row->hold_review_id : null,
+            isset($row->accepted_fingerprint) ? (string) $row->accepted_fingerprint : null);
+    }
+
+    /** A difference from the order is held under a review (open or closed). */
+    public function held(): bool
+    {
+        return $this->heldFingerprint !== null && $this->holdReviewId !== null;
     }
 
     /** Sent at least once and not known to have stayed home, or issued: the document may exist in Fakturoid. */

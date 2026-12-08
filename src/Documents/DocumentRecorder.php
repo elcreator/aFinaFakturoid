@@ -91,11 +91,23 @@ final class DocumentRecorder
      * Whether the invoice's original PDF is still to come: no file, and the job has not given up (the review
      * PDF_NOT_READY was never raised for the order). Payments wait meanwhile, so the PDF kept is the invoice as issued.
      */
-    public function pdfPending(Connection $connection, OrderSnapshot $order, string $documentId): bool
+    public function pdfPending(Connection $connection, OrderSnapshot $order, string $documentId, string $reference = OrderReferences::ROLE_INVOICE): bool
     {
         $document = $this->queries->find($documentId);
 
-        return $document !== null && $document->files === [] && !$this->gaveUp($connection, $order, OrderReferences::ROLE_INVOICE);
+        return $document !== null && $document->files === [] && !$this->gaveUp($connection, $order, $reference);
+    }
+
+    /** Whether K44 still holds the document. */
+    public function exists(string $documentId): bool
+    {
+        return $this->queries->find($documentId) !== null;
+    }
+
+    /** The role of the document's PDF in K44 for the buyer of the order (LegalOriginal), to be stored before the send. */
+    public static function roleFor(Connection $connection, OrderSnapshot $order): string
+    {
+        return LegalOriginal::role(self::country($connection), $order);
     }
 
     private function gaveUp(Connection $connection, OrderSnapshot $order, string $role): bool
@@ -119,13 +131,14 @@ final class DocumentRecorder
     }
 
     /**
+     * @param string|null $role the PDF's role stored for the buyer the document was issued to; null: the order's now
      * @return array{document_id: string, pdf: string} `pdf`: stored, held (a file was there) or pending (the job)
      * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE
      */
-    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $reference = OrderReferences::ROLE_INVOICE): array
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $reference = OrderReferences::ROLE_INVOICE, ?string $role = null): array
     {
         $document = $this->queries->findByExternal(self::PROVIDER, $connection->id(), $connection->environment(), (string) $invoice->id);
-        $role = LegalOriginal::role(self::country($connection), $order);
+        $role ??= LegalOriginal::role(self::country($connection), $order);
         $subjectKey = self::subjectKey($order, $reference);
 
         if ($document === null) {
@@ -180,7 +193,7 @@ final class DocumentRecorder
      * For a document recorded earlier: null when it holds a file, else `pending` with the job queued again (once per
      * connection and invoice while one is active).
      */
-    public function ensurePdf(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, string $reference = OrderReferences::ROLE_INVOICE): ?string
+    public function ensurePdf(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, string $reference = OrderReferences::ROLE_INVOICE, ?string $role = null): ?string
     {
         $document = $this->queries->find($documentId);
 
@@ -189,7 +202,7 @@ final class DocumentRecorder
             return null;
         }
 
-        $this->enqueue($connection, $documentId, $invoice, LegalOriginal::role(self::country($connection), $order), self::subjectKey($order, $reference));
+        $this->enqueue($connection, $documentId, $invoice, $role ?? LegalOriginal::role(self::country($connection), $order), self::subjectKey($order, $reference));
 
         return 'pending';
     }
@@ -253,6 +266,7 @@ final class DocumentRecorder
     private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference): DocumentChange
     {
         $proforma = $reference === OrderReferences::ROLE_PROFORMA;
+        $taxDocument = str_starts_with($reference, OrderReferences::ROLE_TAX_DOCUMENT . ':');
         $zone = $this->settings->timeZone($connection)->getName();
         $country = self::country($connection);
         $accountCurrency = strtoupper((string) (AccountSnapshots::stored($connection)['currency'] ?? ''));
@@ -264,13 +278,13 @@ final class DocumentRecorder
         return new DocumentChange(
             provider: self::PROVIDER,
             environment: $connection->environment(),
-            kind: $proforma ? LegalDocument::ADVANCE_INVOICE : LegalDocument::INVOICE,
+            kind: $proforma ? LegalDocument::ADVANCE_INVOICE : ($taxDocument ? LegalDocument::TAX_INVOICE : LegalDocument::INVOICE),
             externalId: (string) $invoice->id,
             connectionId: $connection->id(),
             issuerId: strlen($issuer) <= 64 ? $issuer : 'fakturoid:h-' . substr(hash('sha256', $slug), 0, 32),
             jurisdiction: $country,
             // Proformas are numbered apart from invoices, and K44's legal number is unique per issuer and series only.
-            series: $proforma ? 'proforma:' . ($invoice->numberFormatId ?? '') : ($invoice->numberFormatId ?? ''),
+            series: $proforma ? 'proforma:' . ($invoice->numberFormatId ?? '') : ($taxDocument ? 'tax_document:' . ($invoice->numberFormatId ?? '') : ($invoice->numberFormatId ?? '')),
             number: $invoice->number !== '' ? $invoice->number : null,
             format: LegalDocument::PDF,
             dates: new DocumentDates($zone, $invoice->issuedOn, $proforma ? null : $invoice->taxableOn),

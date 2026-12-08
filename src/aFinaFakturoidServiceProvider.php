@@ -47,7 +47,9 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Inbound\DocumentStates;
 use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
+use Elcreator\aFinaFakturoid\Inbound\FollowupJob;
 use Elcreator\aFinaFakturoid\Inbound\InboundJob;
+use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
 use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
 use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
 use Elcreator\aFinaFakturoid\Inbound\Poller;
@@ -149,7 +151,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
-            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class] as $type => $handler) {
+            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class] as $type => $handler) {
                 if (!$jobs->has($type)) {
                     $jobs->register($type, $handler);
                 }
@@ -180,6 +182,18 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(DocumentStates::class),
             $app->make(Clock::class),
             $app->make(Settings::class),
+            static function (InboundTarget $proforma, array $ids) use ($app): void {
+                foreach ($ids as $id) {
+                    $app->make(TaskQueue::class)->enqueue(FollowupJob::request($proforma, $id));
+                }
+            },
+        ));
+        $this->app->singleton(FollowupJob::class, static fn ($app) => new FollowupJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(InboundTargets::class),
+            $app->make(OrderReferences::class),
+            $app->make(DocumentRecorder::class),
         ));
         $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
             $app->make(ConnectionRepository::class),
@@ -266,6 +280,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             self::financePayments($app),
             // A new proforma is watched for its payment at once (FK06).
             static fn (Connection $connection, int $id) => $app->make(Poller::class)->openDocumentCreated($connection, $id),
+            $app->make(PaymentPoster::class),
         ));
         $this->app->singleton(ProformaActions::class, static fn ($app) => new ProformaActions(
             $app->make(OrderReader::class),

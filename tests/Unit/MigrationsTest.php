@@ -137,7 +137,8 @@ it('creates the issue intents table once, with one intent per connection and ope
 
     expect(Schema::getColumnListing('fakturoid_issue_intents'))->toEqualCanonicalizing([
         'id', 'connection_id', 'environment', 'order_source', 'order_local_id', 'document_type', 'operation_key', 'custom_id', 'status', 'variable_symbol',
-        'total_minor', 'currency', 'terms', 'document_id', 'issued_variable_symbol', 'trigger', 'actor', 'first_sent_at', 'sent_at', 'created_at', 'updated_at',
+        'total_minor', 'currency', 'terms', 'document_id', 'issued_variable_symbol', 'trigger', 'actor', 'first_sent_at', 'sent_at',
+        'changed_fields', 'held_fingerprint', 'hold_review_id', 'accepted_fingerprint', 'created_at', 'updated_at',
     ])
         ->and(fn () => DB::table('fakturoid_issue_intents')->insert($row))->toThrow(QueryException::class)
         ->and(DB::table('fakturoid_issue_intents')->value('status'))->toBe('pending');

@@ -227,6 +227,11 @@ final class InvoiceDelivery
     /** @return array<string, mixed> */
     private function capture(Connection $connection, Capture $capture): array
     {
+        // An order with a proforma: its payment goes on the proforma (§12.2), whatever the order's filters say now.
+        if ($this->proformas !== null && ($receipt = $this->proformas->capture($connection, $capture, $this->clients->forConnection($connection), $this->orders)) !== null) {
+            return $receipt + ['order_local_id' => $capture->orderLocalId];
+        }
+
         if (!$this->ourSource($connection, $capture->commerceSource)) {
             return ['skipped' => 'other_source', 'order_local_id' => $capture->orderLocalId];
         }

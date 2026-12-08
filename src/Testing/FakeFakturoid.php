@@ -81,6 +81,9 @@ final class FakeFakturoid
         // Whether invoices/search.json searches the variable symbol. On: it does not, so only the package's own
         // intents reveal a collision.
         'search_omits_variable_symbol' => false,
+        // A.36: whether Fakturoid issues a tax document for a partial payment of a `tax_document` proforma. On: one per
+        // payment; off: only for the payment that pays the proforma in full.
+        'tax_document_on_partial_payment' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */

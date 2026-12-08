@@ -10,6 +10,7 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
@@ -36,6 +37,7 @@ beforeEach(function () {
     $this->order = fn (array $o = []) => $this->s['orders']->put(fakturoidOrder($o + ['total' => 12100]));
     $this->issue = fn (array $o = [], string $trigger = ProformaExporter::MANUAL) => $this->s['proformas']->issue($this->s['connection'], ($this->order)($o), $this->s['client'], $trigger, 'console');
     $this->proformas = fn () => array_values(array_filter($this->fake->records('invoices', $this->slug), static fn (array $i) => $i['document_type'] === 'proforma'));
+    $this->pay = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured($o));
     $this->posts = fn () => count($this->fake->calls('POST', "accounts/{$this->slug}/invoices.json"));
     $this->reviews = fn (?string $code = null) => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()),
         static fn ($r) => $code === null || $r->code === $code));
@@ -139,8 +141,8 @@ it('raises PROFORMA_ORDER_CHANGED and waits when the order changed while a send 
     $receipt = ($this->issue)($changed);
 
     expect($early)->toBeInstanceOf(InDoubt::class)
-        ->and($review?->details)->toMatchArray(['changed' => ['total_minor', 'payload'], 'sent_total_minor' => 12100, 'now_total_minor' => 24200, 'proforma' => 'in_doubt',
-            'held' => 'order_changed'])
+        ->and($review?->details)->toMatchArray(['fields' => ['total_minor', 'payload']])
+        ->and($review?->details)->not->toHaveKey('proforma_id')
         ->and(($this->posts)())->toBe(1)
         ->and(($this->proformas)())->toHaveCount(1)
         ->and($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
@@ -171,7 +173,7 @@ it('reviews an adopted proforma of another total than the order, beyond the roun
     $receipt = $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL);
 
     expect($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
-        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['proforma_total_minor' => 15000, 'order_total_minor' => 12100]);
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['fields' => ['proforma_total']]);
 });
 
 it('gives the claim back when the create is refused, so the next attempt sends the current order', function () {
@@ -632,7 +634,7 @@ it('adopts, records and watches a proforma in doubt on_order though the order wa
         ->and($outcome->receipt)->toMatchArray(['proforma_id' => $proforma['id'], 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED]])
         ->and($this->s['queries']->find($outcome->receipt['document_id'])->kind)->toBe(LegalDocument::ADVANCE_INVOICE)
         ->and($this->s['opened']->getArrayCopy())->toBe([[$this->s['connection']->id(), $proforma['id']]])
-        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['held' => 'paid', 'proforma_id' => $proforma['id']])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['fields' => ['paid'], 'proforma_id' => $proforma['id']])
         ->and(($this->posts)())->toBe(1);
 });
 
@@ -650,7 +652,7 @@ it('adopts and records a proforma in doubt of an order cancelled or deleted mean
 
     expect($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
         ->and($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
-        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['held'])->toBe($held)
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['fields'])->toBe([$held])
         ->and($this->s['orderRefs']->issuedProforma($this->s['connection'], fakturoidOrder())?->id)->toBe($receipt['proforma_id'])
         ->and(($this->posts)())->toBe(1);
 })->with([
@@ -660,7 +662,7 @@ it('adopts and records a proforma in doubt of an order cancelled or deleted mean
     'deleted, order event' => ['order event', ['deleted' => true], 'order_deleted'],
 ]);
 
-it('adopts, references and watches a proforma in doubt of an order the shop no longer knows, without K44 or a send', function (string $entry) {
+it('adopts, records with the stored PDF role and watches a proforma in doubt of an order the shop no longer knows, and holds it', function (string $entry) {
     ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
     ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
@@ -673,11 +675,11 @@ it('adopts, references and watches a proforma in doubt of an order the shop no l
         : $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'))->receipt;
     $id = ($this->proformas)()[0]['id'];
 
-    expect($receipt)->toMatchArray(['proforma_id' => $id, 'document_id' => null, 'order_gone' => true, 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED]])
-        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['held' => 'order_not_found', 'proforma_id' => $id])
+    expect($receipt)->toMatchArray(['proforma_id' => $id, 'order_gone' => true, 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED], 'held' => ['order_not_found']])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['fields' => ['order_not_found'], 'proforma_id' => $id])
         ->and($this->s['orderRefs']->issuedProforma($this->s['connection'], fakturoidOrder())?->id)->toBe($id)
         ->and($this->s['opened']->getArrayCopy())->toBe([[$this->s['connection']->id(), $id]])
-        ->and($this->s['queries']->findByExternal(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::PROVIDER, $this->s['connection']->id(), 'live', (string) $id))->toBeNull()
+        ->and($this->s['queries']->find($receipt['document_id'])?->kind)->toBe(LegalDocument::ADVANCE_INVOICE)
         ->and(($this->posts)())->toBe(1);
 })->with(['manual', 'order event']);
 
@@ -736,7 +738,7 @@ it('adopts and records a proforma in doubt whose order can no longer be built, w
     $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0];
 
     expect($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
-        ->and($review->details)->toMatchArray(['held' => 'unbuildable:total_mismatch', 'fingerprint' => 'unbuildable:total_mismatch'])
+        ->and($review->details)->toMatchArray(['fields' => ['unbuildable'], 'code' => 'TOTAL_MISMATCH'])
         ->and(($this->reviews)(ReviewRequired::TOTAL_MISMATCH))->toBe([])
         ->and(($this->posts)())->toBe(1);
 });
@@ -751,7 +753,7 @@ it('raises PROFORMA_ORDER_CHANGED when a line changes in doubt though the total 
     $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0] ?? null;
 
     expect($early)->toBeInstanceOf(InDoubt::class)
-        ->and($review?->details)->toMatchArray(['changed' => ['payload'], 'held' => 'order_changed', 'proforma' => 'in_doubt'])
+        ->and($review?->details)->toMatchArray(['fields' => ['payload']])
         ->and(($this->posts)())->toBe(1);
 });
 
@@ -791,4 +793,264 @@ it('forgets a held intent Fakturoid proves absent, and then treats the order as 
         ->and(($this->proformas)())->toBe([])
         ->and(DB::table(IssueIntents::TABLE)->value('sent_at'))->toBeNull()
         ->and(($this->reviews)())->toBe([]);
+});
+
+// ---- Payments on a proforma (spec §12.2) -------------------------------------------------------------------------
+
+it('posts a capture as a payment on the order\'s proforma with the scenario\'s follow-up document, and issues no invoice', function () {
+    $receipt = ($this->issue)();
+
+    $outcome = ($this->pay)(['amount' => 12100]);
+    $post = $this->fake->calls('POST', "accounts/{$this->slug}/invoices/{$receipt['proforma_id']}/payments.json")[0] ?? null;
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['proforma_id' => $receipt['proforma_id'], 'document_id' => $receipt['document_id'], 'order_local_id' => '1001'])
+        ->and($outcome->receipt['payment_id'])->toBeInt()
+        ->and((float) ($post?->body['amount'] ?? 0))->toBe(121.0)
+        ->and($post?->body['proforma_followup_document'] ?? null)->toBe('tax_document')
+        ->and($this->fake->record('invoices', $receipt['proforma_id'])['status'])->toBe('paid')
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('posts partial captures as partial payments on the proforma and never issues an invoice for them', function () {
+    $receipt = ($this->issue)();
+
+    $a = ($this->pay)(['amount' => 5000, 'factId' => 'fact-a', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c1']);
+    $b = ($this->pay)(['amount' => 3000, 'factId' => 'fact-b', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c2']);
+    $proforma = $this->fake->record('invoices', $receipt['proforma_id']);
+
+    expect([$a->kind, $b->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and(array_map(static fn (array $p) => (float) $p['amount'], $proforma['payments']))->toBe([50.0, 30.0])
+        ->and($proforma['status'])->toBe('open')
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('posts a capture refunded in part before it is posted at what is left of it', function () {
+    $receipt = ($this->issue)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000c1', refunded: 2100)];
+
+    $outcome = ($this->pay)(['amount' => 12100, 'factId' => 'fact-a', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c1']);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(static fn (array $p) => (float) $p['amount'], $this->fake->record('invoices', $receipt['proforma_id'])['payments']))->toBe([100.0])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('recovers a proforma in doubt from the capture itself before posting on it, and never sends it again', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = ($this->pay)(['amount' => 12100]);
+    $proforma = ($this->proformas)()[0];
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['proforma_id'])->toBe($proforma['id'])
+        ->and($this->fake->record('invoices', $proforma['id'])['payments'])->toHaveCount(1)
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('leaves the capture to the invoice when the proforma of the order is proven absent', function () {
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = ($this->pay)(['amount' => 12100]);
+    $invoices = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toHaveKey('invoice_id')
+        ->and($invoices)->toHaveCount(1)
+        ->and(($this->proformas)())->toBe([]);
+});
+
+it('parks the capture of a held proforma on its review and posts it once the review is closed', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 400);
+    $held = ($this->issue)(['lines' => [fakturoidLine(['name' => 'Water filter, large'])]]);
+    $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0];
+
+    $parked = ($this->pay)(['amount' => 12100]);
+    $this->s['reviews']->resolve($review->id, 'manager:7', 'Checked: same goods');
+    $posted = ($this->pay)(['amount' => 12100]);
+
+    expect($held['held'])->toBe(['payload'])
+        ->and([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, WaitingFor::AWAITING_REVIEW])
+        ->and($posted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED))->toBe([]);
+});
+
+it('parks the capture and raises LEGAL_DOCUMENT_MISSING when the K44 document of the proforma is gone', function () {
+    $receipt = ($this->issue)();
+    // The reference names a K44 document that is no longer there.
+    $missing = '0192a4f0-7c1e-7d3a-9b1e-0000000000dd';
+    $row = DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', OrderReferences::ROLE_PROFORMA)->first();
+    DB::table('afina_external_refs')->where('id', $row->id)->update(['metadata' => json_encode(['document_id' => $missing] + json_decode($row->metadata, true))]);
+
+    $outcome = ($this->pay)(['amount' => 12100]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, WaitingFor::AWAITING_REVIEW])
+        ->and(($this->reviews)(ReviewRequired::LEGAL_DOCUMENT_MISSING)[0]->details)->toMatchArray(['proforma_id' => $receipt['proforma_id'], 'document_id' => $missing])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([]);
+});
+
+// ---- The hold gate -------------------------------------------------------------------------------------------------
+
+it('holds a proforma in doubt whose order changed its payment method before the retry, and only looks it up', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    ($this->order)(['paymentMethod' => new PaymentMethod('card', PaymentMethod::CARD)]);
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+
+    expect($outcome->receipt)->toMatchArray(['proforma_id' => ($this->proformas)()[0]['id'], 'held' => ['payment_method'], 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED]])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['fields'])->toBe(['payment_method'])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('applies the checks of a new order once the first attempt is proven absent: no proforma for another payment method', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices.json');
+    $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    ($this->order)(['paymentMethod' => new PaymentMethod('card', PaymentMethod::CARD)]);
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+
+    expect($outcome->receipt)->toBe(['skipped' => 'payment_method'])
+        ->and(DB::table(IssueIntents::TABLE)->value('sent_at'))->toBeNull()
+        ->and(($this->proformas)())->toBe([])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('compares the order with what was sent for a proforma issued before its reference, and holds it when it changed', function () {
+    $first = ($this->issue)();
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', OrderReferences::ROLE_PROFORMA)->delete();
+
+    $receipt = ($this->issue)(['lines' => [fakturoidLine(['name' => 'Water filter, large'])]]);
+
+    expect($receipt)->toMatchArray(['proforma_id' => $first['proforma_id'], 'document_id' => $first['document_id'], 'held' => ['payload']])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['fields' => ['payload'], 'proforma_id' => $first['proforma_id']])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('keeps a hold whose review is open even when the order goes back to a difference accepted before', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 400);
+    $one = ['lines' => [fakturoidLine(['name' => 'Water filter, large'])]];
+    $two = ['lines' => [fakturoidLine(['name' => 'Water filter, small'])]];
+    ($this->issue)($one);
+    $this->s['reviews']->resolve(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->id, 'manager:7', 'Checked: same goods');
+
+    $accepted = ($this->issue)($one);
+    ($this->issue)($two);
+    $second = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0];
+    $reverted = ($this->issue)($one);
+    $parked = ($this->pay)(['amount' => 12100]);
+
+    expect($accepted)->not->toHaveKey('held')
+        ->and($reverted['held'])->toBe(['payload'])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED))->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->id)->toBe($second->id)
+        ->and($parked->code)->toBe(WaitingFor::AWAITING_REVIEW);
+});
+
+it('records the PDF of a proforma in K44 with the role of the buyer it was issued to, not the buyer the order names later', function () {
+    fakturoidBoot();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']], FakeFakturoid::SK_ACCOUNT);
+    $company = fakturoidCustomer(['company' => 'Example Trade s.r.o.', 'companyId' => '31415920', 'taxId' => '2022123400', 'vatId' => 'SK2022123400', 'email' => 'buy@example.test']);
+    $sk = fn (\Elcreator\aFina\Commerce\OrderCustomer $customer) => ['currency' => 'EUR', 'total' => 10000, 'lines' => [fakturoidLine(['currency' => 'EUR', 'pricesIncludeTax' => true])],
+        'customer' => $customer, 'billing' => fakturoidAddress(['country' => 'SK', 'city' => 'Bratislava', 'postcode' => '81101'])];
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)($sk($company)));
+    fakturoidTravel($this->fake, 400);
+
+    // The buyer is a private person now: the PDF still is what was issued to the company.
+    $receipt = ($this->issue)($sk(fakturoidCustomer()));
+    $document = $this->s['queries']->find($receipt['document_id']);
+
+    expect($document->filesOf(\Elcreator\aFina\Documents\DocumentFile::VISUAL))->toHaveCount(1)
+        ->and($document->original())->toBeNull()
+        ->and($receipt['held'])->toContain('buyer');
+});
+
+it('holds a referenced proforma of an order cancelled since, from an order event and from the console', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $first = ($this->issue)();
+    ($this->order)(['status' => 9]);
+
+    $event = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+    $console = $this->s['proformaActions']->issue('1001', 'Check the proforma', 'console');
+    $parked = ($this->pay)(['amount' => 12100]);
+
+    expect($event->receipt)->toMatchArray(['proforma_id' => $first['proforma_id'], 'held' => ['order_cancelled']])
+        ->and($console)->toMatchArray(['proforma_id' => $first['proforma_id'], 'held' => ['order_cancelled']])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED))->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['fields'])->toBe(['order_cancelled'])
+        ->and($parked->code)->toBe(WaitingFor::AWAITING_REVIEW)
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([]);
+});
+
+// ---- Follow-up documents (spec §11.3) ------------------------------------------------------------------------------
+
+it('records in K44 the tax document Fakturoid issues for the payment of a tax_document proforma, once the proforma is synced', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 12100]);
+    $tax = $this->fake->record('invoices', $receipt['proforma_id'])['payments'][0]['tax_document_id'];
+
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+    $document = $this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $tax);
+
+    expect($tax)->toBeInt()
+        ->and($document?->kind)->toBe(LegalDocument::TAX_INVOICE)
+        ->and($document->number)->toBe($this->fake->record('invoices', $tax)['number'])
+        ->and($document->files)->not->toBe([])
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder()))->toBeNull();
+});
+
+it('records a tax document per partial payment when Fakturoid issues them, each once', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $this->fake->switch('tax_document_on_partial_payment');
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 5000, 'factId' => 'fact-a', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c1']);
+    ($this->pay)(['amount' => 3000, 'factId' => 'fact-b', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c2']);
+
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+    fakturoidTravel($this->fake, 120);
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+    $taxes = array_column($this->fake->record('invoices', $receipt['proforma_id'])['payments'], 'tax_document_id');
+
+    expect($taxes)->toHaveCount(2)
+        ->and(array_map(fn (int $id) => $this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $id)?->kind, $taxes))
+        ->toBe([LegalDocument::TAX_INVOICE, LegalDocument::TAX_INVOICE])
+        ->and(DB::table('afina_documents')->where('kind', LegalDocument::TAX_INVOICE)->count())->toBe(2);
+});
+
+it('records the paid final invoice of a final_on_payment proforma as the order\'s invoice, so no second invoice is issued', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date'], 'advance' => ['scenario' => 'final_on_payment']]);
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 12100]);
+    $final = $this->fake->record('invoices', $receipt['proforma_id'])['related_id'];
+
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+    $again = $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+
+    expect($final)->toBeInt()
+        ->and($this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $final)?->kind)->toBe(LegalDocument::INVOICE)
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder())?->id)->toBe($final)
+        ->and($again['invoice_id'])->toBe($final)
+        ->and(($this->posts)())->toBe(1);
 });

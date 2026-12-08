@@ -8,8 +8,10 @@ use Illuminate\Support\Facades\Schema;
 
 /**
  * The package's intents to create a Fakturoid document (an invoice or a proforma), recorded before anything is sent:
- * the custom_id of the first attempt, what the last attempt sent (variable symbol, total, advance scenario) and the
- * document once issued. Ids, amounts and settings only: no buyer data.
+ * the custom_id of the first attempt, what the last attempt sent (variable symbol, total, advance scenario, payload and
+ * buyer fingerprints) and the document once issued, and the hold of a document whose order changed (the fields, the
+ * fingerprint of that difference, its review, and the difference a person accepted). Ids, amounts, hashes and
+ * settings only: no buyer data.
  */
 return new class () extends Migration {
     public function up(): void
@@ -35,6 +37,10 @@ return new class () extends Migration {
                 $table->string('actor', 64)->nullable();
                 $table->timestamp('first_sent_at')->nullable();
                 $table->timestamp('sent_at')->nullable();
+                $table->string('changed_fields', 191)->nullable();
+                $table->string('held_fingerprint', 80)->nullable();
+                $table->unsignedBigInteger('hold_review_id')->nullable();
+                $table->string('accepted_fingerprint', 80)->nullable();
                 $table->timestamps();
 
                 $table->unique(['connection_id', 'operation_key']);

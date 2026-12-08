@@ -28,6 +28,7 @@ final class ReviewRequired extends FakturoidException
     public const VS_COLLISION = 'VS_COLLISION';
     public const VS_MISMATCH = 'VS_MISMATCH';
     public const PROFORMA_ORDER_CHANGED = 'PROFORMA_ORDER_CHANGED';
+    public const LEGAL_DOCUMENT_MISSING = 'LEGAL_DOCUMENT_MISSING';
 
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)

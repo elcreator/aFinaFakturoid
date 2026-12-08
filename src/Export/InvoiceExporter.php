@@ -34,7 +34,8 @@ use Illuminate\Database\ConnectionInterface;
  * Issues the invoice of an order and posts its payments (spec §10.3, §12.1), for every trigger:
  *
  * 1. the order goes to its routed connection only;
- * 2. an order with a proforma gets no invoice here (rule 4; the proforma is paid instead, FK08): review PROFORMA_OPEN;
+ * 2. an order with a proforma gets no invoice here (rule 4; its captures go on the proforma, ProformaExporter::capture()):
+ *    review PROFORMA_OPEN;
  * 3. an order whose invoice exists goes straight to its payment;
  * 4. a capture issues the invoice only under `on_payment`, when it is no deposit and the captures of other providers
  *    cover the order total; otherwise it parks on the order subject (AWAITING_INVOICE, AWAITING_FULL_PAYMENT) and is
@@ -200,13 +201,7 @@ final class InvoiceExporter
             throw $this->unknownSum($order);
         }
 
-        foreach ($all as $p) {
-            if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
-                return max(0, $p->capturedMinor - $p->refundedMinor);
-            }
-        }
-
-        return null;
+        return PaymentPoster::remainingOf($all, $capture);
     }
 
     private function unknownSum(OrderSnapshot $order): WaitingFor

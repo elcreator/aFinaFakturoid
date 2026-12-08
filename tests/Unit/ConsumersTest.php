@@ -29,19 +29,16 @@ beforeEach(function () {
     ($this->setUp)();
 });
 
-it('registers payments.v1 for each connection that is not disabled, and orders.v1 only under on_status', function () {
+it('registers payments.v1 and orders.v1 for each connection that is not disabled, whatever the triggers', function () {
     $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
     $id = $this->s['connection']->id();
 
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id)])
+    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
         ->and($this->s['subscriptions']->subscriber("afinafakturoid/{$id}/payments.v1"))->toBeInstanceOf(PaymentsSubscriber::class)
         ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinafakturoid/{$id}/payments.v1"])
-        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW, 'mask' => []]);
-
-    ($this->setUp)(['invoice' => ['trigger' => 'on_status']]);
-    $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
-
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW, 'mask' => []])
+        ->and($this->config->get('cms.settings.aFina.minimisation.recipients')[OrdersSubscriber::consumerId($id)])
+        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::ORDERS_ALLOW, 'mask' => []])
         ->and(strlen(OrdersSubscriber::consumerId($id)))->toBeLessThanOrEqual(128);
 
     $this->s['repo']->transitionStatus($id, 'disabled');
@@ -49,17 +46,16 @@ it('registers payments.v1 for each connection that is not disabled, and orders.v
     expect($this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all()))->toBe([]);
 });
 
-it('registers orders.v1 where proformas are issued on_order, but not without the payment method on orders', function () {
-    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
-    $id = $this->s['connection']->id();
+it('skips an order event early when no trigger asks for it and no proforma of the order may exist', function () {
+    $event = new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null,
+        '2026-12-08T09:00:00.000Z', '2026-12-08T09:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+    $s = fakturoidExport($this->fake);
+    $calls = count($this->fake->calls());
 
-    $with = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
-    \Elcreator\aFinaFakturoid\Proforma\ProformaTrigger::$supportOverride = false;
-    $without = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
-    \Elcreator\aFinaFakturoid\Proforma\ProformaTrigger::$supportOverride = null;
+    $outcome = $s['delivery']->order($s['connection']->id(), $event);
 
-    expect($with)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
-        ->and($without)->toBe([PaymentsSubscriber::consumerId($id)]);
+    expect($outcome->receipt)->toBe(['skipped' => 'trigger'])
+        ->and($this->fake->calls())->toHaveCount($calls);
 });
 
 it('keeps a minimisation policy the site configured for the consumer', function () {

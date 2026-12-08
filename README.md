@@ -300,8 +300,9 @@ each line's rate; an added line only at a rate the invoice already has, or 0 und
 ## Issuing invoices and payments
 
 Each Fakturoid connection that is not disabled has a consumer of aFina's payment events,
-`afinafakturoid/<connection>/payments.v1`, and under the `on_status` trigger (or proformas `on_order`) one of order
-events, `…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id
+`afinafakturoid/<connection>/payments.v1`, and one of order events, `…/orders.v1`, whatever the triggers: an order
+whose proforma may exist is recovered and held from its events even when no trigger reads orders, and an order event
+with nothing to do is skipped before the order is read. Each gets the smallest minimisation allowlist that works unless you configured one for its id
 (`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order (an empty `allocations`) is
 acknowledged and skipped. A policy of your own must allow `/allocations` whole: aFina drops an empty list allowed
 only by its members, and a view without `allocations`, or with an allocation missing a member, fails with
@@ -342,7 +343,8 @@ only by its members, and a view without `allocations`, or with an allocation mis
   is already paid the one unclaimed payment of the same amount and date is adopted; several are
   `IN_DOUBT_AMBIGUOUS`, none is the review `ALREADY_PAID`.
 - **Loops.** The package ignores its own events and captures whose provider is Fakturoid (those come from
-  Fakturoid's side), and issues no invoice for an order that has a Fakturoid proforma (review `PROFORMA_OPEN`).
+  Fakturoid's side), and issues no invoice for an order that has a Fakturoid proforma: its captures are posted on
+  the proforma (below), and any other way to an invoice is the review `PROFORMA_OPEN`.
 - **Legal record.** The invoice is recorded in aFina's legal documents with what Fakturoid issued: number, number
   format, dates in `fakturoid.timezone`, Fakturoid's totals, the order and every payment as links. Its PDF is
   fetched right after issuing, before any payment is posted, and kept as the legal original; for a Slovak account
@@ -400,19 +402,37 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   adopted when exactly one proforma carries it. A proforma that may exist always comes first: nothing about the order
   as it is now (routing, the trigger, the payment method, a payment or an invoice, the scenario, a failed build, or a
   cancelled or deleted order, a changed route or `orders.commerce_source`) stops its lookup, by hand or from an
-  order event. An order the shop no longer knows is looked up from what the intent stored: the proforma is adopted,
-  referenced and watched, but not recorded in K44, whose legal role needs the buyer. The order is rebuilt with what was
-  sent (date, variable symbol, scenario) and the SHA-256 fingerprint of the payload compared; when it differs or the
-  order cannot be built, the proforma is only looked up and adopted, never sent again, and the review
-  `PROFORMA_ORDER_CHANGED` (with the fingerprint, or `unbuildable:<code>`) asks a person to compare them, as it does
-  for an adopted proforma of another total. A resolved review accepts that exact state; a later, different change
-  raises a new one. Proven absent after the send window, the order is treated as new.
+  order event or a capture. An order the shop no longer knows is looked up from what the intent stored. Any
+  difference makes the attempt a lookup only: the proforma is adopted, never sent again. Proven absent after the send
+  window, the order is treated as new, every check of a new order (the trigger, the payment method, a payment)
+  included.
+- **Hold gate.** Every way to a recorded proforma (created, adopted, recovered, issued before its reference, already
+  referenced) and every payment on it goes through one gate. It compares the order with what the intent stored before
+  the send: the order rebuilt with the stored date, symbol and scenario (SHA-256 fingerprint of the payload, total,
+  currency, symbol), a fingerprint of the buyer, the payment method, the total Fakturoid answered, a build that fails
+  (`unbuildable` with its code), and the order's state (cancelled, deleted, unknown, paid elsewhere, a check that
+  fails). A difference is kept on the intent with the review `PROFORMA_ORDER_CHANGED` (field names and codes only):
+  the proforma is still recorded as issued, but no payment is posted on it until the review is closed. A review
+  closed on that difference accepts it; a later, different one raises a new review, and a hold whose review is open
+  stays even when the order goes back to an accepted state.
 - **Payload hook.** A listener of the payload event cannot change the follow-up document of a proforma (the resolved
   one is sent), its variable symbol, `custom_id`, `subject_id`, `document_type`, or the payment method of a proforma
   or an invoice (`PAYLOAD_HOOK_INVALID`).
-- **Legal record and payments.** The proforma is recorded in aFina's legal documents as an `advance_invoice` in its
-  own series (`proforma:<number format>`), without a date of supply, with its PDF as issued, and is watched for its
-  payment by webhooks and polling from the moment it exists.
+- **Legal record.** The proforma is recorded in aFina's legal documents as an `advance_invoice` in its own series
+  (`proforma:<number format>`), without a date of supply, as Fakturoid issued it, with its PDF in the role stored for
+  the buyer it was issued to (never the order's buyer later), and is watched for its payment by webhooks and polling
+  from the moment it exists.
+- **Payments on the proforma.** A capture of an order with a proforma (card payment after the payment request) is
+  posted as a payment on the proforma with the scenario's `proforma_followup_document`, under the rules of invoice
+  payments (one payment per capture, net of refunds made before it is posted, recovery of a lost answer); partial
+  captures are partial payments, and no invoice is issued for them. A held proforma parks the payment on its review
+  (`AWAITING_REVIEW`; closing the review wakes it), and a proforma whose legal document is gone parks it with the
+  review `LEGAL_DOCUMENT_MISSING`. A proforma proven absent leaves the capture to the invoice.
+- **Follow-up documents.** When the proforma's sync sees what Fakturoid issued after a payment, the job
+  `fakturoid.followup` records it in aFina's legal documents as Fakturoid issued it: the paid final invoice
+  (`final_invoice_paid`, `related_id` = the proforma) as an `invoice`, which becomes the order's invoice so no second
+  one is issued, and the tax document of a payment (`tax_document`) as a `tax_invoice`. Issuing tax documents and the
+  final settlement invoice of the `tax_document` scenario themselves is a later step.
 
 ## Inbound: webhooks and polling
 
