@@ -76,6 +76,22 @@ it('never guesses between two equal captures of the same day whose answers were 
         ->and(($this->intents)())->toBe([['fact-a', 'pending', null], ['fact-b', 'pending', null]]);
 });
 
+it('does not take an equal payment recorded after the send window for a write that never landed', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    // The answer was lost and the write did not land after all.
+    $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][(string) ($this->invoice)()['id']]['payments'] = [];
+    fakturoidTravel($this->fake, 400);
+    ($this->paidByHand)('60.50', '2026-12-08');
+    $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->invoice)()['payments'])->toHaveCount(1)
+        ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
+});
+
 it('raises a review instead of adopting when an equal payment appeared next to the lost one', function () {
     ($this->issue)();
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');

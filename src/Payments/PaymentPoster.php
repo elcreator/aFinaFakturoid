@@ -39,12 +39,14 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * Before it is sent the payment intent is committed (rule 3), so the inbound side recognises the payment as the
  * package's own even when its answer is lost or the process dies after sending. A lost answer is recovered from the
  * invoice's `payments[]` only when exactly one payment can be told apart as ours: bound to no intent, the same
- * amount and `paid_on`, and a `created_at` no earlier than 60 s before the operation was recorded. A payment without
- * `created_at`, or several in the window, leave it in doubt; once the window has passed that is the review
+ * amount and `paid_on`, and a `created_at` between 60 s before the operation was recorded and the end of the send
+ * window (last send + `http.timeout` + `operations.absent_margin_seconds`). A payment without `created_at` or
+ * recorded after the window, or several in it, leave it in doubt; once the window has passed that is the review
  * IN_DOUBT_AMBIGUOUS, never a guess.
  *
- * Fakturoid refuses a payment on a paid invoice (403, A.20): the one unbound payment of the same amount and date is
- * adopted; several are IN_DOUBT_AMBIGUOUS, none is the review ALREADY_PAID; nothing is forced.
+ * Fakturoid refuses a payment on a paid invoice (403, A.20): nothing was written, so any payment there was made by
+ * someone else and its time says nothing; the one unbound payment of the same amount and date is adopted, several
+ * are IN_DOUBT_AMBIGUOUS, none is the review ALREADY_PAID; nothing is forced.
  */
 final class PaymentPoster
 {
@@ -207,11 +209,14 @@ final class PaymentPoster
 
         $since = $context->createdAt === null ? null : $context->createdAt->getTimestamp() - 60;
         $created = static fn (array $p): ?int => is_string($p['created_at'] ?? null) && strtotime($p['created_at']) !== false ? strtotime($p['created_at']) : null;
-        $unknown = array_values(array_filter($candidates, static fn (array $p) => $created($p) === null));
-        $inWindow = array_values(array_filter($candidates, static fn (array $p) => $created($p) !== null && ($since === null || $created($p) >= $since)));
         $sent = $context->lastDispatchedAt ?? $context->createdAt;
         $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
         $passed = $sent === null || $this->clock->now()->getTimestamp() - $sent->getTimestamp() > $margin;
+        $until = $sent === null ? null : $sent->getTimestamp() + $margin;
+        $inWindow = array_values(array_filter($candidates, static fn (array $p) => $created($p) !== null
+            && ($since === null || $created($p) >= $since) && ($until === null || $created($p) <= $until)));
+        // Without created_at, or recorded after our write could have landed: not ours for sure, so never absent either.
+        $unknown = array_values(array_filter($candidates, static fn (array $p) => $created($p) === null || ($until !== null && $created($p) > $until)));
 
         if (count($inWindow) === 1 && $unknown === []) {
             return Recovery::found(['id' => (int) $inWindow[0]['id'], 'adopted' => true]);
