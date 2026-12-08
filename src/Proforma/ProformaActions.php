@@ -22,7 +22,7 @@ use Psr\Log\LoggerInterface;
  * command, the MCP tool `fakturoid.proforma.issue` and the manager button (FK11) share it. The caller checks the
  * permission; this requires a reason and records the actor (`console`, `manager:<id>`, `mcp:<id>`) with it in the log
  * and on the intent. The order goes to its routed connection, or to the connection whose proforma of it may already
- * exist: that one is looked up first, even for an order the shop no longer offers. A review is raised before it is
+ * exist: that one is looked up first, even for an order the shop no longer offers or knows. A review is raised before it is
  * thrown.
  */
 final class ProformaActions
@@ -56,7 +56,12 @@ final class ProformaActions
         $connection = null;
 
         try {
-            $snapshot = $this->orders->snapshot($orderLocalId);
+            try {
+                $snapshot = $this->orders->snapshot($orderLocalId);
+            } catch (OrderRefused $e) {
+                return $this->gone($orderLocalId, $e, $actor, $reason, $connection);
+            }
+
             $pending = $this->intents->mayExistFor($snapshot->source, $snapshot->localId, InvoiceIssuer::PROFORMA)[0] ?? null;
             // A proforma that may exist decides the connection; routing, which reads the order now, does not.
             $connection = $this->connections->get($pending?->connectionId ?? $this->router->route($snapshot)->connectionId);
@@ -83,5 +88,26 @@ final class ProformaActions
 
             throw $e;
         }
+    }
+
+    /**
+     * An order the shop no longer knows: only a proforma of it that may exist is looked up, from its intent; with none,
+     * or with intents of several shops' orders of that id, the refusal stands.
+     *
+     * @return array<string, mixed>
+     */
+    private function gone(string $orderLocalId, OrderRefused $refusal, string $actor, string $reason, ?Connection &$connection): array
+    {
+        $intents = $this->intents->mayExistFor(null, $orderLocalId, InvoiceIssuer::PROFORMA);
+
+        if ($intents === [] || count(array_unique(array_map(static fn ($i) => $i->orderSource, $intents))) > 1) {
+            throw $refusal;
+        }
+
+        $connection = $this->connections->get($intents[0]->connectionId);
+        $this->logger?->info('aFinaFakturoid: proforma issued by hand', ['order' => $orderLocalId, 'connection' => $connection->id(), 'actor' => $actor, 'reason' => $reason]);
+
+        return ($this->exporter->recoverGone($connection, $intents[0]->orderSource, $orderLocalId, $this->clients->forConnection($connection), $refusal->errorCode)
+            ?? throw $refusal) + ['connection_id' => $connection->id()];
     }
 }

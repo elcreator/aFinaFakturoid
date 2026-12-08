@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Proforma;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
@@ -41,7 +42,7 @@ use Illuminate\Database\ConnectionInterface;
  * 1. a proforma already referenced is only finished (step 6);
  * 2. **a proforma that may exist comes first** (its intent was sent, or issued): nothing that depends on the order as
  *    it is now (routing, the trigger, an invoice, a payment, the scenario, the variable symbol, the build, even a
- *    cancelled or deleted order: recoverPending()) stands between it and its lookup by custom_id or document id. The
+ *    cancelled or deleted order: recoverPending(), or one the shop no longer knows: recoverGone()) stands between it and its lookup by custom_id or document id. The
  *    order is rebuilt with what the intent stored (date, variable symbol, scenario) and its payload fingerprint
  *    compared with the one sent; a check that fails, a build that fails or another fingerprint is a changed order:
  *    the proforma is only looked up, adopted and recorded, with the review PROFORMA_ORDER_CHANGED, and never sent
@@ -174,6 +175,37 @@ final class ProformaExporter
         return $this->issuedIntent($connection, $order, $client, $intent) ?? $this->hold($connection, $order, $client, $intent, strtolower($reason), null);
     }
 
+    /**
+     * For an order the shop no longer knows (ORDER_NOT_FOUND, no order source): its proforma that may exist is looked
+     * up from what the intent stored, adopted, referenced and watched, with the review PROFORMA_ORDER_CHANGED. It is
+     * not recorded in K44, whose legal role needs the buyer. Null when no proforma of the connection may exist, or
+     * Fakturoid proved it absent.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function recoverGone(Connection $connection, string $orderSource, string $orderLocalId, FakturoidClient $client, string $reason): ?array
+    {
+        foreach ($this->intents->mayExistFor($orderSource, $orderLocalId, InvoiceIssuer::PROFORMA) as $intent) {
+            if ($intent->connectionId !== $connection->id()) {
+                continue;
+            }
+
+            $currency = $intent->currency ?? 'EUR';
+            // A stand-in with what the intent knows: references, reviews and the lookup need no more.
+            $order = new OrderSnapshot($orderSource, $orderLocalId, null, 0, $connection->environment(), null, null, [], [], 0, 0, '', '', $currency,
+                new Money($intent->totalMinor ?? 0, $currency), [], true);
+            $issued = $this->references->issuedProforma($connection, $order);
+
+            if ($issued !== null) {
+                return $this->finish($connection, $order, $client, $issued, [], true);
+            }
+
+            return $this->issuedIntent($connection, $order, $client, $intent, true) ?? $this->hold($connection, $order, $client, $intent, strtolower($reason), null, true);
+        }
+
+        return null;
+    }
+
     /** No proforma may exist yet: every check of the order applies. */
     private function fresh(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $actor, ?IssueIntent $intent): array
     {
@@ -250,7 +282,7 @@ final class ProformaExporter
      *
      * @param array<string, mixed>|null $claim what would be sent now, null when the order cannot be built
      */
-    private function hold(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, string $blocked, ?array $claim): ?array
+    private function hold(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, string $blocked, ?array $claim, bool $gone = false): ?array
     {
         $held = false;
         $details = ['held' => $blocked] + ($claim === null ? [] : self::changes($intent, $claim));
@@ -278,11 +310,11 @@ final class ProformaExporter
 
         $reviews = array_filter([$this->changed($connection, $order, $details + ['proforma_id' => $proforma->id], $fingerprint)]);
 
-        return $this->record($connection, $order, $client, $proforma, $this->intents->find($connection->id(), $intent->operationKey) ?? $intent, array_values($reviews));
+        return $this->record($connection, $order, $client, $proforma, $this->intents->find($connection->id(), $intent->operationKey) ?? $intent, array_values($reviews), $gone);
     }
 
     /** Issued before the reference was attached (a crash between): read back by its id, never sent again. */
-    private function issuedIntent(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent): ?array
+    private function issuedIntent(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, bool $gone = false): ?array
     {
         if ($intent->status !== IssueIntents::ISSUED || $intent->documentId === null) {
             return null;
@@ -290,7 +322,7 @@ final class ProformaExporter
 
         $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency);
 
-        return $this->record($connection, $order, $client, $proforma, $intent, []);
+        return $this->record($connection, $order, $client, $proforma, $intent, [], $gone);
     }
 
     /**
@@ -344,7 +376,7 @@ final class ProformaExporter
      * @param list<string> $reviews codes raised on the way
      * @return array<string, mixed>
      */
-    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $proforma, IssueIntent $intent, array $reviews): array
+    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $proforma, IssueIntent $intent, array $reviews, bool $gone = false): array
     {
         $requested = $intent->variableSymbol;
         $issuedSymbol = $proforma->variableSymbol ?? $requested;
@@ -363,18 +395,20 @@ final class ProformaExporter
             static fn ($v) => $v !== null,
         )]);
 
-        return $this->finish($connection, $order, $client, $proforma, array_values(array_unique($reviews)));
+        return $this->finish($connection, $order, $client, $proforma, array_values(array_unique($reviews)), $gone);
     }
 
     /**
      * @param list<string> $reviews
      * @return array<string, mixed>
      */
-    private function finish(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $proforma, array $reviews = []): array
+    private function finish(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $proforma, array $reviews = [], bool $gone = false): array
     {
         $documentId = $this->references->documentId($connection, $order, OrderReferences::ROLE_PROFORMA);
 
-        if ($documentId === null) {
+        if ($gone) {
+            $pdf = null;
+        } elseif ($documentId === null) {
             ['document_id' => $documentId, 'pdf' => $pdf] = $this->documents->record($connection, $order, $proforma, $client, OrderReferences::ROLE_PROFORMA);
         } else {
             $pdf = $this->documents->ensurePdf($connection, $order, $proforma, $documentId, OrderReferences::ROLE_PROFORMA);
@@ -388,7 +422,7 @@ final class ProformaExporter
 
         return ['proforma_id' => $proforma->id, 'number' => $proforma->number, 'variable_symbol' => $terms['variable_symbol'] ?? $proforma->variableSymbol,
             'scenario' => $terms['scenario'] ?? null, 'document_id' => $documentId]
-            + array_filter(['adopted' => $proforma->adopted ?: null, 'pdf' => $pdf, 'reviews' => $reviews ?: null]);
+            + array_filter(['adopted' => $proforma->adopted ?: null, 'pdf' => $pdf, 'order_gone' => $gone ?: null, 'reviews' => $reviews ?: null]);
     }
 
     /**

@@ -154,7 +154,8 @@ final class InvoiceDelivery
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
-        if ($event->source_entity_type !== 'order' || !$this->ourSource($connection, $event->source)) {
+        // The intent was made for this source: a source setting changed since does not stop its lookup.
+        if ($event->source_entity_type !== 'order' || (!$pending && !$this->ourSource($connection, $event->source))) {
             return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
         }
 
@@ -162,7 +163,7 @@ final class InvoiceDelivery
             try {
                 $order = $this->orders->read($connection, $event->source_entity_id);
             } catch (OrderRefused $e) {
-                if ($pending && ($receipt = $this->recoverPending($connection, $event->source_entity_id, $e)) !== null) {
+                if ($pending && ($receipt = $this->recoverPending($connection, $event->source, $event->source_entity_id, $e)) !== null) {
                     return DeliveryOutcome::succeeded($receipt);
                 }
 
@@ -206,19 +207,21 @@ final class InvoiceDelivery
 
     /**
      * The proforma of an order the reader refuses (cancelled, deleted, another environment), from the unchecked
-     * snapshot; null when there is none to finish or the order is gone.
+     * snapshot, or from its intent when the shop no longer knows the order; null when there is none to finish.
      *
      * @return array<string, mixed>|null
      */
-    private function recoverPending(Connection $connection, string $localId, OrderRefused $refusal): ?array
+    private function recoverPending(Connection $connection, string $source, string $localId, OrderRefused $refusal): ?array
     {
+        $client = $this->clients->forConnection($connection);
+
         try {
             $snapshot = $this->orders->snapshot($localId);
-        } catch (OrderRefused) {
-            return null;
+        } catch (OrderRefused $gone) {
+            return $this->proformas?->recoverGone($connection, $source, $localId, $client, $gone->errorCode);
         }
 
-        return $this->proformas?->recoverPending($connection, $snapshot, $this->clients->forConnection($connection), $refusal->errorCode);
+        return $this->proformas?->recoverPending($connection, $snapshot, $client, $refusal->errorCode);
     }
 
     /** @return array<string, mixed> */

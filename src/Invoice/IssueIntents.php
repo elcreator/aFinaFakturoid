@@ -74,13 +74,15 @@ final class IssueIntents
     }
 
     /**
-     * Intents of the order, in any connection, whose document may exist in Fakturoid (sent or issued).
+     * Intents of the order, in any connection, whose document may exist in Fakturoid (sent or issued); a null source
+     * matches the order id in any shop (an order the shop no longer knows).
      *
      * @return list<IssueIntent>
      */
-    public function mayExistFor(string $orderSource, string $orderLocalId, string $documentType): array
+    public function mayExistFor(?string $orderSource, string $orderLocalId, string $documentType): array
     {
-        return $this->db()->table(self::TABLE)->where('order_source', $orderSource)->where('order_local_id', $orderLocalId)->where('document_type', $documentType)
+        return $this->db()->table(self::TABLE)->when($orderSource !== null, static fn ($q) => $q->where('order_source', $orderSource))
+            ->where('order_local_id', $orderLocalId)->where('document_type', $documentType)
             ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'))->orderBy('id')->limit(10)->get()
             ->map(static fn (object $row) => IssueIntent::fromRow($row))->all();
     }

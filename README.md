@@ -399,7 +399,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   held by another connection); a lost answer is looked up by that `custom_id` once the send window has passed and
   adopted when exactly one proforma carries it. A proforma that may exist always comes first: nothing about the order
   as it is now (routing, the trigger, the payment method, a payment or an invoice, the scenario, a failed build, or a
-  cancelled or deleted order) stops its lookup, by hand or from an order event. The order is rebuilt with what was
+  cancelled or deleted order, a changed route or `orders.commerce_source`) stops its lookup, by hand or from an
+  order event. An order the shop no longer knows is looked up from what the intent stored: the proforma is adopted,
+  referenced and watched, but not recorded in K44, whose legal role needs the buyer. The order is rebuilt with what was
   sent (date, variable symbol, scenario) and the SHA-256 fingerprint of the payload compared; when it differs or the
   order cannot be built, the proforma is only looked up and adopted, never sent again, and the review
   `PROFORMA_ORDER_CHANGED` (with the fingerprint, or `unbuildable:<code>`) asks a person to compare them, as it does

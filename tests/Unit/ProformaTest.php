@@ -636,12 +636,12 @@ it('adopts, records and watches a proforma in doubt on_order though the order wa
         ->and(($this->posts)())->toBe(1);
 });
 
-it('adopts and records a proforma in doubt of an order cancelled meanwhile, by hand and from an order event', function (string $entry) {
+it('adopts and records a proforma in doubt of an order cancelled or deleted meanwhile, by hand and from an order event', function (string $entry, array $now, string $held) {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]], 'proforma' => ['trigger' => 'on_order']]);
     ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
     fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'console'));
-    ($this->order)(['status' => 9, 'paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    ($this->order)($now + ['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
     fakturoidTravel($this->fake, 400);
 
     $receipt = $entry === 'manual'
@@ -650,10 +650,81 @@ it('adopts and records a proforma in doubt of an order cancelled meanwhile, by h
 
     expect($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
         ->and($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
-        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['held'])->toBe('order_cancelled')
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['held'])->toBe($held)
         ->and($this->s['orderRefs']->issuedProforma($this->s['connection'], fakturoidOrder())?->id)->toBe($receipt['proforma_id'])
         ->and(($this->posts)())->toBe(1);
+})->with([
+    'cancelled, by hand' => ['manual', ['status' => 9], 'order_cancelled'],
+    'cancelled, order event' => ['order event', ['status' => 9], 'order_cancelled'],
+    'deleted, by hand' => ['manual', ['deleted' => true], 'order_deleted'],
+    'deleted, order event' => ['order event', ['deleted' => true], 'order_deleted'],
+]);
+
+it('adopts, references and watches a proforma in doubt of an order the shop no longer knows, without K44 or a send', function (string $entry) {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'console'));
+    unset($this->s['orders']->orders['1001']);
+    fakturoidTravel($this->fake, 400);
+
+    $receipt = $entry === 'manual'
+        ? $this->s['proformaActions']->issue('1001', 'Recover the proforma', 'console')
+        : $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'))->receipt;
+    $id = ($this->proformas)()[0]['id'];
+
+    expect($receipt)->toMatchArray(['proforma_id' => $id, 'document_id' => null, 'order_gone' => true, 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED]])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['held' => 'order_not_found', 'proforma_id' => $id])
+        ->and($this->s['orderRefs']->issuedProforma($this->s['connection'], fakturoidOrder())?->id)->toBe($id)
+        ->and($this->s['opened']->getArrayCopy())->toBe([[$this->s['connection']->id(), $id]])
+        ->and($this->s['queries']->findByExternal(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::PROVIDER, $this->s['connection']->id(), 'live', (string) $id))->toBeNull()
+        ->and(($this->posts)())->toBe(1);
 })->with(['manual', 'order event']);
+
+it('still refuses an order the shop does not know when no proforma of it may exist', function () {
+    $refused = fakturoidCatch(fn () => $this->s['proformaActions']->issue('4040', 'No such order', 'console'));
+
+    expect($refused)->toBeInstanceOf(OrderRefused::class)
+        ->and($refused->errorCode)->toBe(OrderRefused::ORDER_NOT_FOUND);
+});
+
+it('looks a proforma in doubt up on its pinned connection after the routing rules moved the order, and sends nothing on the new one', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    $order = ['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)];
+    ($this->order)($order);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $lost = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    $first = $this->s['connection']->id();
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']], 'free-shop');
+    ($this->order)($order);
+    fakturoidTravel($this->fake, 400);
+
+    $moved = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+    $pinned = $this->s['delivery']->order($first, ($this->orderEvent)('OrderUpdated'));
+    $proforma = $this->fake->records('invoices', FakeFakturoid::ACCOUNT)[0];
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($moved->receipt)->toMatchArray(['skipped' => 'other_connection', 'connection_id' => $first])
+        ->and($pinned->receipt)->toMatchArray(['proforma_id' => $proforma['id']])
+        ->and($this->fake->records('invoices', 'free-shop'))->toBe([])
+        ->and(count($this->fake->calls('POST', 'accounts/free-shop/invoices.json')))->toBe(0)
+        ->and(count($this->fake->calls('POST', 'accounts/' . FakeFakturoid::ACCOUNT . '/invoices.json')))->toBe(1);
+});
+
+it('looks a proforma in doubt up though orders.commerce_source no longer names its shop', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    ($this->setUp)(['orders' => ['commerce_source' => 'other-shop'], 'proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+
+    expect($outcome->receipt)->toMatchArray(['proforma_id' => ($this->proformas)()[0]['id']])
+        ->and(($this->posts)())->toBe(1);
+});
 
 it('adopts and records a proforma in doubt whose order can no longer be built, with the error code only', function () {
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
