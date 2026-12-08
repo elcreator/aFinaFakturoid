@@ -115,14 +115,14 @@ it('builds an invoice that adds up to the order total and carries an explicit VA
     'SK identified person: no VAT rate, no price mode' => [fn () => [
         'slug' => FakeFakturoid::SK_ACCOUNT,
         'order' => fakturoidOrder(['currency' => 'EUR', 'total' => 6000, 'billing' => fakturoidAddress(['country' => 'SK', 'city' => 'Bratislava']),
-            'lines' => [fakturoidLine(['currency' => 'EUR', 'unit' => 2000, 'quantity' => '3', 'taxRate' => null, 'pricesIncludeTax' => null])]]),
+            'lines' => [fakturoidLine(['currency' => 'EUR', 'unit' => 2000, 'quantity' => '3', 'taxRate' => null, 'pricesIncludeTax' => true])]]),
         'mode' => null,
         'lines' => [['Water filter', '3', '20.00', null]],
         'header' => ['currency' => 'EUR', 'client_country' => 'SK'],
     ]],
     'CZ seller that is no VAT payer, ignoring the shop rate' => [fn () => [
         'slug' => FakeFakturoid::FREE_ACCOUNT,
-        'order' => fakturoidOrder(['total' => 15000, 'lines' => [fakturoidLine(['unit' => 15000])]]),
+        'order' => fakturoidOrder(['total' => 15000, 'lines' => [fakturoidLine(['unit' => 15000, 'gross' => 15000, 'net' => 12397])]]),
         'mode' => null,
         'lines' => [['Water filter', '1', '150.00', null]],
     ]],
@@ -198,7 +198,7 @@ it('builds an invoice that adds up to the order total and carries an explicit VA
     ]],
     'rounding for a seller without VAT carries no rate' => [fn () => [
         'slug' => FakeFakturoid::FREE_ACCOUNT,
-        'order' => fakturoidOrder(['total' => 10001]),
+        'order' => fakturoidOrder(['total' => 10001, 'lines' => [fakturoidLine(['pricesIncludeTax' => true])]]),
         'mode' => null,
         'lines' => [['Water filter', '1', '100.00', null], ['Rounding', '1', '0.01', null]],
         'rounding' => 1,
@@ -343,6 +343,18 @@ it('refuses what it cannot decide, with a code and a remedy, sending nothing', f
         'order' => fakturoidOrder(['totals' => new OrderTotals(shippingNet: fakturoidMoney(5000)), 'lines' => [fakturoidLine(['pricesIncludeTax' => true])]]),
         'code' => 'PRICE_MISSING',
         'message' => 'shipping',
+    ]],
+    'a net-only price on an account without VAT' => [fn () => [
+        'slug' => FakeFakturoid::FREE_ACCOUNT,
+        'order' => fakturoidOrder(['lines' => [fakturoidLine(['net' => 10000])]]),
+        'code' => 'PRICE_MISSING',
+        'message' => 'no gross unit price',
+    ]],
+    'net-only shipping on an account without VAT' => [fn () => [
+        'slug' => FakeFakturoid::FREE_ACCOUNT,
+        'order' => fakturoidOrder(['lines' => [fakturoidLine(['pricesIncludeTax' => true])], 'totals' => new OrderTotals(shippingNet: fakturoidMoney(5000), shippingTaxRate: '21')]),
+        'code' => 'PRICE_MISSING',
+        'message' => 'shipping cost',
     ]],
     'a quantity with too many places' => [fn () => [
         'slug' => FakeFakturoid::ACCOUNT,
@@ -600,6 +612,37 @@ it('rejects reverse charge a listener removes, and lets it add a line at a rate 
     expect(array_column($draft->payload['lines'], 'name'))->toBe(['Water filter', 'Gift wrap'])
         ->and(fakturoidCatch(fn () => ($this->build)(FakeFakturoid::ACCOUNT, $order))->getMessage())->toContain('changed transferred_tax_liability');
 });
+
+it('builds an account without VAT from a gross price, a price known to include VAT, or a 0 % price', function (array $line) {
+    $draft = ($this->build)(FakeFakturoid::FREE_ACCOUNT, fakturoidOrder(['total' => 12100, 'lines' => [fakturoidLine($line)]]));
+
+    expect($draft->payload['lines'][0]['unit_price'])->toBe('121.00');
+})->with([
+    'gross price' => [['unit' => 10000, 'net' => 10000, 'gross' => 12100]],
+    'price including VAT' => [['unit' => 12100, 'pricesIncludeTax' => true]],
+    'price at 0 %' => [['unit' => 12100, 'taxRate' => '0']],
+]);
+
+it('locks the exchange rate against a listener: changed, removed or added', function (string $currency, Closure $listener) {
+    $this->events = new Dispatcher(new Container());
+    $this->events->listen(InvoicePayloadEvent::NAME, $listener);
+    $order = fakturoidOrder(['currency' => $currency, 'total' => 1210, 'lines' => [fakturoidLine(['currency' => $currency, 'unit' => 1000])]]);
+
+    $error = fakturoidCatch(fn () => ($this->build)(FakeFakturoid::ACCOUNT, $order, ['currency' => ['rate_source' => 'fixed', 'fixed' => ['EUR' => '25.10']]]));
+
+    expect($error->errorCode)->toBe('PAYLOAD_HOOK_INVALID')
+        ->and($error->getMessage())->toContain('changed exchange_rate');
+})->with([
+    'changed' => ['EUR', function (InvoicePayloadEvent $e) {
+        $e->payload['exchange_rate'] = '24.00';
+    }],
+    'removed' => ['EUR', function (InvoicePayloadEvent $e) {
+        unset($e->payload['exchange_rate']);
+    }],
+    'added' => ['CZK', function (InvoicePayloadEvent $e) {
+        $e->payload['exchange_rate'] = '1.0';
+    }],
+]);
 
 it('keeps a listener exception message out of the refusal', function () {
     $this->events = new Dispatcher(new Container());

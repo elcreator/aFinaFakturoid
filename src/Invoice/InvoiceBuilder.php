@@ -46,8 +46,8 @@ final class InvoiceBuilder
     /** Fields the payload hook may not change. */
     private const PROTECTED = ['custom_id', 'subject_id', 'currency', 'document_type', 'round_total'];
 
-    /** The resolved tax treatment of the document, which the payload hook may not change, add or remove. */
-    private const TAX_FIELDS = ['vat_price_mode', 'oss', 'transferred_tax_liability', 'supply_code'];
+    /** The resolved tax treatment and exchange rate, which the payload hook may not change, add or remove. */
+    private const TAX_FIELDS = ['vat_price_mode', 'oss', 'transferred_tax_liability', 'supply_code', 'exchange_rate'];
 
     /** The buyer fields of an invoice; Fakturoid fills a missing one from the subject. */
     private const CLIENT_FIELDS = ['client_name', 'client_street', 'client_city', 'client_zip', 'client_country', 'client_registration_no', 'client_vat_no', 'client_local_vat_no'];
@@ -147,8 +147,22 @@ final class InvoiceBuilder
     {
         $what = "the unit price of line {$line->lineKey}";
 
-        if ($mode === null || $mode === self::WITH_VAT) {
+        if ($mode === self::WITH_VAT) {
             return self::money($line->unitPriceGross ?? $line->unitPrice, $order->currency, $what);
+        }
+
+        // No VAT charged: the buyer paid the gross price. unitPrice counts only when it is known to be gross (or the
+        // stored rate is 0, where net and gross are one); a net price is never passed off as gross.
+        if ($mode === null) {
+            if ($line->unitPriceGross !== null) {
+                return self::money($line->unitPriceGross, $order->currency, $what);
+            }
+
+            if ($this->tax->lineIncludesTax($connection, $order, $line) === true || MappingDomains::rate($line->taxRate) === '0') {
+                return self::money($line->unitPrice, $order->currency, $what);
+            }
+
+            throw new OrderRefused(OrderRefused::PRICE_MISSING, "The account charges no VAT, so the invoice needs the price the buyer paid, but line {$line->lineKey} has no gross unit price and its price is not known to include VAT.");
         }
 
         if ($line->unitPriceNet !== null) {
@@ -179,7 +193,8 @@ final class InvoiceBuilder
         }
 
         $price = match ($mode) {
-            null => $gross ?? $net,
+            null => $gross ?? (MappingDomains::rate($totals->shippingTaxRate) === '0' ? $net
+                : throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The account charges no VAT, so the invoice needs the shipping cost the buyer paid, but the order stores it only without VAT.')),
             self::WITH_VAT => $gross ?? throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices with VAT, but the order stores the shipping cost only without VAT.'),
             default => $net ?? throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices without VAT, but the order stores the shipping cost only with VAT.'),
         };

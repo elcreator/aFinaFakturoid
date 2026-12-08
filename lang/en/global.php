@@ -141,7 +141,7 @@ return [
     'error_price_mode_mixed' => 'Some lines of the order have prices with VAT and some without; one Fakturoid invoice has one price mode.',
     'remedy_price_mode_mixed' => 'Store all prices of the order in one mode in the shop, or invoice this order by hand.',
     'error_price_missing' => 'A price the invoice needs is not stored with or without VAT as required.',
-    'remedy_price_missing' => 'Store the price in the needed mode in the shop (the error names it), or invoice this order by hand.',
+    'remedy_price_missing' => 'Store the price in the needed mode in the shop (the error names it), or, when the shop\'s prices include VAT, set tax.prices_include_tax_default to true. Otherwise invoice this order by hand.',
     'error_discount_mixed_rates' => 'The order has a discount on the whole order, but its lines have several VAT rates.',
     'remedy_discount_mixed_rates' => 'Give discounts per line in the shop, so each has the rate of its line, or invoice this order by hand.',
     'error_exchange_rate_required' => 'The invoice is in another currency than the Fakturoid account, and no exchange rate is configured.',
