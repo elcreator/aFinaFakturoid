@@ -606,6 +606,32 @@ it('acknowledges an order the router sends to another connection', function () {
         ->and(($this->invoices)())->toBe([]);
 });
 
+it('posts one payment per order for a payment of several orders with a fact id of the longest length', function () {
+    ($this->order)();
+    ($this->order)(['localId' => '1002']);
+
+    $both = ($this->deliver)(['amount' => 24200, 'factId' => str_repeat('f', 191), 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]]);
+
+    expect($both->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 1])
+        ->and(DB::table(PaymentIntents::TABLE)->distinct()->count('fact_ref'))->toBe(2);
+});
+
+it('fails a payment of two orders with one incomplete allocation permanently, without touching either order', function () {
+    ($this->order)();
+    ($this->order)(['localId' => '1002']);
+    $event = fakturoidCaptured(['amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]]);
+    $payload = $event->payload;
+    unset($payload['allocations'][1]['order_local_id']);
+    $stripped = new \Elcreator\aFina\Events\IntegrationEvent($event->event_id, $event->event_type, 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, $payload);
+
+    $outcome = $this->s['delivery']->payment($this->s['connection']->id(), $stripped);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'minimisation_policy_missing'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
 it('splits a payment of several orders into one payment each and refuses one without amounts', function () {
     ($this->order)();
     ($this->order)(['localId' => '1002']);

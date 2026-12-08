@@ -211,7 +211,7 @@ final class PaymentPoster
     /** The reference of a capture's Fakturoid payment (`fakturoid/payment/payment_fact/<fact ref>`). */
     public function query(Connection $connection, string $factRef): ReferenceQuery
     {
-        return new ReferenceQuery('fakturoid', self::ENTITY, self::LOCAL_TYPE, substr($factRef, 0, 191), $connection->id(), $connection->environment(), '', self::ROLE);
+        return new ReferenceQuery('fakturoid', self::ENTITY, self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
     }
 
     /** @return array{payment_id: int, adopted: bool} */

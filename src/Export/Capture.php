@@ -22,6 +22,8 @@ use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 final readonly class Capture
 {
     public const DEPOSIT = 'deposit';
+    /** The longest `factRef` the references and intents store. */
+    public const REF_MAX = 191;
 
     public function __construct(
         public string $commerceSource,
@@ -59,6 +61,15 @@ final readonly class Capture
         }
 
         $fact = PaymentFact::fromEvent($event, lenient: true);
+        $raw = is_array($event->payload['allocations']) ? count($event->payload['allocations']) : -1;
+        $broken = array_filter($fact->violations, static fn (string $pointer) => str_starts_with($pointer, '/allocations'));
+
+        // The lenient read drops an allocation that lacks a member; one dropped order must not pass for none.
+        if ($raw !== count($fact->allocations) || $broken !== []) {
+            throw new OrderRefused(OrderRefused::MINIMISATION_POLICY_MISSING, "The consumer's view of the payment has {$raw} allocations, " . count($fact->allocations)
+                . ' of them complete (' . implode(', ', array_slice(array_values($broken), 0, 5)) . '); its minimisation policy is narrower than the package needs.');
+        }
+
         $finance = $event->source === 'afina' && $event->source_entity_type === 'payment' ? $event->source_entity_id : null;
         $paymentId = $finance ?? (is_string($fact->details['payment_id'] ?? null) ? $fact->details['payment_id'] : null) ?? $fact->providerRef ?? $event->event_id;
         $factRef = $fact->factId ?? 'event-' . $event->event_id;
@@ -83,7 +94,7 @@ final readonly class Capture
                 $fact->methodCode,
                 \DateTimeImmutable::createFromInterface($paidAt),
                 // Several orders of one payment get one Fakturoid payment each.
-                $count === 1 ? $factRef : $factRef . ':' . $allocation->orderLocalId,
+                self::ref($count === 1 ? $factRef : $factRef . ':' . $allocation->orderLocalId),
                 $paymentId,
                 $event->event_id,
                 $finance,
@@ -91,5 +102,11 @@ final readonly class Capture
         }
 
         return $captures;
+    }
+
+    /** A key over REF_MAX keeps its readable start and a hash of the whole, as `InvoiceIssuer::key`; never cut. */
+    public static function ref(string $ref): string
+    {
+        return strlen($ref) <= self::REF_MAX ? $ref : substr($ref, 0, self::REF_MAX - 35) . '/h-' . substr(hash('sha256', $ref), 0, 32);
     }
 }

@@ -304,9 +304,9 @@ Each Fakturoid connection that is not disabled has a consumer of aFina's payment
 `…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id
 (`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order (an empty `allocations`) is
 acknowledged and skipped. A policy of your own must allow `/allocations` whole: aFina drops an empty list allowed
-only by its members, and a view without `allocations` fails with `MINIMISATION_POLICY_MISSING` rather than losing an
-invoice. The order itself is always read through aFina's order port, never from the event. A capture without a
-`fact_id` is keyed by its event id.
+only by its members, and a view without `allocations`, or with an allocation missing a member, fails with
+`MINIMISATION_POLICY_MISSING` rather than losing an invoice. The order itself is always read through aFina's order port, never from the event. A capture without a
+`fact_id` is keyed by its event id; a key longer than 191 characters keeps its start and a SHA-256 of the whole.
 
 - **Trigger** (`invoice.trigger`): `on_payment` (default) issues the invoice when a capture by another provider than
   Fakturoid makes the captures of the order cover its total. The captures are summed from aFina Finance (every

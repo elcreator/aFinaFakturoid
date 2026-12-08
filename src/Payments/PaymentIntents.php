@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Payments;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaFakturoid\Export\Capture;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -44,7 +45,7 @@ final class PaymentIntents
             'amount_minor' => $amountMinor,
             'currency' => $currency,
             'paid_on' => $paidOn,
-            'fact_ref' => substr($factRef, 0, 191),
+            'fact_ref' => Capture::ref($factRef),
             'operation_key' => $operationKey,
             'status' => self::PENDING,
             'created_at' => $now,
