@@ -11,6 +11,7 @@ use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Export\Capture;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
@@ -64,16 +65,53 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'no_order']);
             }
 
-            $receipts = [];
-
-            foreach ($captures as $capture) {
-                $receipts[] = $this->capture($connection, $capture);
+            if (count($captures) === 1) {
+                return DeliveryOutcome::succeeded($this->capture($connection, $captures[0]));
             }
 
-            return DeliveryOutcome::succeeded(count($receipts) === 1 ? $receipts[0] : ['orders' => $receipts]);
+            return $this->several($connection, $captures);
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
+    }
+
+    /**
+     * A payment of several orders: each order on its own, so one that waits holds back none of the others. The event
+     * parks on the subjects of the waiting orders; when it is woken, the orders already done are found by their
+     * references and payments again, without a write to Fakturoid.
+     *
+     * @param list<Capture> $captures
+     */
+    private function several(Connection $connection, array $captures): DeliveryOutcome
+    {
+        $receipts = [];
+        $waits = [];
+        $failure = null;
+
+        foreach ($captures as $capture) {
+            try {
+                $receipts[] = $this->capture($connection, $capture);
+            } catch (WaitingFor $e) {
+                $waits[] = $e;
+                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
+            } catch (ReviewRequired $e) {
+                $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $this->reviews->settle($e, $connection)->receipt;
+            } catch (\Throwable $e) {
+                $failure ??= $e;
+            }
+        }
+
+        if ($failure !== null) {
+            return $this->fail($connection, $failure);
+        }
+
+        if ($waits !== []) {
+            $wakeOn = array_values(array_unique(array_merge(...array_map(static fn (WaitingFor $w) => $w->wakeOn, $waits)), SORT_REGULAR));
+
+            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
+        }
+
+        return DeliveryOutcome::succeeded(['orders' => $receipts]);
     }
 
     /** `orders.v1` (only under `on_status`): an order reaching one of `invoice.supply_statuses` issues its invoice. */

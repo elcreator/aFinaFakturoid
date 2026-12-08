@@ -66,8 +66,10 @@ All notable changes to this package are recorded here. The format follows
   `on_status` trigger) with the package's minimisation allowlist; `invoice.create` through aFina's OperationRunner
   with adoption by `custom_id`; `payment.create` per capture, dated by the capture in `fakturoid.timezone`, with the
   payment intent stored before sending; the loop rules (own events, Fakturoid captures, intents, one document per
-  order); deposits and partial payments wait for the full payment; the invoice recorded in aFina's legal documents
-  (K44) from what Fakturoid issued, with its PDF as issued (the job `fakturoid.pdf` while Fakturoid renders);
+  order); deposits and partial payments wait for the full payment (without Finance only the capture's own amount
+  counts); each order of a multi-order payment on its own; a lost payment adopted only when exactly one candidate
+  is ours, else `IN_DOUBT_AMBIGUOUS`; the invoice recorded in aFina's legal documents (K44) from what Fakturoid
+  issued, with its PDF as issued (the job `fakturoid.pdf`, queued before the order points to the document);
   `fakturoid:invoice <order> --reason=` for the manual trigger. New codes and reviews with English remedies.
 - Fake switches `vat_per_rate_summary` and `pdf_marks_paid`.
 

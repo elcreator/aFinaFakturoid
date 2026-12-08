@@ -38,11 +38,13 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *
  * Before it is sent the payment intent is committed (rule 3), so the inbound side recognises the payment as the
  * package's own even when its answer is lost or the process dies after sending. A lost answer is recovered from the
- * invoice's `payments[]`: the same amount and `paid_on`, created after the operation was recorded (less 60 s), and
- * bound to no other intent of the invoice, so two equal captures of one day never adopt the same payment.
+ * invoice's `payments[]` only when exactly one payment can be told apart as ours: bound to no intent, the same
+ * amount and `paid_on`, and a `created_at` no earlier than 60 s before the operation was recorded. A payment without
+ * `created_at`, or several in the window, leave it in doubt; once the window has passed that is the review
+ * IN_DOUBT_AMBIGUOUS, never a guess.
  *
- * Fakturoid refuses a payment on a paid invoice (403, A.20): a matching payment there is adopted; none is the
- * review ALREADY_PAID, never forced.
+ * Fakturoid refuses a payment on a paid invoice (403, A.20): the one unbound payment of the same amount and date is
+ * adopted; several are IN_DOUBT_AMBIGUOUS, none is the review ALREADY_PAID; nothing is forced.
  */
 final class PaymentPoster
 {
@@ -102,6 +104,7 @@ final class PaymentPoster
         );
 
         $refused = null;
+        $doubt = null;
         $result = $this->runner->run(
             $request,
             function (OperationContext $context) use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, &$refused): array {
@@ -114,14 +117,14 @@ final class PaymentPoster
                         throw new OperationNotSentException($e->getMessage());
                     }
 
-                    // Any matching payment, also one recorded before this operation (a person or bank pairing paid it).
-                    $match = $this->match($connection, $client, $invoice->id, $amount, $paidOn, null);
+                    // A payment recorded before this operation counts too (a person or bank pairing paid it).
+                    $candidates = $this->candidates($connection, $client, $invoice->id, $amount, $paidOn);
 
-                    if ($match !== null) {
-                        return ['id' => $match, 'adopted' => true];
+                    if (count($candidates) === 1) {
+                        return ['id' => (int) $candidates[0]['id'], 'adopted' => true];
                     }
 
-                    $refused = new ReviewRequired(ReviewRequired::ALREADY_PAID, "Fakturoid refused the payment: invoice {$invoice->number} is already paid, and no payment of the same amount and date is on it.",
+                    $refused = count($candidates) > 1 ? $this->ambiguous($order, $invoice, $candidates) : new ReviewRequired(ReviewRequired::ALREADY_PAID, "Fakturoid refused the payment: invoice {$invoice->number} is already paid, and no payment of the same amount and date is on it.",
                         SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'amount_minor' => $amount, 'paid_on' => $paidOn], 403);
 
                     throw new OperationNotSentException($e->getMessage());
@@ -141,7 +144,9 @@ final class PaymentPoster
                     throw new OperationNotSentException($e->getMessage());
                 }
             },
-            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $invoice->id, $amount, $paidOn, $context),
+            function (OperationContext $context) use ($connection, $client, $invoice, $amount, $paidOn, &$doubt): Recovery {
+                return $this->recover($connection, $client, $invoice->id, $amount, $paidOn, $context, $doubt);
+            },
         );
 
         if ($result->succeeded() && (int) ($result->result['id'] ?? 0) > 0) {
@@ -167,6 +172,11 @@ final class PaymentPoster
             throw new Transient(Transient::UNKNOWN, 'Another worker is posting this payment right now.', null, false);
         }
 
+        // The window has passed and the payment still cannot be told apart from another: a person decides.
+        if ($doubt !== null) {
+            throw $this->ambiguous($order, $invoice, $doubt);
+        }
+
         throw new InDoubt('Whether Fakturoid recorded the payment is not known yet; it is looked up on the invoice before anything is sent again.');
     }
 
@@ -184,47 +194,64 @@ final class PaymentPoster
         return ['payment_id' => $paymentId, 'adopted' => $adopted];
     }
 
-    private function recover(Connection $connection, FakturoidClient $client, int $invoiceId, int $amount, string $paidOn, OperationContext $context): Recovery
+    /**
+     * @param list<array<string, mixed>>|null $doubt set to the candidates when they cannot be told apart after the window
+     */
+    private function recover(Connection $connection, FakturoidClient $client, int $invoiceId, int $amount, string $paidOn, OperationContext $context, ?array &$doubt): Recovery
     {
         try {
-            $match = $this->match($connection, $client, $invoiceId, $amount, $paidOn, $context->createdAt);
+            $candidates = $this->candidates($connection, $client, $invoiceId, $amount, $paidOn);
         } catch (FakturoidException $e) {
             return Recovery::inconclusive($e->errorCode);
         }
 
-        if ($match !== null) {
-            return Recovery::found(['id' => $match, 'adopted' => true]);
-        }
-
+        $since = $context->createdAt === null ? null : $context->createdAt->getTimestamp() - 60;
+        $created = static fn (array $p): ?int => is_string($p['created_at'] ?? null) && strtotime($p['created_at']) !== false ? strtotime($p['created_at']) : null;
+        $unknown = array_values(array_filter($candidates, static fn (array $p) => $created($p) === null));
+        $inWindow = array_values(array_filter($candidates, static fn (array $p) => $created($p) !== null && ($since === null || $created($p) >= $since)));
         $sent = $context->lastDispatchedAt ?? $context->createdAt;
         $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+        $passed = $sent === null || $this->clock->now()->getTimestamp() - $sent->getTimestamp() > $margin;
 
-        return $sent === null || $this->clock->now()->getTimestamp() - $sent->getTimestamp() > $margin
-            ? Recovery::absent()
-            : Recovery::inconclusive('the payment may still be in flight');
+        if (count($inWindow) === 1 && $unknown === []) {
+            return Recovery::found(['id' => (int) $inWindow[0]['id'], 'adopted' => true]);
+        }
+
+        if ($inWindow === [] && $unknown === []) {
+            return $passed ? Recovery::absent() : Recovery::inconclusive('the payment may still be in flight');
+        }
+
+        if ($passed) {
+            $doubt = [...$inWindow, ...$unknown];
+        }
+
+        return Recovery::inconclusive('IN_DOUBT_AMBIGUOUS: the payment cannot be told apart from another of the same amount and date');
     }
 
-    /** The first payment on the invoice with the amount and date that no other intent holds, created after `$since` less 60 s. */
-    private function match(Connection $connection, FakturoidClient $client, int $invoiceId, int $amount, string $paidOn, ?\DateTimeImmutable $sinceAt): ?int
+    /**
+     * Payments on the invoice of the amount and date that no intent holds, by id.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function candidates(Connection $connection, FakturoidClient $client, int $invoiceId, int $amount, string $paidOn): array
     {
         $invoice = $client->get("invoices/{$invoiceId}.json")->data;
         $currency = is_string($invoice['currency'] ?? null) ? strtoupper($invoice['currency']) : '';
         $bound = $this->intents->boundPayments($connection->id(), $invoiceId);
-        $since = $sinceAt?->getTimestamp();
-        $payments = array_values(array_filter((array) ($invoice['payments'] ?? []), 'is_array'));
-        usort($payments, static fn (array $a, array $b) => (int) ($a['id'] ?? 0) <=> (int) ($b['id'] ?? 0));
+        $payments = array_values(array_filter((array) ($invoice['payments'] ?? []), static fn ($p) => is_array($p)
+            && (int) ($p['id'] ?? 0) > 0 && !in_array((int) $p['id'], $bound, true) && ($p['paid_on'] ?? null) === $paidOn
+            && Decimal::minor($p['amount'] ?? null, $currency) === $amount));
+        usort($payments, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
 
-        foreach ($payments as $payment) {
-            $id = (int) ($payment['id'] ?? 0);
-            $created = is_string($payment['created_at'] ?? null) ? strtotime($payment['created_at']) : false;
+        return $payments;
+    }
 
-            if ($id > 0 && !in_array($id, $bound, true) && ($payment['paid_on'] ?? null) === $paidOn
-                && Decimal::minor($payment['amount'] ?? null, $currency) === $amount
-                && ($since === null || $created === false || $created >= $since - 60)) {
-                return $id;
-            }
-        }
+    /** @param list<array<string, mixed>> $candidates */
+    private function ambiguous(OrderSnapshot $order, IssuedInvoice $invoice, array $candidates): ReviewRequired
+    {
+        $ids = array_map(static fn (array $p) => (int) $p['id'], array_slice($candidates, 0, 20));
 
-        return null;
+        return new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, count($candidates) . " payments of the same amount and date on Fakturoid invoice {$invoice->number} cannot be told apart from this capture's; none was adopted.",
+            SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'payment_ids' => $ids]);
     }
 }

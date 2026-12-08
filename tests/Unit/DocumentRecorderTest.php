@@ -97,6 +97,40 @@ it('raises PDF_NOT_READY on the job\'s last attempt without a PDF, and retries b
         ->and($review)->not->toBeNull();
 });
 
+it('keeps the PDF recoverable when the first download fails: the job is queued before the order points to the document', function () {
+    $this->fake->inject(Fault::serverError(503), 'GET', 'accounts/*/invoices/*/download.pdf', 20);
+
+    $receipt = ($this->issue)();
+    $queued = ($this->job)();
+    // The job row is lost too: a redelivery that finds the document without a file queues it again.
+    DB::table('afina_jobs')->delete();
+    $again = ($this->issue)();
+    $requeued = ($this->job)();
+    $this->fake->clearFaults();
+    $stored = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(1));
+    $held = ($this->issue)();
+
+    expect($receipt['pdf'])->toBe('pending')
+        ->and($queued)->not->toBeNull()
+        ->and($this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder()))->toBe($receipt['document_id'])
+        ->and($again['pdf'])->toBe('pending')
+        ->and($requeued)->not->toBeNull()
+        ->and($stored->result['pdf'] ?? null)->toBe('stored')
+        ->and($this->s['queries']->find($receipt['document_id'])->files)->toHaveCount(1)
+        ->and($held)->not->toHaveKey('pdf');
+});
+
+it('raises PDF_NOT_READY from the job when every download of a new invoice fails', function () {
+    $this->fake->inject(Fault::serverError(503), 'GET', 'accounts/*/invoices/*/download.pdf', 50);
+
+    $receipt = ($this->issue)();
+    $last = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(DocumentRecorder::JOB_ATTEMPTS));
+
+    expect($receipt['pdf'])->toBe('pending')
+        ->and($last->kind)->toBe(JobOutcome::PERMANENT)
+        ->and($this->s['reviews']->findOpen($this->s['connection']->id(), 'PDF_NOT_READY', 'order:shop:1001'))->not->toBeNull();
+});
+
 it('records an adopted or reissued invoice once and does not fetch the PDF again', function () {
     $first = ($this->issue)();
     $second = ($this->issue)();

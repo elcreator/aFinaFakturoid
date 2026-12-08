@@ -241,16 +241,45 @@ it('parks a deposit until the final payment issues the invoice, then posts both 
         ->and($invoice['taxable_fulfillment_due'])->toBe('2026-12-08');
 });
 
-it('parks a partial final payment until the captures cover the order, and takes a final capture at its word without Finance', function () {
+it('parks a partial final payment until the captures cover the order', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(5000, '0192a4f0-7c1e-7d3a-9b1e-0000000000a1')];
     $partial = ($this->deliver)(['amount' => 5000, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a1']);
-    $this->s['financeHolder']['finance'] = [];
-    $final = ($this->deliver)(['amount' => 5000, 'factId' => 'fact-other', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a2']);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(5000, '0192a4f0-7c1e-7d3a-9b1e-0000000000a1'), fakturoidFinancePayment(7100, '0192a4f0-7c1e-7d3a-9b1e-0000000000a2')];
+    $rest = ($this->deliver)(['amount' => 7100, 'factId' => 'fact-rest', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a2']);
 
     expect([$partial->kind, $partial->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
-        ->and($final->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($rest->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('without Finance takes no final capture at its word: only its own amount counts', function () {
+    ($this->order)();
+
+    $partial = ($this->deliver)(['amount' => 5000, 'factId' => 'fact-part']);
+    $full = ($this->deliver)(['amount' => 12100, 'factId' => 'fact-full']);
+
+    expect([$partial->kind, $partial->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and($full->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('issues the ready order of a payment of several orders and parks the event on the one that waits', function () {
+    ($this->order)(['localId' => '1001']);
+    ($this->order)(['localId' => '1002', 'total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]]);
+    $event = ['amount' => 24200, 'factId' => 'fact-two', 'allocations' => [['shop', '1002', 12100], ['shop', '1001', 12100]]];
+
+    $first = ($this->deliver)($event);
+    $writes = count($this->fake->calls('POST'));
+    $again = ($this->deliver)($event);
+
+    expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(array_map(fn ($w) => $w->toArray(), $first->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002']])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['custom_id'])->toBe('evo:default:shop:order:1001')
+        ->and(($this->invoices)()[0]['payments'])->toHaveCount(1)
+        ->and($again->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(count($this->fake->calls('POST')))->toBe($writes);
 });
 
 it('counts no Fakturoid capture and no other currency towards the order total', function () {

@@ -59,21 +59,59 @@ it('binds the payment a lost answer created to its intent, without posting it ag
         ->and(($this->intents)())->toBe([['fact-1', 'posted', $payments[0]['id']]]);
 });
 
-it('never binds one Fakturoid payment to two equal captures of the same day', function () {
+it('never guesses between two equal captures of the same day whose answers were lost: a review, nothing bound', function () {
     ($this->issue)();
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json', 2);
 
     ($this->deliver)(['factId' => 'fact-a', 'amount' => 6050]);
     ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050]);
+    $early = ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050]);
     fakturoidTravel($this->fake, 400);
     $b = ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050]);
     $a = ($this->deliver)(['factId' => 'fact-a', 'amount' => 6050]);
-    $ids = array_column(($this->invoice)()['payments'], 'id');
 
-    expect($ids)->toHaveCount(2)
-        ->and([$a->receipt['payment_id'], $b->receipt['payment_id']])->toEqualCanonicalizing($ids)
-        ->and($a->receipt['payment_id'])->not->toBe($b->receipt['payment_id'])
-        ->and(array_column(($this->intents)(), 1))->toBe(['posted', 'posted']);
+    expect($early->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$a->receipt['review'] ?? null, $b->receipt['review'] ?? null])->toBe(['IN_DOUBT_AMBIGUOUS', 'IN_DOUBT_AMBIGUOUS'])
+        ->and(($this->invoice)()['payments'])->toHaveCount(2)
+        ->and(($this->intents)())->toBe([['fact-a', 'pending', null], ['fact-b', 'pending', null]]);
+});
+
+it('raises a review instead of adopting when an equal payment appeared next to the lost one', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    ($this->paidByHand)('60.50', '2026-12-08');
+    fakturoidTravel($this->fake, 400);
+    $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
+});
+
+it('adopts nothing after a lost answer when the only equal payment has no created_at', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)(['factId' => 'fact-1']);
+    $invoiceId = ($this->invoice)()['id'];
+    unset($this->fake->state()->accounts['demo-shop']['invoices'][(string) $invoiceId]['payments'][0]['created_at']);
+    fakturoidTravel($this->fake, 400);
+    $outcome = ($this->deliver)(['factId' => 'fact-1']);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
+});
+
+it('raises IN_DOUBT_AMBIGUOUS on a paid invoice with two equal payments instead of picking one', function () {
+    ($this->issue)();
+    ($this->paidByHand)('60.50', '2026-12-08');
+    ($this->paidByHand)('60.50', '2026-12-08');
+
+    $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->intents)())->toBe([['fact-1', 'failed', null]]);
 });
 
 it('adopts a matching payment on an invoice that is already paid, and raises ALREADY_PAID when none matches', function () {

@@ -97,6 +97,9 @@ final class InvoiceExporter
 
         if ($documentId === null) {
             ['document_id' => $documentId, 'pdf' => $pdf] = $this->documents->record($connection, $order, $invoice, $client);
+        } else {
+            // A document recorded earlier whose PDF never arrived gets its job again.
+            $pdf = $this->documents->ensurePdf($connection, $order, $invoice, $documentId);
         }
 
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->number, 'document_id' => $documentId] + $receipt + array_filter(['adopted' => $invoice->adopted ?: null, 'pdf' => $pdf]);
@@ -135,20 +138,16 @@ final class InvoiceExporter
             throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "A deposit never issues the invoice; the deposit on order {$order->localId} is posted once the final payment issues it.", $wakeOn);
         }
 
-        [$covered, $known] = $this->covered($order, $capture);
+        // `final` is no proof of the amount: without Finance only this capture counts.
+        $covered = $this->covered($order, $capture);
 
-        // Without Finance the sum is not known: a capture its source calls final is taken at its word.
-        if ($covered < $order->total->amount_minor && ($known || $capture->ledgerKind !== 'final')) {
+        if ($covered < $order->total->amount_minor) {
             throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "The captures of order {$order->localId} cover {$covered} of {$order->total->amount_minor} minor units; the invoice waits for the full payment.", $wakeOn);
         }
     }
 
-    /**
-     * The captured sum of the order by other providers than Fakturoid, in its currency, and whether Finance knew any.
-     *
-     * @return array{int, bool}
-     */
-    private function covered(OrderSnapshot $order, Capture $capture): array
+    /** The captured sum of the order by other providers than Fakturoid, in its currency. */
+    private function covered(OrderSnapshot $order, Capture $capture): int
     {
         $records = array_values(array_filter(($this->financePayments)($order),
             static fn (PaymentRecord $p) => $p->provider !== 'fakturoid' && $p->currency === $order->currency));
@@ -159,7 +158,7 @@ final class InvoiceExporter
             $sum += $capture->money->amount_minor;
         }
 
-        return [$sum, $records !== []];
+        return $sum;
     }
 
     /**

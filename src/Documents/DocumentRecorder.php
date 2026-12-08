@@ -44,9 +44,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   country, series the number format, legal dates as Fakturoid wrote them in `fakturoid.timezone`, totals as
  *   Fakturoid computed them; no recipient (the buyer lives in Fakturoid).
  * - K44 has no payment dimension and no due date yet: a payment is a link of the document.
- * - The PDF is fetched once, before any payment is posted, so it is the invoice as issued; its role comes from
- *   LegalOriginal. Fakturoid answers 204 while it renders: after the client's own tries the job `fakturoid.pdf`
- *   takes over with a backoff, and its last attempt raises the review PDF_NOT_READY.
+ * - The job `fakturoid.pdf` is queued before the document id is written to the order's reference, so a document
+ *   without its PDF always has a job that fetches it or raises the review PDF_NOT_READY on its last attempt. Then the
+ *   PDF is fetched once inline, before any payment is posted, so it is the invoice as issued; the job finds it there
+ *   and ends. Its role comes from LegalOriginal. A redelivery that finds no file queues the job again.
  */
 final class DocumentRecorder
 {
@@ -83,23 +84,47 @@ final class DocumentRecorder
             }
         }
 
-        $this->references->attachInvoice($connection, $order, $invoice, $document->id);
-
         if ($document->files !== []) {
+            $this->references->attachInvoice($connection, $order, $invoice, $document->id);
+
             return ['document_id' => $document->id, 'pdf' => 'held'];
         }
 
         $role = LegalOriginal::role(self::country($connection), $order);
         $subjectKey = SubjectResolver::orderKey($order);
+        $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
+        $this->references->attachInvoice($connection, $order, $invoice, $document->id);
 
         // Only right after issue is the PDF fetched inline; a document recorded before (payments may be on it now) waits for the job.
         if (!$created) {
-            $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
-
             return ['document_id' => $document->id, 'pdf' => 'pending'];
         }
 
-        return ['document_id' => $document->id, 'pdf' => $this->fetch($connection, $document->id, $invoice, $role, $client, $subjectKey)];
+        try {
+            return ['document_id' => $document->id, 'pdf' => $this->fetch($connection, $document->id, $invoice, $role, $client, $subjectKey, false)];
+        } catch (ReviewRequired $e) {
+            throw $e;
+        } catch (\Throwable) {
+            // The queued job fetches it; the payment goes on meanwhile.
+            return ['document_id' => $document->id, 'pdf' => 'pending'];
+        }
+    }
+
+    /**
+     * For a document recorded earlier: null when it holds a file, else `pending` with the job queued again (once per
+     * connection and invoice while one is active).
+     */
+    public function ensurePdf(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): ?string
+    {
+        $document = $this->queries->find($documentId);
+
+        if ($document === null || $document->files !== []) {
+            return null;
+        }
+
+        $this->enqueue($connection, $documentId, $invoice, LegalOriginal::role(self::country($connection), $order), SubjectResolver::orderKey($order));
+
+        return 'pending';
     }
 
     /** Links a payment (the Finance payment uuid or the provider's reference) to the document. */
@@ -113,12 +138,14 @@ final class DocumentRecorder
      *
      * @return string stored|pending
      */
-    public function fetch(Connection $connection, string $documentId, IssuedInvoice $invoice, string $role, FakturoidClient $client, string $subjectKey): string
+    public function fetch(Connection $connection, string $documentId, IssuedInvoice $invoice, string $role, FakturoidClient $client, string $subjectKey, bool $queue = true): string
     {
         $pdf = $client->download("invoices/{$invoice->id}/download.pdf");
 
         if (!$pdf instanceof Pdf) {
-            $this->enqueue($connection, $documentId, $invoice, $role, $subjectKey);
+            if ($queue) {
+                $this->enqueue($connection, $documentId, $invoice, $role, $subjectKey);
+            }
 
             return 'pending';
         }
