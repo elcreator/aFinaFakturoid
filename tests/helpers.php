@@ -315,3 +315,74 @@ function fakturoidInvoiceBody(int $subjectId, array $override = []): array
         'lines' => [['name' => 'Water filter', 'quantity' => 1, 'unit_price' => 100, 'vat_rate' => 21]],
     ];
 }
+
+// ---- Connections (FK02) --------------------------------------------------------------------------------------
+
+/** Freezes the fake's clock and the kernel's (Carbon) at the same instant. */
+function fakturoidFreeze(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, string $at): void
+{
+    $fake->freeze($at);
+    Carbon::setTestNow(Carbon::instance($fake->now()));
+}
+
+/** Moves both clocks on. */
+function fakturoidTravel(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, int $seconds): void
+{
+    $fake->advance($seconds);
+    Carbon::setTestNow(Carbon::instance($fake->now()));
+}
+
+/**
+ * The package's connection services on the current container (fakturoidBoot() first), with `$fake` as Fakturoid
+ * and its clock as the package's: repository, sources with the Fakturoid kind, the kernel's ConnectionManager,
+ * clients, quota, snapshots, finder, logger and HTTP factory.
+ *
+ * @return array{repo: ConnectionRepository, sources: \Elcreator\aFina\Connections\ConnectionSources, manager: \Elcreator\aFina\Connections\ConnectionManager, clients: \Elcreator\aFinaFakturoid\Http\FakturoidClients, quota: \Elcreator\aFinaFakturoid\Quota\QuotaBudget, snapshots: \Elcreator\aFinaFakturoid\Account\AccountSnapshots, connections: \Elcreator\aFinaFakturoid\Connections\FakturoidConnections, logger: \Psr\Log\AbstractLogger, http: \Illuminate\Http\Client\Factory, settings: \Elcreator\aFinaFakturoid\Support\Settings}
+ */
+function fakturoidServices(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], ?\Illuminate\Http\Client\Factory $http = null): array
+{
+    $app = Container::getInstance();
+    $http ??= fakturoidHttp($fake);
+    $settings = new \Elcreator\aFinaFakturoid\Support\Settings(fakturoidPackage($package));
+    $repo = $app->make(ConnectionRepository::class);
+    $quota = new \Elcreator\aFinaFakturoid\Quota\QuotaBudget($settings, new \Elcreator\aFinaFakturoid\Support\Clock(fn () => $fake->now()));
+    $snapshots = new \Elcreator\aFinaFakturoid\Account\AccountSnapshots($repo, $quota);
+    $logger = fakturoidLogger();
+    $clients = new \Elcreator\aFinaFakturoid\Http\FakturoidClients($repo, $http, $settings, $quota, $snapshots, $logger, fakturoidSleeper($fake));
+    $sources = new \Elcreator\aFina\Connections\ConnectionSources();
+    $sources->add(new \Elcreator\aFinaFakturoid\Connections\FakturoidConnectionSource(static fn () => $clients));
+    $manager = new \Elcreator\aFina\Connections\ConnectionManager($repo, $sources);
+    $connections = new \Elcreator\aFinaFakturoid\Connections\FakturoidConnections($repo);
+
+    $app->instance(\Elcreator\aFina\Connections\ConnectionSources::class, $sources);
+    $app->instance(\Elcreator\aFina\Connections\ConnectionManager::class, $manager);
+    $app->instance(\Elcreator\aFinaFakturoid\Http\FakturoidClients::class, $clients);
+    $app->instance(\Elcreator\aFinaFakturoid\Connections\FakturoidConnections::class, $connections);
+
+    return compact('repo', 'sources', 'manager', 'clients', 'quota', 'snapshots', 'connections', 'logger', 'http', 'settings');
+}
+
+/** The seeded client's credentials. */
+function fakturoidSecrets(): array
+{
+    return ['client_id' => \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::CLIENT_ID, 'client_secret' => \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::CLIENT_SECRET];
+}
+
+/** A connection created through the kernel's ConnectionManager (and so checked once). */
+function fakturoidConnection(array $services, array $config = [], ?array $credentials = null, string $environment = 'live', ?string $accountKey = null): \Elcreator\aFina\Connections\Connection
+{
+    $config += ['account_slug' => \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT, 'contact_email' => FAKTUROID_TEST_CONTACT];
+
+    return $services['manager']->create('fakturoid', '', $environment, $accountKey ?? (string) $config['account_slug'], $config, $credentials ?? fakturoidSecrets())->connection;
+}
+
+/** Runs a console command with its services and answers [exit code, output]. */
+function fakturoidRun(\Illuminate\Console\Command $command, array $input, object ...$services): array
+{
+    $output = new \Symfony\Component\Console\Output\BufferedOutput();
+    $args = new \Symfony\Component\Console\Input\ArrayInput($input, $command->getDefinition());
+    $command->setInput($args);
+    $command->setOutput(new \Illuminate\Console\OutputStyle($args, $output));
+
+    return [$command->handle(...$services), trim($output->fetch())];
+}

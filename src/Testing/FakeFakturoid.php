@@ -509,6 +509,46 @@ final class FakeFakturoid
         return $this->state->accounts[$slug][$collection][(string) $id] ?? null;
     }
 
+    /** Merges fields into an account's `account.json` (plan, api_calls_limit, vat_mode, ...). */
+    public function updateAccount(string $slug, array $fields): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['account'] = $fields + $this->state->accounts[$slug]['account'];
+
+        return $this;
+    }
+
+    /** @param list<array<string, mixed>> $rows replaces the account's bank accounts */
+    public function setBankAccounts(string $slug, array $rows): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['bank_accounts'] = array_values($rows);
+
+        return $this;
+    }
+
+    /** Sets the account's request count of the current month, as Fakturoid would report it. */
+    public function setApiCallsUsed(string $slug, int $used): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['api_calls_used'] = max(0, $used);
+        $this->state->accounts[$slug]['calls_month'] = $this->now()->format('Y-m');
+
+        return $this;
+    }
+
+    /** Adds or replaces an API client (`$secret` null removes it): a new secret, a revoked client. */
+    public function client(string $clientId, ?string $secret): self
+    {
+        if ($secret === null) {
+            unset($this->state->clients[$clientId]);
+        } else {
+            $this->state->clients[$clientId] = ['secret' => $secret];
+        }
+
+        return $this;
+    }
+
     /** Issues an access token for the seeded client, as oauth/token would. */
     public function issueToken(string $clientId = self::CLIENT_ID): string
     {

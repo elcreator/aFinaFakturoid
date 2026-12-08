@@ -37,8 +37,8 @@ function fakturoidReview(array $override = []): array
     ];
 }
 
-it('ships one migration and creates the four §22 tables with their columns', function () {
-    expect(fakturoidMigrations())->toHaveCount(1);
+it('ships the table migration and the quota warning day, and creates the four §22 tables with their columns', function () {
+    expect(array_map('basename', fakturoidMigrations()))->toBe(['2026_12_08_100001_create_fakturoid_tables.php', '2026_12_08_100002_add_fakturoid_quota_warned_on.php']);
 
     ($this->migration)()->up();
 
@@ -56,6 +56,24 @@ it('ships one migration and creates the four §22 tables with their columns', fu
             'id', 'connection_id', 'environment', 'document_id', 'amount_minor', 'currency', 'paid_on', 'fact_ref', 'operation_key',
             'payment_id', 'status', 'created_at', 'updated_at',
         ]);
+});
+
+it('adds the warning day to the quota table, harmlessly twice and reversibly', function () {
+    $warned = fn () => require fakturoidPath('database/migrations/2026_12_08_100002_add_fakturoid_quota_warned_on.php');
+    $warned()->up();
+
+    expect(fakturoidTablesNow())->toBe([]);
+
+    ($this->migration)()->up();
+    $warned()->up();
+    $warned()->up();
+
+    expect(Schema::getColumnListing('fakturoid_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'used', 'limit', 'synced_at', 'warned_on']);
+
+    $warned()->down();
+    $warned()->down();
+
+    expect(Schema::getColumnListing('fakturoid_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'used', 'limit', 'synced_at']);
 });
 
 it('holds no column for personal data', function () {

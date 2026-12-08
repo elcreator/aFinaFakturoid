@@ -1,0 +1,248 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Connections;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionCheck;
+use Elcreator\aFina\Connections\ConnectionField;
+use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\ValidatingConnectionSource;
+use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
+use Elcreator\aFinaFakturoid\Account\Plans;
+use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
+use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotFound;
+use Elcreator\aFinaFakturoid\Exceptions\PolicyRefused;
+use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
+use Elcreator\aFinaFakturoid\Exceptions\Transient;
+use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
+use Elcreator\aFinaFakturoid\Support\Lang;
+
+/**
+ * The Fakturoid connection kind in the aFina kernel (spec §5): its form in aFina's Connections tab, console and
+ * agent tools, the validation of its settings before they are stored, and its check.
+ *
+ * A package ConnectionSource rather than a connector manifest: only a source gets `pending_auth`, `validate()` and
+ * fields bound after connect. No manifest of the same id is registered, as the kernel's own source answers first
+ * and would shadow this one.
+ *
+ * `check()` is read-only at Fakturoid and runs the steps of §5.5 in order. It never reports `active` for a
+ * connection that needed new credentials without a grant requested from Fakturoid now.
+ */
+final class FakturoidConnectionSource implements ValidatingConnectionSource
+{
+    public const VAT_PAYER = ['auto', 'yes', 'no'];
+
+    public const SECRETS = ['client_id', 'client_secret'];
+
+    /** Degraded codes (spec §5.5). */
+    public const NO_BANK_ACCOUNT = 'no_bank_account';
+    public const NO_WEBHOOKS = 'no_webhooks';
+    public const NO_PAIRING = 'no_pairing';
+    public const NO_INVENTORY = 'no_inventory';
+    public const QUOTA_LOW = 'quota_low';
+    public const QUOTA_EXHAUSTED = 'quota_exhausted';
+    public const ADVANCE_SCENARIO_UNSET = 'advance_scenario_unset';
+    public const ACCOUNT_BLOCKED = 'account_blocked';
+
+    /** @var \Closure(): FakturoidClients */
+    private \Closure $clients;
+
+    /** @param callable(): FakturoidClients $clients resolved when a check needs Fakturoid */
+    public function __construct(callable $clients)
+    {
+        $this->clients = \Closure::fromCallable($clients);
+    }
+
+    public function schemas(): array
+    {
+        $t = static fn (string $key) => Lang::key($key);
+
+        return [new ConnectionSchema(FakturoidConnections::PROVIDER, FakturoidConnections::TYPE, FakturoidConnections::ENVIRONMENTS, [
+            new ConnectionField('label', label: $t('field_label'), help: $t('field_label_help')),
+            new ConnectionField('account_slug', required: true, label: $t('field_account_slug'), help: $t('field_account_slug_help')),
+            new ConnectionField('contact_email', required: true, label: $t('field_contact_email'), help: $t('field_contact_email_help')),
+            new ConnectionField('client_id', required: true, secret: true, label: $t('field_client_id'), help: $t('field_client_id_help')),
+            new ConnectionField('client_secret', required: true, secret: true, label: $t('field_client_secret'), help: $t('field_client_secret_help')),
+            new ConnectionField('webhook_token', secret: true, label: $t('field_webhook_token'), help: $t('field_webhook_token_help')),
+            new ConnectionField('vat_payer', 'enum', options: self::VAT_PAYER, label: $t('field_vat_payer'), help: $t('field_vat_payer_help')),
+            new ConnectionField('plan', 'enum', options: Plans::OPTIONS, label: $t('field_plan'), help: $t('field_plan_help')),
+        ], $t('connection_fakturoid'))];
+    }
+
+    public function validate(array $fields, ConnectionSchema $schema, string $environment, ?Connection $current = null): array
+    {
+        $errors = [];
+        $slug = $fields['account_slug'] ?? null;
+
+        if (!is_string($slug) || preg_match(FakturoidConnections::SLUG, $slug) !== 1) {
+            $errors['account_slug'] = Lang::get('validate_account_slug');
+        } elseif ($current !== null && $current->accountKey() !== $slug) {
+            $errors['account_slug'] = Lang::get('validate_account_slug_fixed', ['slug' => $current->accountKey()]);
+        }
+
+        $email = $fields['contact_email'] ?? null;
+
+        if (!is_string($email) || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            $errors['contact_email'] = Lang::get('validate_contact_email');
+        }
+
+        if (($fields['plan'] ?? null) === Plans::TEST && $environment === 'live') {
+            $errors['plan'] = Lang::get('validate_plan_test_live');
+        }
+
+        return $errors;
+    }
+
+    public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
+    {
+        if ($connection->provider() !== FakturoidConnections::PROVIDER) {
+            return null;
+        }
+
+        $slug = (string) ($connection->config()['account_slug'] ?? '');
+
+        if ($connection->accountKey() !== $slug) {
+            return ConnectionCheck::failed(Lang::get('check_account_key', ['slug' => $slug]), ['settings' => false]);
+        }
+
+        if (in_array($connection->status(), ['paused', 'disabled'], true)) {
+            // The kernel keeps a paused or disabled status whatever a check says; nothing is sent for it.
+            return new ConnectionCheck('degraded', Lang::get('check_not_called', ['status' => $connection->status()]), [], false);
+        }
+
+        $clients = ($this->clients)();
+        $credentials = $connection->hasCredentials() ? $clients->connections()->credentials($connection->id()) : [];
+        $missing = array_values(array_filter(self::SECRETS, static fn (string $key) => trim((string) ($credentials[$key] ?? '')) === ''));
+
+        if ($missing !== []) {
+            return new ConnectionCheck('pending_auth', Lang::get('check_missing_client'), ['client' => false, 'missing' => implode(', ', $missing)]);
+        }
+
+        $needsReauth = $connection->status() === 'needs_reauth';
+
+        try {
+            $tokens = $clients->tokens($connection, true);
+            // Outside active and degraded a cached grant proves nothing: the stored client is tried now.
+            in_array($connection->status(), ['active', 'degraded'], true) ? $tokens->token() : $tokens->renew();
+        } catch (AuthFailed) {
+            return new ConnectionCheck('needs_reauth', Lang::get('check_client_refused'), ['client' => true, 'access' => false]);
+        } catch (RateLimited|Transient $e) {
+            return $needsReauth
+                ? new ConnectionCheck('needs_reauth', Lang::get('check_reauth_unverified', ['error' => $e->getMessage()]), ['client' => true, 'access' => false])
+                : new ConnectionCheck('degraded', Lang::get('check_unreachable', ['error' => $e->getMessage()]), ['client' => true, 'access' => false]);
+        } catch (FakturoidException $e) {
+            return ConnectionCheck::failed($e->getMessage(), ['client' => true, 'access' => false]);
+        }
+
+        $checks = ['client' => true, 'access' => true];
+
+        try {
+            $clients->snapshots()->refresh($connection, $clients->forConnection($connection, $tokens));
+        } catch (NotFound|PolicyRefused) {
+            return ConnectionCheck::failed(Lang::get('check_account_slug', ['slug' => $slug, 'id' => $connection->id()]), $checks + ['account' => false]);
+        } catch (AuthFailed) {
+            return new ConnectionCheck('needs_reauth', Lang::get('check_client_refused'), ['client' => true, 'access' => false]);
+        } catch (AccountBlocked) {
+            return new ConnectionCheck('degraded', Lang::get('check_degraded', ['slug' => $slug, 'codes' => self::ACCOUNT_BLOCKED]),
+                $checks + ['account' => true, 'codes' => self::ACCOUNT_BLOCKED]);
+        } catch (RateLimited|Transient $e) {
+            return new ConnectionCheck('degraded', Lang::get('check_unreachable', ['error' => $e->getMessage()]), $checks + ['account' => false]);
+        } catch (FakturoidException $e) {
+            return ConnectionCheck::failed($e->getMessage(), $checks + ['account' => false]);
+        }
+
+        $current = $clients->connections()->get($connection->id());
+        [$codes, $readiness] = $this->readiness($current, $clients);
+
+        return new ConnectionCheck(
+            $codes === [] ? 'active' : 'degraded',
+            Lang::get($codes === [] ? 'check_ok' : 'check_degraded', ['slug' => $slug, 'codes' => implode(', ', $codes)]),
+            $checks + ['account' => true] + $readiness + ['codes' => implode(',', $codes)],
+        );
+    }
+
+    public function deleteBlockers(Connection $connection): array
+    {
+        // The kernel refuses itself while references, operations or waiting deliveries remain.
+        return [];
+    }
+
+    /**
+     * Steps 4 to 6 of §5.5 and the proforma readiness, from the stored snapshot and the quota.
+     *
+     * @return array{0: list<string>, 1: array<string, scalar|null>} degraded codes and the check values
+     */
+    public function readiness(Connection $connection, FakturoidClients $clients): array
+    {
+        $settings = $clients->settings();
+        $account = AccountSnapshots::stored($connection) ?? [];
+        $banks = is_array($account['bank_accounts'] ?? null) ? $account['bank_accounts'] : [];
+        $plan = AccountSnapshots::plan($connection);
+        $features = Plans::features($plan);
+        $paired = array_filter($banks, static fn ($b) => is_array($b) && ($b['pairing'] ?? false) === true) !== [];
+        $usage = $clients->quota()->usage($connection);
+        $codes = [];
+
+        if ($banks === []) {
+            $codes[] = self::NO_BANK_ACCOUNT;
+        }
+
+        if ($features['webhooks'] === false) {
+            $codes[] = self::NO_WEBHOOKS;
+        }
+
+        if ($features['pairing'] === false || !$paired) {
+            $codes[] = self::NO_PAIRING;
+        }
+
+        $inventory = $settings->get($connection, 'items.mode') === 'sku' || $settings->get($connection, 'items.require_inventory') === true;
+
+        if ($inventory && $features['inventory'] === false) {
+            $codes[] = self::NO_INVENTORY;
+        }
+
+        if ($usage['share'] !== null && $usage['share'] >= QuotaBudget::LOW_SHARE) {
+            $codes[] = self::QUOTA_LOW;
+        }
+
+        if ($usage['share'] !== null && $usage['share'] >= 1) {
+            $codes[] = self::QUOTA_EXHAUSTED;
+        }
+
+        if (self::proformasEnabled($settings->forConnection($connection)) && ($settings->get($connection, 'advance.scenario') ?? '') === '') {
+            $codes[] = self::ADVANCE_SCENARIO_UNSET;
+        }
+
+        return [$codes, [
+            'bank_account' => $banks !== [],
+            'plan' => $plan,
+            'webhooks' => $features['webhooks'],
+            'pairing' => $features['pairing'] === false ? false : $paired,
+            'inventory' => $features['inventory'],
+            'peppol' => $features['peppol'],
+            'quota_used' => $usage['used'],
+            'quota_limit' => $usage['limit'],
+            'orders_left' => $usage['orders_left'],
+        ]];
+    }
+
+    /**
+     * Proformas count as enabled when they are issued automatically (`proforma.trigger=on_order`) or for some
+     * payment methods (`proforma.methods`); the default manual trigger alone does not make the advance scenario a
+     * readiness failure, since the manual action refuses without it.
+     *
+     * @param array<string, mixed> $settings
+     */
+    public static function proformasEnabled(array $settings): bool
+    {
+        $proforma = is_array($settings['proforma'] ?? null) ? $settings['proforma'] : [];
+
+        return ($proforma['trigger'] ?? 'manual') !== 'off'
+            && (($proforma['trigger'] ?? 'manual') === 'on_order' || !empty($proforma['methods']));
+    }
+}

@@ -32,6 +32,18 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Partial payments | Accepted; the document is paid when nothing remains | Implied, not stated (A.20) |
 | PDF | `download.pdf` answers 204 only when the `pdf_not_ready` fault is injected | Fakturoid answers 204 "for a second or two" while rendering (A.29); the client waits 2, 4 and 8 s |
 
+## Assumptions of the connection (FK02)
+
+| Topic | What the package does | Why |
+|---|---|---|
+| A new access grant and the old one (A.4) | One cached grant per connection, in its credentials, shared by every process; renewed five minutes before expiry under the connection's row lock; never one grant per worker | Whether a new client-credentials grant revokes the previous one is not documented (the PHP library's README and the changelog disagree). With one shared grant the answer does not matter |
+| `invalid_client` | A 401, or any answer with `error: invalid_client`, from `oauth/token` means the client is refused | The token endpoint's error bodies are not documented beyond OAuth2 |
+| Grant requests and the monthly quota | `oauth/token` is not counted in the package's monthly count | Not documented; Fakturoid's own `api_calls_used` corrects the count either way |
+| `plan` strings (A.40) | Read leniently ("Na každý den" → `na_kazdy_den`, any string with "test" → test account); unknown strings fall back to `api_calls_limit` (3,000, 20,000 and 10,000 name a plan, 1,500 does not) | The values are not documented |
+| Features of a developer test account | Assumed to have all features (webhooks, pairing, inventory, Peppol) | Not documented |
+| `api_calls_used` at a month's start | Not taken during the first two hours of a month | It is updated hourly (A.9), so it may still report the previous month |
+| What counts against the quota | The package counts every answer it gets, errors and a 401 before a renewal included | Fakturoid does not say which answers count; the count only errs on the high side |
+
 ## Not served yet
 
 Added by later cards: webhooks and `events/paid.json` (FK06), `proforma_followup_document`, tax documents, final

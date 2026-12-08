@@ -31,6 +31,8 @@ use Psr\Log\NullLogger;
  * - The window limit is read from each answer. When few requests are left, the next request first waits for the
  *   reset (up to 10 s) or is refused with RateLimited; a successful answer is never turned into an error.
  * - No other retries: a write whose answer was lost is InDoubt and never sent again here.
+ * - An optional RequestGuard (the connection's throttle, monthly quota and status) is asked before each request and
+ *   told about each answer.
  * - One log line per request: method, path, status, duration and the window's r/t. Nothing else (no query, body,
  *   token or User-Agent).
  */
@@ -60,6 +62,7 @@ final class FakturoidClient
         ?LoggerInterface $logger = null,
         ?Clock $clock = null,
         ?Sleeper $sleeper = null,
+        private readonly ?RequestGuard $guard = null,
     ) {
         $this->logger = $logger ?? new NullLogger();
         $this->clock = $clock ?? new Clock();
@@ -224,18 +227,19 @@ final class FakturoidClient
         try {
             $url = $this->url($path);
             $this->gate();
+            $this->guard?->before($logPath);
             $token = $this->tokens->token();
-            $response = $this->transmit($method, $url, $query, $json, $accept, $token);
+            $response = $this->answer($method, $url, $logPath, $query, $json, $accept, $token);
 
             if ($response->status() === 401) {
                 $this->tokens->invalidate();
                 $token = $this->tokens->token();
-                $response = $this->transmit($method, $url, $query, $json, $accept, $token);
+                $response = $this->answer($method, $url, $logPath, $query, $json, $accept, $token);
 
                 if ($response->status() === 401) {
                     $status = 401;
 
-                    throw new AuthFailed('Fakturoid refused the credentials again after a renewal (HTTP 401).', 401, [...$this->config->secrets, $token]);
+                    throw $this->refused($logPath, new AuthFailed('Fakturoid refused the credentials again after a renewal (HTTP 401).', 401, [...$this->config->secrets, $token]));
                 }
             }
 
@@ -244,7 +248,7 @@ final class FakturoidClient
             $rate = $this->remember($response);
 
             if ($status < 200 || $status >= 300) {
-                throw $this->errors->failure($status, $response->body(), $rate, [...$this->config->secrets, $token]);
+                throw $this->refused($logPath, $this->errors->failure($status, $response->body(), $rate, [...$this->config->secrets, $token]));
             }
 
             $duration = self::elapsedMs($started);
@@ -256,6 +260,23 @@ final class FakturoidClient
 
             throw $e;
         }
+    }
+
+    /** Sends once and tells the guard that Fakturoid answered. */
+    private function answer(string $method, string $url, string $logPath, array $query, ?array $json, string $accept, string $token): Response
+    {
+        $response = $this->transmit($method, $url, $query, $json, $accept, $token);
+        $this->guard?->answered($logPath, $response->status());
+
+        return $response;
+    }
+
+    /** Hands an error Fakturoid answered with to the guard, then back to be thrown. */
+    private function refused(string $logPath, FakturoidException $error): FakturoidException
+    {
+        $this->guard?->failed($logPath, $error);
+
+        return $error;
     }
 
     /** Waits for the window reset when the last answer left `reserve` requests or fewer. */
