@@ -23,6 +23,12 @@ class PollCommand extends Command
 
     public function handle(FakturoidConnections $connections, Poller $poller, TaskQueue $jobs): int
     {
+        if (!$poller->enabled()) {
+            $this->line(Lang::get('console_poll_queued', ['count' => 0]));
+
+            return self::SUCCESS;
+        }
+
         $name = $this->argument('connection');
 
         if (is_string($name) && $name !== '') {
@@ -47,7 +53,7 @@ class PollCommand extends Command
             }
 
             if ($this->option('now') || $poller->due($connection)) {
-                $jobs->enqueue(PollJob::request($connection));
+                $jobs->enqueue(PollJob::request($connection, (bool) $this->option('now')));
                 $queued++;
             }
         }

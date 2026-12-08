@@ -153,3 +153,15 @@ it('asks for the install before a rotation', function () {
     expect($code)->toBe(1)
         ->and($out)->toContain('fakturoid:webhooks:install');
 });
+
+it('keeps the installed webhook through an owner save of the connection', function () {
+    ($this->install)();
+    $current = $this->s['repo']->get($this->connection->id());
+    $declared = array_diff_key($current->config(), [Webhooks::SETTING => 1, 'account' => 1]);
+
+    $this->s['manager']->update($current->id(), $current->configRevision(), ['contact_email' => 'shop@example.test'] + $declared);
+    [$code] = ($this->rotate)();
+
+    expect($this->s['repo']->get($this->connection->id())->config()[Webhooks::SETTING]['id'] ?? null)->toBe(($this->hooks)()[0]['id'])
+        ->and($code)->toBe(0);
+});

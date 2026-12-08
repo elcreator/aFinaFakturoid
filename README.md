@@ -370,8 +370,9 @@ nothing twice. Documents the package did not issue are acknowledged and ignored.
   `events/paid.json`, and the invoice index (`updated_since`, 2 minutes of overlap, at most 5 pages a run) only
   when events do not name their invoice, proformas of the package are open, or the daily reconcile is due. The
   pace is a share of the quota (`poll.budget_share`, never below `poll.min_minutes`) while proformas wait and no
-  webhook is installed; otherwise once a day. `fakturoid:poll <connection> --now` polls at once. A connection the
-  hosted service polls is left alone.
+  webhook is installed; otherwise once a day, when the reconcile also reads up to 20 open documents again. After
+  a failed run it waits 15 minutes. `fakturoid:poll <connection> --now` polls at once. A connection the hosted
+  service polls is left alone, and a disabled package polls nothing and accepts no webhook.
 - **Webhooks** (paid plans) are faster: `php artisan fakturoid:webhooks:install <connection> [--url=https://shop.example]`
   creates the webhook on aFina's route `afina/webhooks/<public id>` with a random token in the connection's
   secrets (never printed) and the invoice events. The site URL comes from the CMS unless `--url` is given; a live

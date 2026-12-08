@@ -234,3 +234,20 @@ it('keeps the K44 document as issued when only the delivery changes', function (
     expect($document->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::SENT)
         ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED);
 });
+
+it('works through aFina\'s queued handoff as well (webhooks.handoff=queued)', function () {
+    ($this->install)();
+    $receipt = ($this->issue)();
+    $this->fake->webhooks()->take();
+    $handoff = new \Elcreator\aFina\Webhooks\QueuedWebhookHandoff($this->s['queue'], true);
+    $this->s['intake'] = new \Elcreator\aFina\Webhooks\ConnectorWebhookIntake($this->s['repo'], $this->s['webhookRegistry'], $this->s['receipts'], $handoff, storeBody: true);
+    $this->s['jobs']->register(\Elcreator\aFina\Webhooks\WebhookJobHandler::TYPE, new \Elcreator\aFina\Webhooks\WebhookJobHandler($this->s['webhookRegistry'], $this->s['receipts'], $this->s['repo']));
+    $this->fake->merchant()->send($receipt['invoice_id']);
+
+    $responses = fakturoidPump($this->fake, $this->s);
+    fakturoidWork($this->s);
+
+    expect($responses[0]->status)->toBe(200)
+        ->and(DB::table('afina_webhook_receipts')->value('state'))->toBe('processed')
+        ->and($this->s['queries']->find($receipt['document_id'])->status(DocumentStatus::DELIVERY))->toBe(DocumentStatus::SENT);
+});

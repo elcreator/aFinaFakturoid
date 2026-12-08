@@ -153,6 +153,13 @@ final class PaymentPoster
                         throw new OperationNotSentException($e->getMessage());
                     }
 
+                    // Bound by the inbound side meanwhile: candidates() leaves bound payments out.
+                    $bound = $this->intents->find($intent->connectionId, $intent->operationKey)?->paymentId;
+
+                    if ($bound !== null) {
+                        return ['id' => $bound, 'adopted' => true];
+                    }
+
                     // A payment recorded before this operation counts too (a person or bank pairing paid it).
                     $candidates = $this->candidates($connection, $client, $invoice->id, $amount, $paidOn);
 

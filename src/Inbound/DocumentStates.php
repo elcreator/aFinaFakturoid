@@ -40,7 +40,7 @@ final class DocumentStates
         return $state;
     }
 
-    /** @param array<string, mixed> $values columns; `payments` as an array */
+    /** @param array<string, mixed> $values columns; `payments` as an array. Under the document's lock (DocumentSync). */
     public function save(InboundTarget $target, array $values): void
     {
         $now = Carbon::now();
@@ -48,7 +48,10 @@ final class DocumentStates
         $key = ['connection_id' => $target->connectionId, 'invoice_id' => $target->invoiceId];
         $identity = ['environment' => $target->environment, 'role' => $target->role, 'order_source' => $target->orderSource, 'order_local_id' => $target->orderLocalId];
 
-        if ($this->db()->table(self::TABLE)->where($key)->update($values + $identity) === 0) {
+        // exists() first: MySQL counts changed rows, so an update with the same values reports 0.
+        if ($this->db()->table(self::TABLE)->where($key)->exists()) {
+            $this->db()->table(self::TABLE)->where($key)->update($values + $identity);
+        } else {
             $this->db()->table(self::TABLE)->insert($key + $values + $identity + ['created_at' => $now]);
         }
     }
@@ -58,6 +61,13 @@ final class DocumentStates
     {
         return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->whereNotIn('status', self::SETTLED)
             ->when($role !== null, static fn ($q) => $q->where('role', $role))->count();
+    }
+
+    /** @return list<int> invoice ids of open documents, the longest unsynced first */
+    public function open(string $connectionId, int $limit): array
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->whereNotIn('status', self::SETTLED)
+            ->orderBy('synced_at')->orderBy('id')->limit($limit)->pluck('invoice_id')->map(static fn ($id) => (int) $id)->all();
     }
 
     private function db(): ConnectionInterface

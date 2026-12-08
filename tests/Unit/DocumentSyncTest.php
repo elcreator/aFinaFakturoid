@@ -252,3 +252,22 @@ it('classifies pairs by amount, currency and day, oldest first, under the intent
     expect($classes)->toBe(['own' => [11, 12], 'foreign' => [13], 'ambiguous' => [14], 'changed' => [], 'removed' => []])
         ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('payment_id')->all())->toBe([11, 12, null]);
 });
+
+it('takes a payment bound by the inbound side between the check and a 403 already_paid as its own', function () {
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $paid = null;
+    // While our payment is on its way, the merchant pays by hand and a webhook binds that payment to our intent.
+    $this->fake->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', function ($request) use (&$paid) {
+        $id = (int) $request->params['id'];
+        $paid = $this->fake->merchant()->pay($id);
+        $this->s['intents']->classify($this->connection->id(), $id, 'CZK', [['id' => $paid, 'amount_minor' => 12100, 'paid_on' => '2026-12-08']]);
+
+        return \Elcreator\aFinaFakturoid\Testing\FakeResponse::error(403, 'already_paid', 'The invoice is already paid.');
+    });
+
+    $delivered = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured());
+
+    expect($delivered->receipt['payment_id'] ?? null)->toBe($paid)
+        ->and(($this->reviews)())->toBe([])
+        ->and(DB::table(PaymentIntents::TABLE)->get()->map(fn ($r) => [$r->status, (int) $r->payment_id])->all())->toBe([['posted', $paid]]);
+});

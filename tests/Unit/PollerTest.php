@@ -88,7 +88,9 @@ it('queues a job instead of syncing from the index when its rows carry no paymen
     $receipt = ($this->issue)();
     $first = $this->s['poller']->run($this->connection);
     fakturoidWork($this->s);
-    $this->s['checkpoints']->locked(Poller::scope($this->connection), fn ($c) => ['reconciled_at' => null, 'next_at' => null] + $c->cursor);
+    // A scan without the reconcile (which reads open documents anyway).
+    $this->s['checkpoints']->locked(Poller::scope($this->connection), fn ($c) => ['next_at' => null,
+        'scan' => ['since' => '2026-12-07T10:00:00+00:00', 'page' => 1, 'max' => '2026-12-07T10:00:00+00:00', 'reconcile' => false]] + $c->cursor);
     $again = $this->s['poller']->run($this->connection);
 
     expect($first['queued'])->toBe([$receipt['invoice_id']])
@@ -232,3 +234,101 @@ it('runs a poll job to success and skips an unusable connection', function () {
     expect($ok->kind)->toBe('succeeded')
         ->and($skipped->result)->toBe(['skipped' => 'connection_disabled']);
 });
+
+it('backs off after a failed run instead of asking Fakturoid every minute', function () {
+    $this->s['poller']->run($this->connection);
+    $this->s['checkpoints']->locked(Poller::scope($this->connection), fn ($c) => ['next_at' => null] + $c->cursor);
+    $this->fake->inject(Fault::serverError(503), 'GET', 'accounts/demo-shop/events/paid.json', 100);
+    $before = ($this->gets)('events/paid.json');
+    $command = new PollCommand();
+
+    for ($minute = 0; $minute < 10; $minute++) {
+        fakturoidRun($command, [], $this->s['connections'], $this->s['poller'], $this->s['queue']);
+        fakturoidWork($this->s);
+        fakturoidTravel($this->fake, 60);
+    }
+
+    $job = DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->first();
+
+    expect(($this->gets)('events/paid.json') - $before)->toBeLessThanOrEqual(4)
+        ->and(strtotime(($this->cursor)()['next_at']))->toBeGreaterThan($this->fake->now()->getTimestamp())
+        ->and($job->status)->toBe('succeeded');
+});
+
+it('skips a queued poll that is not due unless it was forced', function () {
+    $this->s['poller']->run($this->connection);
+    $calls = count($this->fake->calls());
+
+    $skipped = $this->s['pollJob']->execute(PollJob::request($this->connection), fakturoidPollRuntime());
+    $forced = $this->s['pollJob']->execute(PollJob::request($this->connection, true), fakturoidPollRuntime());
+
+    expect($skipped->result)->toBe(['skipped' => 'not_due'])
+        ->and($forced->result['cursor_saved'])->toBeTrue()
+        ->and(count($this->fake->calls()))->toBeGreaterThan($calls);
+});
+
+it('reads open documents again on the daily reconcile, for what the index cannot show (payments_keep_updated_at)', function () {
+    $this->fake->switch('payments_keep_updated_at');
+    $this->fake->switch('events_omit_related_objects');
+    $receipt = ($this->issue)();
+    $this->s['poller']->run($this->connection);
+    fakturoidWork($this->s);
+    fakturoidTravel($this->fake, 3600);
+    $this->fake->merchant()->pay($receipt['invoice_id'], 50.0);
+    fakturoidTravel($this->fake, 86400);
+    // Later changes of other documents moved updated_since past this invoice, which the payment did not touch.
+    $this->s['checkpoints']->locked(Poller::scope($this->connection), fn ($c) => ['updated_since' => '2026-12-09T09:00:00+00:00'] + $c->cursor);
+
+    $result = $this->s['poller']->run($this->connection);
+    fakturoidWork($this->s);
+    $state = $this->s['states']->find($this->connection->id(), $receipt['invoice_id']);
+
+    expect($result['queued'])->toContain($receipt['invoice_id'])
+        ->and($state['payments']['foreign'])->toHaveCount(1);
+});
+
+it('polls nothing and syncs nothing while the package is disabled', function () {
+    $receipt = ($this->issue)();
+    $s = fakturoidInbound($this->fake, ['enabled' => false, 'invoice' => ['taxable_date' => 'issue_date']]);
+    $calls = count($this->fake->calls());
+
+    $run = $s['poller']->run($this->connection);
+    $s['inboundQueue']->enqueue($this->connection, $receipt['invoice_id']);
+    fakturoidWork($s);
+    $job = DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->first();
+
+    expect($run)->toBe(['skipped' => 'disabled'])
+        ->and($s['poller']->due($this->connection))->toBeFalse()
+        ->and(json_decode((string) $job->result, true))->toMatchArray(['skipped' => 'disabled'])
+        ->and(count($this->fake->calls()))->toBe($calls);
+});
+
+function fakturoidPollRuntime(): \Elcreator\aFina\Jobs\JobRuntime
+{
+    return new class implements \Elcreator\aFina\Jobs\JobRuntime {
+        public function jobId(): \Elcreator\aFina\Jobs\JobId
+        {
+            return new \Elcreator\aFina\Jobs\JobId('0192a4f0-0000-7000-8000-000000000002');
+        }
+
+        public function attempt(): int
+        {
+            return 1;
+        }
+
+        public function cancellationRequested(): bool
+        {
+            return false;
+        }
+
+        public function heartbeat(): bool
+        {
+            return true;
+        }
+
+        public function progress(string $message, ?int $percent = null): bool
+        {
+            return true;
+        }
+    };
+}

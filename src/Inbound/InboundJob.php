@@ -39,6 +39,10 @@ final class InboundJob implements JobHandlerInterface
     {
         $invoiceId = (int) ($request->payload['invoice_id'] ?? 0);
 
+        if (!(bool) $this->clients->settings()->get(null, 'enabled', true)) {
+            return JobOutcome::succeeded(['invoice_id' => $invoiceId, 'skipped' => 'disabled']);
+        }
+
         try {
             $connection = $this->connections->get((string) ($request->payload['connection_id'] ?? $request->context->connectionId));
         } catch (ConnectionException) {

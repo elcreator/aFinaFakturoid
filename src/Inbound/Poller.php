@@ -9,6 +9,7 @@ use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
@@ -23,11 +24,12 @@ use Elcreator\aFinaFakturoid\Support\Clock;
  *    without the invoice they are about, open proformas of the package, a scan left unfinished, or the daily
  *    reconcile. Documents of the package are synced from the index rows (DocumentSync); rows without `payments`
  *    get the job instead. At most PAGES_PER_RUN pages a run; the next tick goes on from the page it stopped at.
+ *    The daily reconcile also queues the job for open documents of the package (RECONCILE_BATCH).
  *
  * The cursor (`afinafakturoid/<connection>/poll`, `invoices`) holds Fakturoid's own times, never local ones, and
  * moves only after the jobs and syncs it stands for are committed; a run that finds the revision moved meanwhile
  * leaves it alone. No database lock is held across a request. `next_at` sets the pace: the quota's interval while
- * the package has open proformas and no webhook, else once a day.
+ * the package has open proformas and no webhook, else once a day; FAILURE_MINUTES after a failed run.
  */
 final class Poller
 {
@@ -40,6 +42,12 @@ final class Poller
     public const OVERLAP_SECONDS = 120;
 
     public const DAY_MINUTES = 1440;
+
+    /** The wait after a failed run. */
+    public const FAILURE_MINUTES = 15;
+
+    /** Open documents read again by the daily reconcile, the longest unsynced first. */
+    public const RECONCILE_BATCH = 20;
 
     public function __construct(
         private readonly FakturoidClients $clients,
@@ -57,10 +65,16 @@ final class Poller
         return new CheckpointScope('afinafakturoid/' . $connection->id() . '/poll', self::CURSOR, $connection->id(), '', $connection->environment());
     }
 
+    /** `enabled` of the package: a disabled package polls nothing and syncs nothing. */
+    public function enabled(): bool
+    {
+        return (bool) $this->clients->settings()->get(null, 'enabled', true);
+    }
+
     /** Whether the connection is due: polled by this instance, and its `next_at` has come. */
     public function due(Connection $connection): bool
     {
-        if (!$connection->pollsLocally()) {
+        if (!$this->enabled() || !$connection->pollsLocally()) {
             return false;
         }
 
@@ -72,6 +86,10 @@ final class Poller
     /** @return array<string, mixed> what the run did */
     public function run(Connection $connection): array
     {
+        if (!$this->enabled()) {
+            return ['skipped' => 'disabled'];
+        }
+
         if (!$connection->pollsLocally()) {
             return ['skipped' => 'polled_elsewhere'];
         }
@@ -97,6 +115,11 @@ final class Poller
             return $this->save($scope, $revision, fn (array $c) => ['next_at' => self::format($now->modify('+' . max(1, $e->retryAfterSeconds) . ' seconds'))] + $c, ['rate_limited' => $e->retryAfterSeconds] + $receipt);
         } catch (ConnectionInactive $e) {
             return ['skipped' => 'connection_' . $e->status] + $receipt;
+        } catch (FakturoidException $e) {
+            // Back off, so the minute tick does not spend the quota on a failing Fakturoid.
+            $this->save($scope, $revision, fn (array $c) => ['next_at' => self::format($now->modify('+' . self::FAILURE_MINUTES . ' minutes'))] + $c, $receipt);
+
+            throw $e;
         }
 
         // No lease API yet (KR-36): the owner is read again before the cursor moves.
@@ -208,6 +231,14 @@ final class Poller
                 $cursor['scan'] = null;
 
                 if ($scan['reconcile']) {
+                    // What the index cannot show (a payment that left updated_at alone) is read from each open document.
+                    foreach ($this->states->open($connection->id(), self::RECONCILE_BATCH) as $invoiceId) {
+                        if (!in_array($invoiceId, $receipt['synced'], true)) {
+                            $this->queue->enqueue($connection, $invoiceId);
+                            $receipt['queued'][] = $invoiceId;
+                        }
+                    }
+
                     $cursor['reconciled_at'] = self::format($now);
                 }
 

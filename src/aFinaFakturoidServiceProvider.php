@@ -128,6 +128,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         ));
 
         $this->registerExport();
+        $this->registerInbound();
 
         // The Fakturoid kind in aFina's Connections tab, `afina:connection:*` commands and agent tools; connecting it
         // with OAuth is the kernel's (Connect on the connection's card).
@@ -150,10 +151,14 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             }
         });
         $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
+            // Disabled: no verifier, so the kernel answers 404 to Fakturoid's deliveries.
+            if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+                return;
+            }
+
             $webhooks->register(self::PROVIDER, new WebhookVerifier($app->make(ConnectionRepository::class)),
                 new WebhookProcessor($app->make(InboundTargets::class), $app->make(InboundQueue::class)));
         });
-        $this->registerInbound();
     }
 
     /** Webhooks, polling and status sync (FK06): all lazy. */
@@ -255,7 +260,9 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
-        Schedules::everyMinute($this->app, 'fakturoid:poll');
+        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
+            Schedules::everyMinute($this->app, 'fakturoid:poll');
+        }
     }
 
     /** Runs $callback on the kernel singleton now if it exists, else as soon as it is first built. */

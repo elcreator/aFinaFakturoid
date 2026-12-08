@@ -358,3 +358,84 @@ it('registers the consumers of each connection, the PDF job and the export servi
         ->and($jobs->handler(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\PdfFetchJob::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
 });
+
+it('registers the inbound jobs, the webhook verifier and processor and the inbound services from the kernel bindings', function () {
+    fakturoidBoot();
+    $fake = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::seeded();
+    $s = fakturoidExport($fake);
+    $app = Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->instance(\Illuminate\Http\Client\Factory::class, $s['http']);
+    $app->singleton(\Elcreator\aFina\References\ExternalReferenceRepository::class);
+    $app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, static fn () => new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $app->instance(\Elcreator\aFina\Documents\DocumentRegistry::class, $s['registry']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentQueries::class, $s['queries']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentFiles::class, $s['files']);
+    $app->singleton(\Elcreator\aFina\Checkpoints\CheckpointRepository::class);
+    $app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Jobs\TaskQueue::class, static fn ($app) => new \Elcreator\aFina\Jobs\DatabaseTaskQueue($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)));
+    // Resolved before the provider registers: the verifier is added at once, with the singletons already bound.
+    $app->singleton(\Elcreator\aFina\Webhooks\WebhookRegistry::class);
+    $webhooks = $app->make(\Elcreator\aFina\Webhooks\WebhookRegistry::class);
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    $jobs = $app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+
+    expect($webhooks->verifier('fakturoid'))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Inbound\WebhookVerifier::class)
+        ->and($webhooks->processor('fakturoid'))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Inbound\WebhookProcessor::class)
+        ->and($jobs->handler(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Inbound\InboundJob::class)
+        ->and($jobs->handler(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Inbound\PollJob::class);
+
+    foreach ([
+        \Elcreator\aFinaFakturoid\Inbound\DocumentSync::class,
+        \Elcreator\aFinaFakturoid\Inbound\Poller::class,
+        \Elcreator\aFinaFakturoid\Inbound\Webhooks::class,
+        \Elcreator\aFinaFakturoid\Inbound\InboundQueue::class,
+    ] as $class) {
+        expect($app->make($class))->toBeInstanceOf($class);
+    }
+});
+
+it('neither accepts webhooks nor schedules polling while the package is disabled', function () {
+    $app = fakturoidBoot(migrate: false);
+    $app->instance('config', new Repository(['cms' => ['settings' => ['aFinaFakturoid' => ['enabled' => false]]]]));
+    $app->singleton(\Elcreator\aFina\Webhooks\WebhookRegistry::class);
+    $app->instance(\Illuminate\Console\Scheduling\EventMutex::class, new class () implements \Illuminate\Console\Scheduling\EventMutex {
+        public function create(\Illuminate\Console\Scheduling\Event $event): bool
+        {
+            return true;
+        }
+
+        public function exists(\Illuminate\Console\Scheduling\Event $event): bool
+        {
+            return false;
+        }
+
+        public function forget(\Illuminate\Console\Scheduling\Event $event): void
+        {
+        }
+    });
+    $app->instance(\Illuminate\Console\Scheduling\SchedulingMutex::class, new class () implements \Illuminate\Console\Scheduling\SchedulingMutex {
+        public function create(\Illuminate\Console\Scheduling\Event $event, \DateTimeInterface $time): bool
+        {
+            return true;
+        }
+
+        public function exists(\Illuminate\Console\Scheduling\Event $event, \DateTimeInterface $time): bool
+        {
+            return false;
+        }
+    });
+    $app->singleton(\Illuminate\Console\Scheduling\Schedule::class, static fn () => new \Illuminate\Console\Scheduling\Schedule('UTC'));
+    $provider = new class ($app) extends aFinaFakturoidServiceProvider {
+        public function commands($commands)
+        {
+        }
+    };
+
+    $provider->register();
+    $provider->boot();
+
+    expect($app->make(\Elcreator\aFina\Webhooks\WebhookRegistry::class)->verifier('fakturoid'))->toBeNull()
+        ->and($app->make(\Illuminate\Console\Scheduling\Schedule::class)->events())->toBe([]);
+});
