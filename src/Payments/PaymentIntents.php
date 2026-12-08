@@ -210,12 +210,29 @@ final class PaymentIntents
         });
     }
 
-    /** Notes that the intent's payment is about to be sent: the start of the window it may appear in. */
-    public function markSent(PaymentIntent $intent, \DateTimeInterface $at): void
+    /**
+     * Notes that the intent's payment is about to be sent: the window it may appear in.
+     *
+     * @return array{first_sent_at: mixed, sent_at: mixed} what was there before, for restoreSent()
+     */
+    public function markSent(PaymentIntent $intent, \DateTimeInterface $at): array
     {
-        $at = Carbon::instance($at);
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['sent_at' => $at, 'updated_at' => Carbon::now()]);
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNull('first_sent_at')->update(['first_sent_at' => $at]);
+        // Stored in the default timezone, as classify() reads it back.
+        $at = Carbon::instance($at)->setTimezone(date_default_timezone_get());
+        $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first(['first_sent_at', 'sent_at']);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['first_sent_at' => $row?->first_sent_at ?? $at, 'sent_at' => $at, 'updated_at' => Carbon::now()]);
+
+        return ['first_sent_at' => $row?->first_sent_at, 'sent_at' => $row?->sent_at];
+    }
+
+    /**
+     * Undoes markSent() for an attempt that did not leave.
+     *
+     * @param array{first_sent_at: mixed, sent_at: mixed} $previous
+     */
+    public function restoreSent(PaymentIntent $intent, array $previous): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update($previous + ['updated_at' => Carbon::now()]);
     }
 
     /**

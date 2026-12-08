@@ -145,49 +145,56 @@ final class PaymentPoster
                 }
 
                 // Before the send, so the inbound side knows the window in which this payment may appear.
-                $this->intents->markSent($intent, $this->clock->now());
+                $previous = $this->intents->markSent($intent, $this->clock->now());
 
                 try {
-                    return ['id' => (int) ($client->post("invoices/{$invoice->id}/payments.json", $body)->data['id'] ?? 0), 'adopted' => false];
-                } catch (PolicyRefused $e) {
-                    if ($e->errorCode !== ReviewRequired::ALREADY_PAID) {
+                    try {
+                        return ['id' => (int) ($client->post("invoices/{$invoice->id}/payments.json", $body)->data['id'] ?? 0), 'adopted' => false];
+                    } catch (PolicyRefused $e) {
+                        if ($e->errorCode !== ReviewRequired::ALREADY_PAID) {
+                            $refused = $e;
+
+                            throw new OperationNotSentException($e->getMessage());
+                        }
+
+                        // Bound by the inbound side meanwhile: candidates() leaves bound payments out.
+                        $bound = $this->intents->find($intent->connectionId, $intent->operationKey)?->paymentId;
+
+                        if ($bound !== null) {
+                            return ['id' => $bound, 'adopted' => true];
+                        }
+
+                        // A payment recorded before this operation counts too (a person or bank pairing paid it).
+                        $candidates = $this->candidates($connection, $client, $invoice->id, $amount, $paidOn);
+
+                        if (count($candidates) === 1) {
+                            return ['id' => (int) $candidates[0]['id'], 'adopted' => true];
+                        }
+
+                        $refused = count($candidates) > 1 ? $this->ambiguous($order, $invoice, $candidates) : new ReviewRequired(ReviewRequired::ALREADY_PAID, "Fakturoid refused the payment: invoice {$invoice->number} is already paid, and no payment of the same amount and date is on it.",
+                            SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'amount_minor' => $amount, 'paid_on' => $paidOn], 403);
+
+                        throw new OperationNotSentException($e->getMessage());
+                    } catch (InDoubt $e) {
+                        throw $e;
+                    } catch (Transient $e) {
+                        if ($e->sent) {
+                            throw $e;
+                        }
+
+                        $refused = $e;
+
+                        throw new OperationNotSentException($e->getMessage());
+                    } catch (FakturoidException $e) {
                         $refused = $e;
 
                         throw new OperationNotSentException($e->getMessage());
                     }
+                } catch (OperationNotSentException $e) {
+                    // Not sent after all: an intent that never left binds nothing on the inbound side.
+                    $this->intents->restoreSent($intent, $previous);
 
-                    // Bound by the inbound side meanwhile: candidates() leaves bound payments out.
-                    $bound = $this->intents->find($intent->connectionId, $intent->operationKey)?->paymentId;
-
-                    if ($bound !== null) {
-                        return ['id' => $bound, 'adopted' => true];
-                    }
-
-                    // A payment recorded before this operation counts too (a person or bank pairing paid it).
-                    $candidates = $this->candidates($connection, $client, $invoice->id, $amount, $paidOn);
-
-                    if (count($candidates) === 1) {
-                        return ['id' => (int) $candidates[0]['id'], 'adopted' => true];
-                    }
-
-                    $refused = count($candidates) > 1 ? $this->ambiguous($order, $invoice, $candidates) : new ReviewRequired(ReviewRequired::ALREADY_PAID, "Fakturoid refused the payment: invoice {$invoice->number} is already paid, and no payment of the same amount and date is on it.",
-                        SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'amount_minor' => $amount, 'paid_on' => $paidOn], 403);
-
-                    throw new OperationNotSentException($e->getMessage());
-                } catch (InDoubt $e) {
                     throw $e;
-                } catch (Transient $e) {
-                    if ($e->sent) {
-                        throw $e;
-                    }
-
-                    $refused = $e;
-
-                    throw new OperationNotSentException($e->getMessage());
-                } catch (FakturoidException $e) {
-                    $refused = $e;
-
-                    throw new OperationNotSentException($e->getMessage());
                 }
             },
             function (OperationContext $context) use ($connection, $client, $invoice, $amount, $paidOn, $intent, &$doubt): Recovery {

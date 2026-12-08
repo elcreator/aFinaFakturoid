@@ -12,6 +12,7 @@ use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
 use Elcreator\aFinaFakturoid\Inbound\Poller;
 use Elcreator\aFinaFakturoid\Inbound\PollJob;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\FakeResponse as FR;
 use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
 
@@ -328,6 +329,36 @@ it('seeds documents issued before polling began once, so the daily reconcile rea
         ->and($next['queued'])->toContain($receipt['invoice_id'])
         ->and($state['status'])->toBe('open')
         ->and($state['payments']['foreign'])->toHaveCount(1);
+});
+
+it('gives the seed up when Fakturoid refuses the status filter, and polls on', function () {
+    ($this->issue)();
+    $this->fake->route('GET', '/accounts/{slug}/invoices.json', fn ($r) => isset($r->query['status'])
+        ? FR::invalid('status', 'is not a filter') : FR::json(200, []));
+
+    $result = $this->s['poller']->run($this->connection);
+    $cursor = ($this->cursor)();
+
+    expect($result['seed_skipped'])->toBeString()
+        ->and($result['cursor_saved'])->toBeTrue()
+        ->and($result['pages'])->toBe(1)
+        ->and($cursor['seed'])->toBeNull()
+        ->and($cursor['seeded_at'])->toBe('2026-12-08T10:00:00+00:00');
+});
+
+it('seeds in one pass when Fakturoid ignores the status filter, keeping only unsettled documents', function () {
+    $receipt = ($this->issue)();
+    $paid = ($this->issue)('1002');
+    $this->fake->merchant()->pay($paid['invoice_id']);
+    $this->fake->route('GET', '/accounts/{slug}/invoices.json', fn ($r) => FR::json(200,
+        isset($r->query['status']) && (int) ($r->query['page'] ?? 1) === 1 ? $this->fake->records('invoices') : []));
+
+    $result = $this->s['poller']->run($this->connection);
+    $filtered = array_filter($this->fake->calls('GET', 'accounts/demo-shop/invoices.json'), static fn ($c) => isset($c->query['status']));
+
+    expect($result['seeded'])->toBe([$receipt['invoice_id']])
+        ->and($filtered)->toHaveCount(1)
+        ->and(($this->cursor)()['seeded_at'])->toBe('2026-12-08T10:00:00+00:00');
 });
 
 it('reads every page of paid events sharing one time over successive runs, from the page it stopped at', function () {

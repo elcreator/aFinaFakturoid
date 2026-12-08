@@ -8,9 +8,11 @@ use Elcreator\aFina\Checkpoints\Checkpoint;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaFakturoid\Exceptions\ClientError;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
+use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -329,14 +331,28 @@ final class Poller
         $seed = is_array($cursor['seed']) ? $cursor['seed'] : ['status' => 0, 'page' => 1];
 
         for ($i = 0; $i < self::PAGES_PER_RUN && isset(self::SEED_STATUSES[(int) $seed['status']]); $i++) {
-            $rows = $client->get('invoices.json', ['status' => self::SEED_STATUSES[(int) $seed['status']], 'page' => (int) $seed['page']])->data;
+            $status = self::SEED_STATUSES[(int) $seed['status']];
+
+            try {
+                $rows = $client->get('invoices.json', ['status' => $status, 'page' => (int) $seed['page']])->data;
+            } catch (ClientError|ValidationFailed $e) {
+                // `status` is not a documented filter (A.8): refused, the seed is given up and the rest of the run goes on.
+                $receipt['seed_skipped'] = $e->errorCode;
+                $seed = ['status' => count(self::SEED_STATUSES), 'page' => 1];
+
+                break;
+            }
+
             $rows = is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
             $targets = $this->targets->many($connection, array_map(static fn (array $r) => (int) ($r['id'] ?? 0), $rows));
+            // Rows of another status: the filter was ignored, so this one pass lists every status.
+            $ignored = array_filter($rows, static fn (array $r) => is_string($r['status'] ?? null) && $r['status'] !== $status) !== [];
 
             foreach ($rows as $row) {
                 $target = $targets[(int) ($row['id'] ?? 0)] ?? null;
 
-                if ($target === null || $this->states->find($connection->id(), $target->invoiceId) !== null) {
+                if ($target === null || (is_string($row['status'] ?? null) && !in_array($row['status'], self::SEED_STATUSES, true))
+                    || $this->states->find($connection->id(), $target->invoiceId) !== null) {
                     continue;
                 }
 
@@ -352,7 +368,12 @@ final class Poller
                 $receipt['seeded'][] = $target->invoiceId;
             }
 
-            $seed = count($rows) < self::PAGE_SIZE ? ['status' => (int) $seed['status'] + 1, 'page' => 1] : ['page' => (int) $seed['page'] + 1] + $seed;
+            $seed = count($rows) >= self::PAGE_SIZE ? ['page' => (int) $seed['page'] + 1] + $seed
+                : ['status' => $ignored || ($seed['ignored'] ?? false) ? count(self::SEED_STATUSES) : (int) $seed['status'] + 1, 'page' => 1];
+
+            if ($ignored && isset(self::SEED_STATUSES[(int) $seed['status']])) {
+                $seed['ignored'] = true;
+            }
         }
 
         $cursor['seed'] = isset(self::SEED_STATUSES[(int) $seed['status']]) ? $seed : null;

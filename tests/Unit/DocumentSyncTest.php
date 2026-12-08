@@ -261,6 +261,45 @@ it('keeps an equal payment made before our send foreign, and the poster still po
         ->and($after['payments'])->toMatchArray(['own' => [$ours], 'foreign' => [$foreign], 'ambiguous' => []]);
 });
 
+it('forgets the send of an attempt that did not leave, so an equal payment made meanwhile stays foreign', function () {
+    $receipt = ($this->issue)();
+    $invoiceId = $receipt['invoice_id'];
+    $this->fake->inject(Fault::rateLimited(), 'POST', 'accounts/demo-shop/invoices/*/payments.json', 1);
+    $first = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured(['amount' => 6050, 'eventId' => '0192a4f0-0000-7000-8000-0000000000e2']));
+    $marks = DB::table(PaymentIntents::TABLE)->first(['status', 'first_sent_at', 'sent_at']);
+    $foreign = $this->fake->merchant()->pay($invoiceId, 60.5);
+    fakturoidTravel($this->fake, 600);
+
+    $synced = ($this->sync)($invoiceId);
+    $delivered = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured(['amount' => 6050, 'eventId' => '0192a4f0-0000-7000-8000-0000000000e2']));
+    $ours = $delivered->receipt['payment_id'] ?? null;
+
+    expect($first->receipt['payment_id'] ?? null)->toBeNull()
+        ->and([$marks->status, $marks->first_sent_at, $marks->sent_at])->toBe(['pending', null, null])
+        ->and($synced['payments']['foreign'])->toBe([$foreign])
+        ->and($synced['payments']['own'])->toBe([])
+        ->and($ours)->not->toBeNull()
+        ->and($ours)->not->toBe($foreign)
+        ->and(DB::table(PaymentIntents::TABLE)->get()->map(fn ($r) => [$r->status, (int) $r->payment_id])->all())->toBe([['posted', $ours]]);
+});
+
+it('keeps the send window in the default timezone, whatever the clock\'s', function () {
+    $zone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Prague');
+
+    try {
+        DB::table(PaymentIntents::TABLE)->insert(['connection_id' => 'c3', 'environment' => 'live', 'document_id' => 9, 'amount_minor' => 100, 'currency' => 'CZK',
+            'paid_on' => '2026-12-08', 'fact_ref' => 'tz', 'operation_key' => 'tz', 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()]);
+        $this->s['intents']->markSent($this->s['intents']->find('c3', 'tz'), new DateTimeImmutable('2026-12-08T09:00:00Z'));
+        $classes = $this->s['intents']->classify('c3', 9, 'CZK', [['id' => 31, 'amount_minor' => 100, 'paid_on' => '2026-12-08', 'created_at' => '2026-12-08T10:00:20+01:00']],
+            150, new DateTimeImmutable('2026-12-08T09:10:00Z'));
+    } finally {
+        date_default_timezone_set($zone);
+    }
+
+    expect($classes['own'])->toBe([31]);
+});
+
 it('records payments made by others, and flags them when the document holds more than its total', function () {
     $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
     $delivered = $this->s['delivery']->payment($this->connection->id(), fakturoidCaptured());
