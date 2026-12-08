@@ -57,6 +57,12 @@ final class FakeFakturoid
         // Whether an empty client_* field on an invoice clears the subject's value. On: "" prints nothing; off: the
         // subject's value is used, as for a field not sent.
         'client_empty_overrides' => true,
+        // Whether VAT is rounded per line or per rate summary. On: per rate (the sum of a rate's lines, rounded once),
+        // so Fakturoid's total can differ from the shop's by a minor unit; off: per line.
+        'vat_per_rate_summary' => false,
+        // Whether the PDF of a paid invoice shows the payment. On: its bytes differ once the invoice is paid; off: the
+        // PDF stays as issued.
+        'pdf_marks_paid' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */

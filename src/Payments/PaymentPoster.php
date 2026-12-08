@@ -1,0 +1,298 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Payments;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\OperationNotSentException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\OperationState;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\PolicyRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\Transient;
+use Elcreator\aFinaFakturoid\Export\Capture;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
+use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Decimal;
+use Elcreator\aFinaFakturoid\Support\Settings;
+
+/**
+ * `payment.create` (spec §12.1, §18.1): one Fakturoid payment per capture and invoice, `paid_on` the capture's local
+ * date in `fakturoid.timezone`, the amount the capture's allocation to the order.
+ *
+ * Before it is sent the payment intent is committed (rule 3), so the inbound side recognises the payment as the
+ * package's own even when its answer is lost or the process dies after sending. A lost answer is recovered from the
+ * invoice's `payments[]` only when exactly one payment can be told apart as ours: bound to no intent, the same
+ * amount and `paid_on`, and a `created_at` between 60 s before the operation was recorded and the end of the send
+ * window (last send + `http.timeout` + `operations.absent_margin_seconds`). Nothing is decided before the window
+ * has passed, as the write may still land next to an equal payment of someone else's. After it: one such payment is
+ * adopted, none is absent, and several, one without `created_at` or one recorded after the window are the review
+ * IN_DOUBT_AMBIGUOUS, never a guess.
+ *
+ * Fakturoid refuses a payment on a paid invoice (403, A.20): nothing was written, so any payment there was made by
+ * someone else and its time says nothing; the one unbound payment of the same amount and date is adopted, several
+ * are IN_DOUBT_AMBIGUOUS, none is the review ALREADY_PAID; nothing is forced.
+ */
+final class PaymentPoster
+{
+    public const SCOPE = 'fakturoid.payment.write';
+    public const ENTITY = 'payment';
+    public const LOCAL_TYPE = 'payment_fact';
+    public const ROLE = 'payment';
+
+    public function __construct(
+        private readonly OperationRunner $runner,
+        private readonly PaymentIntents $intents,
+        private readonly ExternalReferenceRepository $references,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    /**
+     * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
+     * @param bool $repriced internal: the attempt was just lowered to what is left, and is sent once more under its new key
+     * @return array{payment_id: ?int, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post
+     * @throws FakturoidException
+     */
+    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null, bool $repriced = false): array
+    {
+        $currency = $invoice->currency !== '' ? $invoice->currency : $order->currency;
+
+        if ($capture->money->currency !== $currency) {
+            throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The capture is in {$capture->money->currency} and the Fakturoid invoice {$invoice->number} in {$currency}.");
+        }
+
+        $stored = $this->references->find($this->query($connection, $capture->factRef));
+
+        if ($stored !== null) {
+            return ['payment_id' => (int) $stored->externalId, 'adopted' => false];
+        }
+
+        $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
+        $amount = $capture->money->amount_minor;
+        $key = InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoice->id . '/fact-' . $capture->factRef);
+        $intent = $this->intents->claim($connection, $invoice->id, $amount, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
+
+        if ($intent === null || $intent->status === PaymentIntents::VOID) {
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
+        }
+
+        // An attempt that may have landed keeps its amount: recovery looks for what was sent. One about to be sent
+        // (never sent, or proven absent) is lowered to what is left first, in the effect below.
+        $amount = $intent->amountMinor;
+        $lowered = null;
+
+        // The inbound side met the payment first and bound it to this intent.
+        if ($intent->paymentId !== null) {
+            return $this->finish($connection, $capture, $intent->paymentId, true);
+        }
+
+        $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)];
+        $request = new OperationRequest(
+            // The amount is in the key: an attempt retried at another amount is another request to the kernel.
+            idempotencyKey: InvoiceIssuer::key($key . '/amount-' . $amount),
+            class: OperationClass::FINANCIAL_WRITE,
+            body: ['document_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'amount_minor' => $amount, 'currency' => $currency, 'paid_on' => $paidOn],
+            scope: self::SCOPE,
+            connectionId: $connection->id(),
+            environment: $connection->environment(),
+            accountKey: $connection->accountKey(),
+            target: 'invoice:' . $invoice->id,
+            recovery: RecoveryStrategy::QUERY,
+        );
+
+        $refused = null;
+        $doubt = null;
+        $result = $this->runner->run(
+            $request,
+            function (OperationContext $context) use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $intent, $remaining, $capture, &$refused, &$lowered): array {
+                if ($remaining !== null && $capture->financePaymentId !== null) {
+                    $left = $this->intents->reprice($intent, $remaining, $capture->financePaymentId);
+
+                    if ($left !== $amount) {
+                        $lowered = $left;
+
+                        throw new OperationNotSentException('The capture was refunded in part or in full before its payment was sent.');
+                    }
+                }
+
+                try {
+                    return ['id' => (int) ($client->post("invoices/{$invoice->id}/payments.json", $body)->data['id'] ?? 0), 'adopted' => false];
+                } catch (PolicyRefused $e) {
+                    if ($e->errorCode !== ReviewRequired::ALREADY_PAID) {
+                        $refused = $e;
+
+                        throw new OperationNotSentException($e->getMessage());
+                    }
+
+                    // A payment recorded before this operation counts too (a person or bank pairing paid it).
+                    $candidates = $this->candidates($connection, $client, $invoice->id, $amount, $paidOn);
+
+                    if (count($candidates) === 1) {
+                        return ['id' => (int) $candidates[0]['id'], 'adopted' => true];
+                    }
+
+                    $refused = count($candidates) > 1 ? $this->ambiguous($order, $invoice, $candidates) : new ReviewRequired(ReviewRequired::ALREADY_PAID, "Fakturoid refused the payment: invoice {$invoice->number} is already paid, and no payment of the same amount and date is on it.",
+                        SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'amount_minor' => $amount, 'paid_on' => $paidOn], 403);
+
+                    throw new OperationNotSentException($e->getMessage());
+                } catch (InDoubt $e) {
+                    throw $e;
+                } catch (Transient $e) {
+                    if ($e->sent) {
+                        throw $e;
+                    }
+
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                } catch (FakturoidException $e) {
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                }
+            },
+            function (OperationContext $context) use ($connection, $client, $invoice, $amount, $paidOn, &$doubt): Recovery {
+                return $this->recover($connection, $client, $invoice->id, $amount, $paidOn, $context, $doubt);
+            },
+        );
+
+        if ($result->succeeded() && (int) ($result->result['id'] ?? 0) > 0) {
+            $id = (int) $result->result['id'];
+
+            if (!$this->intents->bind($intent, $id)) {
+                throw new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, "Fakturoid payment {$id} on invoice {$invoice->number} is bound to another capture already; this capture's payment is not known.",
+                    SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'payment_id' => $id]);
+            }
+
+            return $this->finish($connection, $capture, $id, (bool) ($result->result['adopted'] ?? false));
+        }
+
+        if ($lowered === 0) {
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
+        }
+
+        // Lowered: another amount is another request, under its own key; the old one keeps its history.
+        if ($lowered !== null && !$repriced) {
+            return $this->post($connection, $order, $invoice, $capture, $client, $remaining, true);
+        }
+
+        if ($refused !== null && $result->state === OperationState::PENDING) {
+            if (!$refused->retryable()) {
+                $this->intents->fail($intent);
+            }
+
+            throw $refused;
+        }
+
+        if ($result->state === OperationState::RUNNING || $result->state === OperationState::PENDING) {
+            throw new Transient(Transient::UNKNOWN, 'Another worker is posting this payment right now.', null, false);
+        }
+
+        // The window has passed and the payment still cannot be told apart from another: a person decides.
+        if ($doubt !== null) {
+            throw $this->ambiguous($order, $invoice, $doubt);
+        }
+
+        throw new InDoubt('Whether Fakturoid recorded the payment is not known yet; it is looked up on the invoice before anything is sent again.');
+    }
+
+    /** The reference of a capture's Fakturoid payment (`fakturoid/payment/payment_fact/<fact ref>`). */
+    public function query(Connection $connection, string $factRef): ReferenceQuery
+    {
+        return new ReferenceQuery('fakturoid', self::ENTITY, self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
+    }
+
+    /** @return array{payment_id: int, adopted: bool} */
+    private function finish(Connection $connection, Capture $capture, int $paymentId, bool $adopted): array
+    {
+        $this->references->attach(new ReferenceBinding($this->query($connection, $capture->factRef), (string) $paymentId, ['event_id' => $capture->eventId]));
+
+        return ['payment_id' => $paymentId, 'adopted' => $adopted];
+    }
+
+    /**
+     * @param list<array<string, mixed>>|null $doubt set to the candidates when they cannot be told apart after the window
+     */
+    private function recover(Connection $connection, FakturoidClient $client, int $invoiceId, int $amount, string $paidOn, OperationContext $context, ?array &$doubt): Recovery
+    {
+        try {
+            $candidates = $this->candidates($connection, $client, $invoiceId, $amount, $paidOn);
+        } catch (FakturoidException $e) {
+            return Recovery::inconclusive($e->errorCode);
+        }
+
+        $since = $context->createdAt === null ? null : $context->createdAt->getTimestamp() - 60;
+        $created = static fn (array $p): ?int => is_string($p['created_at'] ?? null) && strtotime($p['created_at']) !== false ? strtotime($p['created_at']) : null;
+        $sent = $context->lastDispatchedAt ?? $context->createdAt;
+        $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+        $passed = $sent === null || $this->clock->now()->getTimestamp() - $sent->getTimestamp() > $margin;
+        $until = $sent === null ? null : $sent->getTimestamp() + $margin;
+        $inWindow = array_values(array_filter($candidates, static fn (array $p) => $created($p) !== null
+            && ($since === null || $created($p) >= $since) && ($until === null || $created($p) <= $until)));
+        // Without created_at, or recorded after our write could have landed: not ours for sure, so never absent either.
+        $unknown = array_values(array_filter($candidates, static fn (array $p) => $created($p) === null || ($until !== null && $created($p) > $until)));
+
+        // Our write may still land until the window ends: a lone equal payment before then may be someone else's.
+        if (!$passed) {
+            return Recovery::inconclusive('the payment may still be in flight');
+        }
+
+        if (count($inWindow) === 1 && $unknown === []) {
+            return Recovery::found(['id' => (int) $inWindow[0]['id'], 'adopted' => true]);
+        }
+
+        if ($inWindow === [] && $unknown === []) {
+            return Recovery::absent();
+        }
+
+        $doubt = [...$inWindow, ...$unknown];
+
+        return Recovery::inconclusive('IN_DOUBT_AMBIGUOUS: the payment cannot be told apart from another of the same amount and date');
+    }
+
+    /**
+     * Payments on the invoice of the amount and date that no intent holds, by id.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function candidates(Connection $connection, FakturoidClient $client, int $invoiceId, int $amount, string $paidOn): array
+    {
+        $invoice = $client->get("invoices/{$invoiceId}.json")->data;
+        $currency = is_string($invoice['currency'] ?? null) ? strtoupper($invoice['currency']) : '';
+        $bound = $this->intents->boundPayments($connection->id(), $invoiceId);
+        $payments = array_values(array_filter((array) ($invoice['payments'] ?? []), static fn ($p) => is_array($p)
+            && (int) ($p['id'] ?? 0) > 0 && !in_array((int) $p['id'], $bound, true) && ($p['paid_on'] ?? null) === $paidOn
+            && Decimal::minor($p['amount'] ?? null, $currency) === $amount));
+        usort($payments, static fn (array $a, array $b) => (int) $a['id'] <=> (int) $b['id']);
+
+        return $payments;
+    }
+
+    /** @param list<array<string, mixed>> $candidates */
+    private function ambiguous(OrderSnapshot $order, IssuedInvoice $invoice, array $candidates): ReviewRequired
+    {
+        $ids = array_map(static fn (array $p) => (int) $p['id'], array_slice($candidates, 0, 20));
+
+        return new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, count($candidates) . " payments of the same amount and date on Fakturoid invoice {$invoice->number} cannot be told apart from this capture's; none was adopted.",
+            SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'payment_ids' => $ids]);
+    }
+}

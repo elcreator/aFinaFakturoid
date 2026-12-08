@@ -62,6 +62,17 @@ All notable changes to this package are recorded here. The format follows
   rates; a tax scenario may not be OSS and reverse charge at once.
 - `FakeFakturoid` computes invoice totals by `vat_price_mode`, the account's VAT mode and reverse charge, and keeps
   the tax, `client_*`, note and number format fields of an invoice.
+- Issuing invoices and posting payments (FK05). A `payments.v1` consumer per connection (and `orders.v1` under the
+  `on_status` trigger) with the package's minimisation allowlist; `invoice.create` through aFina's OperationRunner
+  with adoption by `custom_id`; `payment.create` per capture, sharing what is left of its Finance payment after refunds (an attempt never sent and refunded in full is voided), dated by the capture in `fakturoid.timezone`, with the
+  payment intent stored before sending; the loop rules (own events, Fakturoid captures, intents, one document per
+  order); deposits and partial payments wait for the full payment (captures net of refunds, every Finance page; without Finance only
+  the capture's own amount counts); a view without `allocations` is a minimisation error, only an empty list a
+  payment of no order; a capture without `fact_id` keyed by its event id, a long key bounded by a hash, never cut; an allocation the view stripped is a minimisation error; claims of one Finance payment serialised by a named lock (`fakturoid_locks`) and summed across connections, an attempt known not sent re-claimed at what is left; the route pinned before the invoice is created; a missing route pin restored for an existing invoice, a conflicting one reviewed (`ROUTE_PIN_CONFLICT`); the first PDF read before the document is recorded and committed with it; payments wait for a pending PDF (`AWAITING_PDF`) until the job stores it or gives up; an incomplete Finance read posts nothing; each order of a multi-order payment on its own (a permanent failure is a review on its order, the event parks on the waiting ones); a lost create decided only after the send window; a lost payment adopted only when exactly one candidate
+  is ours once the send window has passed, else `IN_DOUBT_AMBIGUOUS`; the invoice recorded in aFina's legal documents (K44) from what Fakturoid
+  issued, with its PDF as issued (the job `fakturoid.pdf`, queued before the order points to the document);
+  `fakturoid:invoice <order> --reason=` for the manual trigger. New codes and reviews with English remedies.
+- Fake switches `vat_per_rate_summary` and `pdf_marks_paid`.
 
 ### Changed
 

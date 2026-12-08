@@ -104,6 +104,12 @@ final class ReviewQueue
     }
 
     /** The open item of a connection, code and subject, if any. */
+    /** Whether an item of the code was ever raised on the subject, open, resolved or dismissed. */
+    public function exists(string $connectionId, string $code, string $subjectKey): bool
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)->exists();
+    }
+
     public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {
         $row = $this->openQuery($connectionId, $code, $subjectKey)->first();

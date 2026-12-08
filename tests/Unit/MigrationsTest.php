@@ -43,6 +43,8 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100002_add_fakturoid_quota_warned_on.php',
         '2026_12_08_100003_create_fakturoid_oauth_states.php',
         '2026_12_08_100004_drop_fakturoid_oauth_states.php',
+        '2026_12_08_100005_add_fakturoid_payment_intents_finance_payment.php',
+        '2026_12_08_100006_create_fakturoid_locks.php',
     ]);
 
     ($this->migration)()->up();
@@ -61,6 +63,31 @@ it('ships the table migration and the quota warning day, and creates the four §
             'id', 'connection_id', 'environment', 'document_id', 'amount_minor', 'currency', 'paid_on', 'fact_ref', 'operation_key',
             'payment_id', 'status', 'created_at', 'updated_at',
         ]);
+});
+
+it('creates the named lock table, harmlessly twice and reversibly', function () {
+    $locks = fn () => require fakturoidPath('database/migrations/2026_12_08_100006_create_fakturoid_locks.php');
+
+    $locks()->up();
+    $locks()->up();
+    $columns = Schema::getColumnListing('fakturoid_locks');
+    $locks()->down();
+
+    expect($columns)->toEqualCanonicalizing(['name', 'created_at'])
+        ->and(Schema::hasTable('fakturoid_locks'))->toBeFalse();
+});
+
+it('adds the Finance payment to payment intents, harmlessly twice and reversibly', function () {
+    $finance = fn () => require fakturoidPath('database/migrations/2026_12_08_100005_add_fakturoid_payment_intents_finance_payment.php');
+    ($this->migration)()->up();
+
+    $finance()->up();
+    $finance()->up();
+    $added = Schema::hasColumn('fakturoid_payment_intents', 'finance_payment_id');
+    $finance()->down();
+
+    expect($added)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_payment_intents', 'finance_payment_id'))->toBeFalse();
 });
 
 it('adds the warning day and the estimate columns to the quota table, harmlessly twice and reversibly', function () {

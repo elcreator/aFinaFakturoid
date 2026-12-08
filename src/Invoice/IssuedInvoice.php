@@ -1,0 +1,93 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Invoice;
+
+use Elcreator\aFinaFakturoid\Support\Decimal;
+
+/**
+ * An invoice as Fakturoid issued it, reduced to what the package keeps (the operation result, the reference's
+ * metadata) and writes to K44: ids, the number, totals and the legal dates. No buyer data, no lines.
+ */
+final readonly class IssuedInvoice
+{
+    public function __construct(
+        public int $id,
+        public string $number,
+        public string $status,
+        public string $currency,
+        public ?int $totalMinor,
+        public ?int $subtotalMinor,
+        public ?string $issuedOn,
+        public ?string $taxableOn,
+        public ?string $dueOn,
+        public ?string $numberFormatId,
+        public bool $adopted = false,
+        public ?string $createdAt = null,
+        public ?string $exchangeRate = null,
+    ) {
+    }
+
+    /** @param array<string, mixed> $invoice an invoice of the API */
+    public static function fromApi(array $invoice, string $currency, bool $adopted = false): self
+    {
+        $currency = is_string($invoice['currency'] ?? null) && $invoice['currency'] !== '' ? strtoupper($invoice['currency']) : $currency;
+        $date = static fn (string $key): ?string => is_string($invoice[$key] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $invoice[$key]) === 1 ? $invoice[$key] : null;
+
+        return new self(
+            (int) ($invoice['id'] ?? 0),
+            is_scalar($invoice['number'] ?? null) ? (string) $invoice['number'] : '',
+            is_string($invoice['status'] ?? null) ? $invoice['status'] : 'open',
+            $currency,
+            Decimal::minor($invoice['total'] ?? null, $currency),
+            Decimal::minor($invoice['subtotal'] ?? null, $currency),
+            $date('issued_on'),
+            $date('taxable_fulfillment_due'),
+            $date('due_on'),
+            is_scalar($invoice['number_format_id'] ?? null) && (string) $invoice['number_format_id'] !== '' ? (string) $invoice['number_format_id'] : null,
+            $adopted,
+            is_string($invoice['created_at'] ?? null) ? $invoice['created_at'] : null,
+            self::rate($invoice['exchange_rate'] ?? null),
+        );
+    }
+
+    /** @return array<string, mixed> */
+    public function toArray(): array
+    {
+        return [
+            'id' => $this->id,
+            'number' => $this->number,
+            'status' => $this->status,
+            'currency' => $this->currency,
+            'total_minor' => $this->totalMinor,
+            'subtotal_minor' => $this->subtotalMinor,
+            'issued_on' => $this->issuedOn,
+            'taxable_fulfillment_due' => $this->taxableOn,
+            'due_on' => $this->dueOn,
+            'number_format_id' => $this->numberFormatId,
+            'adopted' => $this->adopted,
+            'created_at' => $this->createdAt,
+            'exchange_rate' => $this->exchangeRate,
+        ];
+    }
+
+    /** @param array<string, mixed> $data toArray() output */
+    public static function fromArray(array $data): self
+    {
+        $int = static fn (string $k): ?int => is_int($data[$k] ?? null) ? $data[$k] : null;
+        $string = static fn (string $k): ?string => is_string($data[$k] ?? null) ? $data[$k] : null;
+
+        return new self((int) ($data['id'] ?? 0), (string) ($data['number'] ?? ''), (string) ($data['status'] ?? 'open'), (string) ($data['currency'] ?? ''),
+            $int('total_minor'), $int('subtotal_minor'), $string('issued_on'), $string('taxable_fulfillment_due'), $string('due_on'),
+            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'));
+    }
+
+    /** The invoice's exchange rate as a plain decimal string, null when absent or unreadable. */
+    private static function rate(mixed $rate): ?string
+    {
+        $text = is_float($rate) ? rtrim(rtrim(number_format($rate, 10, '.', ''), '0'), '.') : (is_scalar($rate) ? trim((string) $rate) : '');
+
+        return preg_match('~^\d{1,12}(\.\d{1,10})?$~', $text) === 1 ? $text : null;
+    }
+}

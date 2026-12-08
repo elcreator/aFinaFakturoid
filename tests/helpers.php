@@ -483,7 +483,7 @@ function fakturoidLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 /**
  * An order snapshot of the suite's source. Keys: localId, environment, customerId, guestIdentity, currency, lang,
  * domain, customer (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod, total (minor), totals
- * (OrderTotals|null), deliveryRequired, shipping (array), createdAt.
+ * (OrderTotals|null), deliveryRequired, shipping (array), createdAt, status, deleted.
  */
 function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
 {
@@ -499,14 +499,14 @@ function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         $o['guestIdentity'] ?? null,
         [],
         $o['shipping'] ?? [],
-        1,
+        $o['status'] ?? 1,
         1,
         $o['createdAt'] ?? '2026-12-08T09:00:00Z',
         '2026-12-08T09:00:00Z',
         $currency,
         new \Elcreator\aFina\Events\Money($o['total'] ?? 10000, $currency),
         $o['lines'] ?? [fakturoidLine(['currency' => $currency])],
-        false,
+        $o['deleted'] ?? false,
         $o['reference'] ?? 'DEMO-1001',
         $o['totals'] ?? null,
         array_key_exists('customer', $o) ? $o['customer'] : fakturoidCustomer(),
@@ -527,4 +527,133 @@ function fakturoidMapping(\Elcreator\aFina\Connections\Connection $connection, s
     $current = $repo->getExact(new \Elcreator\aFina\Mappings\MappingQuery($domain, $key, $connection->id(), $connection->environment()));
 
     return $repo->put(new \Elcreator\aFina\Mappings\MappingChange($domain, $key, $value, $connection->id(), $connection->environment(), '', $current?->revision, $managedBy));
+}
+
+// ---- Issuing invoices and payments (FK05) ---------------------------------------------------------------------
+
+/** An order port over an array of snapshots, keyed by local id. */
+final class FakturoidTestOrders implements \Elcreator\aFina\Commerce\OrderProviderInterface
+{
+    /** @var array<string, \Elcreator\aFina\Commerce\OrderSnapshot> */
+    public array $orders = [];
+
+    public function put(\Elcreator\aFina\Commerce\OrderSnapshot $order): \Elcreator\aFina\Commerce\OrderSnapshot
+    {
+        return $this->orders[$order->localId] = $order;
+    }
+
+    public function get(string $localId): \Elcreator\aFina\Commerce\OrderSnapshot
+    {
+        return $this->orders[$localId] ?? throw new \Elcreator\aFina\Commerce\NotFoundException("Order {$localId} not found.");
+    }
+}
+
+/**
+ * Everything FK05 needs on the current container (fakturoidBoot() first): the connection services, the kernel's
+ * documents on temporary disks, its outbox, task queue and Finance-less payment queries, an order port, and the
+ * package's exporter and delivery with the fake's clock. `finance` replaces the order's Finance payments.
+ *
+ * @return array<string, mixed>
+ */
+function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], string $slug = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT, string $environment = 'live'): array
+{
+    $app = Container::getInstance();
+    $s = fakturoidServices($fake, $package);
+    $s['connection'] = $s['repo']->find('fakturoid', $slug, $environment) ?? fakturoidConnection($s, ['account_slug' => $slug], null, $environment);
+    $s['client'] = $s['clients']->forConnection($s['connection']);
+
+    $root = fakturoidTempDir('disks');
+    $app['config']->set('filesystems.disks', [
+        'storage' => ['driver' => 'local', 'root' => $root . '/storage'],
+        'public' => ['driver' => 'local', 'root' => $root . '/public', 'visibility' => 'public', 'url' => '/assets'],
+    ]);
+    $app->instance('filesystem', new \Illuminate\Filesystem\FilesystemManager($app));
+    $documents = (require FAKTUROID_AFINA_PATH . '/config/aFina.php')['documents'];
+    $s['subscriptions'] = new \Elcreator\aFina\Events\SubscriptionRegistry();
+    $s['publisher'] = new \Elcreator\aFina\Outbox\OutboxPublisher($s['subscriptions'], 'local');
+    $s['files'] = \Elcreator\aFina\Documents\DocumentFiles::fromSettings($documents);
+    $s['queries'] = new \Elcreator\aFina\Documents\DocumentQueries();
+    $s['registry'] = new \Elcreator\aFina\Documents\DocumentRegistry($s['publisher'], \Elcreator\aFina\Documents\DocumentRetention::fromSettings($documents), $s['queries']);
+    $s['jobs'] = new \Elcreator\aFina\Jobs\JobHandlerRegistry();
+    $s['queue'] = new \Elcreator\aFina\Jobs\DatabaseTaskQueue($s['jobs']);
+    $s['orders'] = new FakturoidTestOrders();
+    $s['clock'] = $s['quota']->clock();
+    $s['references'] = new \Elcreator\aFina\References\ExternalReferenceRepository();
+    $s['runner'] = new \Elcreator\aFina\Operations\DatabaseOperationRunner();
+    $s['reviews'] = new \Elcreator\aFinaFakturoid\Review\ReviewQueue();
+    $s['intents'] = new \Elcreator\aFinaFakturoid\Payments\PaymentIntents();
+    $s['orderRefs'] = new \Elcreator\aFinaFakturoid\Export\OrderReferences($s['references']);
+    $mappings = new \Elcreator\aFinaFakturoid\Mappings\FakturoidMappings(new \Elcreator\aFina\Mappings\MappingRepository(), $s['settings']);
+    $s['router'] = new \Elcreator\aFinaFakturoid\Routing\Router($s['connections'], $s['references'], $s['settings']);
+    $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews']);
+    $s['poster'] = new \Elcreator\aFinaFakturoid\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);
+    $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock']);
+    $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
+    $holder = new \ArrayObject(['finance' => []]);
+    $s['financeHolder'] = $holder;
+    $s['exporter'] = new \Elcreator\aFinaFakturoid\Export\InvoiceExporter(
+        $s['router'],
+        new \Elcreator\aFinaFakturoid\Subjects\SubjectResolver($s['references'], $s['runner'], $mappings, $s['settings'], $s['clock']),
+        new \Elcreator\aFinaFakturoid\Items\LineItems($mappings, $s['settings']),
+        new \Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder(new \Elcreator\aFinaFakturoid\Tax\TaxResolver($mappings, $s['settings']), $mappings, $s['settings']),
+        $s['issuer'],
+        $s['orderRefs'],
+        $s['recorder'],
+        $s['poster'],
+        $s['settings'],
+        $s['clock'],
+        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'],
+    );
+    $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings']);
+    $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB, $s['pdfJob']);
+
+    return $s;
+}
+
+/**
+ * A PaymentCaptured as aFina delivers it to `payments.v1` (the package's allowlist applied). Keys: source,
+ * entityId, orderId, orderSource, amount (minor), currency, ledgerKind, provider, providerRef, factId, methodCode,
+ * capturedAt, occurredAt, allocations (list of [source, id, amount|null]), environment, eventId.
+ */
+function fakturoidCaptured(array $o = []): \Elcreator\aFina\Events\IntegrationEvent
+{
+    $amount = $o['amount'] ?? 12100;
+    $allocations = array_map(static fn (array $a) => array_filter(['commerce_source' => $a[0], 'order_local_id' => $a[1], 'amount_minor' => $a[2] ?? null], static fn ($v) => $v !== null),
+        $o['allocations'] ?? [[$o['orderSource'] ?? FAKTUROID_TEST_SOURCE, $o['orderId'] ?? '1001', $amount]]);
+    $payload = array_filter([
+        'amount_minor' => $amount,
+        'currency' => $o['currency'] ?? 'CZK',
+        'ledger_kind' => $o['ledgerKind'] ?? 'final',
+        'provider' => $o['provider'] ?? 'card',
+        'provider_ref' => array_key_exists('providerRef', $o) ? $o['providerRef'] : 'ch_' . substr(md5((string) ($o['factId'] ?? $o['eventId'] ?? $amount)), 0, 10),
+        'fact_id' => array_key_exists('factId', $o) ? $o['factId'] : 'fact-' . substr(md5((string) ($o['eventId'] ?? $amount)), 0, 12),
+        'method_code' => $o['methodCode'] ?? 'card',
+        'captured_at' => $o['capturedAt'] ?? '2026-12-08T09:30:00.000Z',
+        'environment' => $o['environment'] ?? 'live',
+        'allocations' => $allocations,
+    ], static fn ($v) => $v !== null);
+
+    return new \Elcreator\aFina\Events\IntegrationEvent(
+        $o['eventId'] ?? \Illuminate\Support\Str::uuid()->toString(),
+        'PaymentCaptured',
+        1,
+        $o['source'] ?? 'afina',
+        'payment',
+        $o['entityId'] ?? '0192a4f0-7c1e-7d3a-9b1e-' . str_pad(substr(md5((string) ($o['factId'] ?? $amount)), 0, 12), 12, '0'),
+        null,
+        $o['occurredAt'] ?? '2026-12-08T09:30:00.000Z',
+        '2026-12-08T09:30:00.000Z',
+        \Illuminate\Support\Str::uuid()->toString(),
+        null,
+        $payload,
+    );
+}
+
+/** A Finance payment record of the suite's order. */
+function fakturoidFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'CZK', string $orderId = '1001', int $refunded = 0): \Elcreator\aFina\Finance\Payments\PaymentRecord
+{
+    return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'live', FAKTUROID_TEST_SOURCE, 'order', $orderId, $captured, $currency,
+        $refunded > 0 ? 'partially_refunded' : 'captured', $captured, $refunded, null);
 }

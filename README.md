@@ -130,6 +130,8 @@ and would hide this one.
 - `php artisan fakturoid:doctor [<connection id or slug>]`: tests one or every Fakturoid connection and prints the
   check's steps and codes, the plan, the quota (used, limit, the estimate of orders left, the poll interval), the
   environment and aFina's redirect URL to register in the Fakturoid OAuth app.
+- `php artisan fakturoid:invoice <order> --reason="…"`: issues the invoice of an order now in its routed connection
+  (the manual trigger; see [Issuing invoices and payments](#issuing-invoices-and-payments)).
 
 ## Plans and quotas
 
@@ -294,3 +296,64 @@ The result is checked again: `custom_id`, `subject_id`, `currency`, `document_ty
 `variable_symbol`, the tax treatment and `exchange_rate` unchanged (`vat_price_mode`, `oss`, `transferred_tax_liability`, `supply_code`,
 each line's rate; an added line only at a rate the invoice already has, or 0 under reverse charge), and the same total. Otherwise the order is refused
 (`PAYLOAD_HOOK_INVALID`).
+
+## Issuing invoices and payments
+
+Each Fakturoid connection that is not disabled has a consumer of aFina's payment events,
+`afinafakturoid/<connection>/payments.v1`, and under the `on_status` trigger one of order events,
+`…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id
+(`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order (an empty `allocations`) is
+acknowledged and skipped. A policy of your own must allow `/allocations` whole: aFina drops an empty list allowed
+only by its members, and a view without `allocations`, or with an allocation missing a member, fails with
+`MINIMISATION_POLICY_MISSING` rather than losing an invoice. The order itself is always read through aFina's order port, never from the event. A capture without a
+`fact_id` is keyed by its event id; a key longer than 191 characters keeps its start and a SHA-256 of the whole.
+
+- **Trigger** (`invoice.trigger`): `on_payment` (default) issues the invoice when a capture by another provider than
+  Fakturoid makes the captures of the order cover its total. The captures are summed from aFina Finance (every
+  page, up to 5000 records; past that the invoice waits), each less its refunds; without Finance only the amount the capture allocates to the order counts, whatever its
+  `ledger_kind`. A deposit never issues it; deposits and partial payments wait (`AWAITING_FULL_PAYMENT`) and are posted on the invoice once the
+  final payment issued it. In a payment of several orders each order goes on its own: the ready ones are issued
+  and paid, one that fails for good gets a review on its own order (with the failure's code), and the event waits
+  for the others; it fails only when none is left waiting.
+  The order's route is pinned to the connection before its first invoice is created; an invoice found without the
+  pin pins it, and a pin to another connection is the review `ROUTE_PIN_CONFLICT` (nothing is issued).
+  `on_status` issues it when the order reaches one of `invoice.supply_statuses` (the shop's status codes).
+  `manual`: `php artisan fakturoid:invoice <order> --reason="…"`. Under `on_status` and `manual` a capture waits
+  for the invoice (`AWAITING_INVOICE`); pick an `invoice.taxable_date` the trigger provides (`payment_date` needs
+  a payment).
+- **One invoice per order and connection.** `invoice.create` runs through aFina's operations: before creating, the
+  package looks for an invoice with the order's `custom_id` and adopts it; several are the review
+  `IN_DOUBT_AMBIGUOUS`. An answer lost after sending is looked up the same way before anything is sent again,
+  once the send window has passed (a send may still land): one invoice adopts it, several are `IN_DOUBT_AMBIGUOUS`.
+- **Payments.** Each capture becomes one Fakturoid payment: the amount allocated to the order, at most what is left
+  of its Finance payment (captured less refunded, less what its other captures already claimed). A capture with
+  nothing left posts nothing (receipt `payment_skipped: refunded`); captures of one Finance payment, in any connection,
+  are claimed one at a time under a named lock (`fakturoid_locks`), and an attempt known not to have been sent
+  (refused, never sent, or proven absent) is lowered to what is left first (as a new operation when the amount
+  changes) or voided; a refund after posting is left to a later release (FK09). The amount of the first attempt is kept for retries and recovery: a capture with an attempt on
+  record is always looked up first, and an attempt proven never sent whose capture is refunded in full by then is
+  voided instead of sent; `paid_on` the capture's date in `fakturoid.timezone`,
+  `send_thank_you_email` from `payments.thank_you_email`. The payment intent
+  is stored before sending, so the package never takes its own payment for a new one later. A capture in another
+  currency than the invoice is refused (`CURRENCY_MISMATCH`). After a lost answer nothing is decided until the send
+  window has passed, as the write may still land; then the payment is adopted only when exactly one unclaimed payment
+  of the same amount and date, created within the window, is on the invoice; several, or one without `created_at`,
+  are the review `IN_DOUBT_AMBIGUOUS`. On an invoice that
+  is already paid the one unclaimed payment of the same amount and date is adopted; several are
+  `IN_DOUBT_AMBIGUOUS`, none is the review `ALREADY_PAID`.
+- **Loops.** The package ignores its own events and captures whose provider is Fakturoid (those come from
+  Fakturoid's side), and issues no invoice for an order that has a Fakturoid proforma (review `PROFORMA_OPEN`).
+- **Legal record.** The invoice is recorded in aFina's legal documents with what Fakturoid issued: number, number
+  format, dates in `fakturoid.timezone`, Fakturoid's totals, the order and every payment as links. Its PDF is
+  fetched right after issuing, before any payment is posted, and kept as the legal original; for a Slovak account
+  and a company buyer it is kept as a visual copy, since Peppol may make the UBL the original. The PDF is
+  read before the document is recorded (recording wakes the order's parked payments), and the document, the PDF or
+  else the job `fakturoid.pdf`, and the order's reference are committed together. When the first download fails or
+  Fakturoid is still rendering, the job asks again later. Meanwhile payments of the invoice wait
+  (`AWAITING_PDF`), so the PDF kept is the invoice as issued; the job wakes them when it stores the PDF. Payments
+  cannot wait for ever: if the job gives up, it raises the review `PDF_NOT_READY` (it stays open) and the payments
+  are posted without the PDF. A redelivery that finds the document without a file and no such review queues the
+  job again.
+- A refused order (deleted, cancelled per `orders.cancelled_statuses`, unknown, another environment) fails its
+  delivery with a remedy. When Fakturoid's total differs from the order's (its VAT rounding), the delivery's receipt
+  shows `drift_minor`; the issued invoice is never changed.
