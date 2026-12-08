@@ -22,6 +22,9 @@ final class ReviewRequired extends FakturoidException
     public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
     public const PDF_NOT_READY = 'PDF_NOT_READY';
     public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
+    public const PAYMENT_REMOVED = 'PAYMENT_REMOVED';
+    public const PAYMENT_CHANGED = 'PAYMENT_CHANGED';
+    public const POSSIBLE_DUPLICATE_PAYMENT = 'POSSIBLE_DUPLICATE_PAYMENT';
 
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)

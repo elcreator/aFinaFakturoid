@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * The package's own payments posted to Fakturoid, recorded before they are sent (spec §4.2 rule 3, table
- * `fakturoid_payment_intents`). The inbound side (FK06, FK08) asks own() before it captures a Fakturoid payment:
+ * `fakturoid_payment_intents`). The inbound side (FK06: classify(), FK08) asks before it captures a Fakturoid payment:
  * a payment whose id is bound to an intent, or that matches a pending intent of the same document by amount,
  * currency and `paid_on`, is the package's own and is never captured. bind() and own() take the intent rows under a
  * lock, so an answer to `payment.create` cannot slip between the inbound check and its capture.
@@ -207,6 +207,84 @@ final class PaymentIntents
             $db->table(self::TABLE)->where('id', $match->id)->update(['payment_id' => $paymentId, 'status' => self::POSTED, 'updated_at' => Carbon::now()]);
 
             return true;
+        });
+    }
+
+    /**
+     * Sorts the payments Fakturoid lists on a document (inbound sync, rule 3) under the lock of the document's intent
+     * rows, and binds what is the package's own:
+     *
+     * - a payment bound to an intent is `own`; `changed` when its amount or `paid_on` is no longer the intent's;
+     * - the other payments and the pending unbound intents are grouped by amount, currency and `paid_on`: a group
+     *   with no more payments than intents is bound pair by pair, oldest first (`own`); one without intents is
+     *   `foreign`; one with more payments than intents cannot be told apart and is `ambiguous`, nothing bound;
+     * - a payment without a readable amount is `ambiguous`;
+     * - `removed`: payments bound to intents that the document no longer lists.
+     *
+     * @param list<array{id: int, amount_minor: ?int, paid_on: ?string}> $payments
+     * @return array{own: list<int>, foreign: list<int>, ambiguous: list<int>, changed: list<int>, removed: list<int>}
+     */
+    public function classify(string $connectionId, int $documentId, string $currency, array $payments): array
+    {
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($connectionId, $documentId, $currency, $payments): array {
+            $rows = $db->table(self::TABLE)->where('connection_id', $connectionId)->where('document_id', $documentId)->lockForUpdate()->orderBy('id')->get();
+            $bound = [];
+
+            foreach ($rows as $row) {
+                if ($row->payment_id !== null) {
+                    $bound[(int) $row->payment_id] = $row;
+                }
+            }
+
+            $out = ['own' => [], 'foreign' => [], 'ambiguous' => [], 'changed' => [], 'removed' => []];
+            $listed = [];
+            $groups = [];
+            usort($payments, static fn (array $a, array $b) => $a['id'] <=> $b['id']);
+
+            foreach ($payments as $payment) {
+                $listed[] = $payment['id'];
+
+                if (isset($bound[$payment['id']])) {
+                    $row = $bound[$payment['id']];
+                    $out['own'][] = $payment['id'];
+
+                    if ($payment['amount_minor'] !== (int) $row->amount_minor || $payment['paid_on'] !== substr((string) $row->paid_on, 0, 10)) {
+                        $out['changed'][] = $payment['id'];
+                    }
+                } elseif ($payment['amount_minor'] === null || $payment['paid_on'] === null) {
+                    $out['ambiguous'][] = $payment['id'];
+                } else {
+                    $groups[$payment['amount_minor'] . '|' . $payment['paid_on']][] = $payment['id'];
+                }
+            }
+
+            $now = Carbon::now();
+
+            foreach ($groups as $key => $ids) {
+                [$amount, $paidOn] = explode('|', $key, 2);
+                $intents = $rows->filter(static fn (object $r) => $r->status === self::PENDING && $r->payment_id === null && (int) $r->amount_minor === (int) $amount
+                    && strtoupper((string) $r->currency) === strtoupper($currency) && substr((string) $r->paid_on, 0, 10) === $paidOn)->values();
+
+                if ($intents->isEmpty()) {
+                    array_push($out['foreign'], ...$ids);
+                } elseif (count($ids) > $intents->count()) {
+                    array_push($out['ambiguous'], ...$ids);
+                } else {
+                    foreach ($ids as $i => $id) {
+                        $db->table(self::TABLE)->where('id', $intents[$i]->id)->update(['payment_id' => $id, 'status' => self::POSTED, 'updated_at' => $now]);
+                        $out['own'][] = $id;
+                    }
+                }
+            }
+
+            $out['removed'] = array_values(array_diff(array_keys($bound), $listed));
+
+            foreach ($out as $class => $ids) {
+                sort($ids);
+                $out[$class] = array_values($ids);
+            }
+
+            return $out;
         });
     }
 

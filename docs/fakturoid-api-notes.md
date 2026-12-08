@@ -15,9 +15,14 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 |---|---|---|---|---|
 | `client_empty_overrides` | on | Whether an empty string in a `client_*` field of an invoice overrides the subject's value (A.13) | `""` is ignored and the subject's value prints | `""` prints nothing |
 | `custom_id_unique` | off | Whether `custom_id` is unique per account (A.11) | Duplicates are accepted; lookups by `custom_id` can return several records | A second subject or invoice with the same `custom_id` is refused with 422 `errors.custom_id` |
+| `events_omit_related_objects` | off | Whether events name their document in `related_objects` (A.28) | Every event carries `[{type: Invoice, id}]` | No `related_objects`: the poller scans the invoice index instead |
 | `exchange_rate_autofill` | off | Whether the API fills `exchange_rate` itself for a foreign currency (A.17) | Missing rate is refused with 422 `errors.exchange_rate` | The fake fills a fixed rate (`FX_RATES`) |
+| `index_omits_payments` | off | Whether rows of `invoices.json` carry `payments` | The index rows carry them, so the poller syncs from the index | Only the detail has them: the poller queues `fakturoid.inbound` for a changed row |
+| `payments_keep_updated_at` | off | Whether a payment moves the invoice's `updated_at` | It does | It does not: `updated_since` misses payments, which only events and the daily reconcile find |
 | `pdf_marks_paid` | off | Whether the PDF of an invoice changes once it is paid (a paid stamp or the payment) | The PDF stays as issued | The bytes of a paid invoice's PDF differ |
 | `vat_per_rate_summary` | off | Whether Fakturoid rounds VAT per line or once per rate summary | VAT per line, as the package predicts | VAT per rate: the total can differ from the order's by a minor unit, which the package reports as `drift_minor` |
+| `webhook_retry_new_key` | off | Whether a retried webhook delivery keeps its `Idempotency-Key` (A.26) | The key stays, so the kernel's receipt drops the repeat | Each retry has a new key: the job's deduplication key `doc:<invoice id>` folds the repeats |
+| `webhooks_unapproved` | off | How Fakturoid answers webhook management for an OAuth app it has not approved (A.25) | Webhooks are allowed on paid plans | 403 `{"error": "forbidden"}` (assumed body), mapped to `POLICY_REFUSED` |
 
 ## Assumptions without a switch
 
@@ -72,6 +77,22 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | PDF as issued | The job `fakturoid.pdf` is queued before the order points to the document; the PDF is then fetched once, right after the invoice is created and before any payment is posted; after a 204 or an error, for a document recorded earlier, or on a redelivery that finds no file, only by the job, which may run after a payment and then keeps whatever Fakturoid serves as the original | Whether a payment changes the PDF is not documented (switch `pdf_marks_paid`) |
 | `exchange_rate` in the answer | Recorded in K44 as printed, source `fakturoid_invoice`, dated by `taxable_fulfillment_due` (else `issued_on`) | A fixed rate has no date of its own; K44 requires one |
 
+## Assumptions of inbound sync (FK06)
+
+| Topic | What the package and the fake do | Why |
+|---|---|---|
+| Webhook body | `{webhook_id, event_name, created_at, body}`; for every `invoice_*` event, payment events included, `body` is the invoice (its `id`; `invoice_id` is read first if present) | A.26 shows the envelope; the body of payment events is not documented |
+| Webhook authentication | The `auth_header` given at creation is sent as `Authorization`; nothing is signed and there is no signed time | A.25; so the kernel's replay window does not apply and the token is the only secret |
+| Retries | Up to 5 retries after a non-2xx answer (the fake stops after 6 tries) | A.26 |
+| Webhooks on Zdarma | 403 `upgrade_required` | Seen on a production account |
+| Installed events | §16.1 plus `invoice_sent`, so K44's delivery status follows a send from Fakturoid | `invoice_sent` is in A.26's list |
+| `sent_at`, `cancelled_at`, `uncollectible_at` | Field names of the invoice for a send, a cancellation and an uncollectible mark; `status` `sent`, `cancelled`, `uncollectible` | Not checked against the API reference; the package also takes `status=cancelled` alone |
+| Undoing a cancellation | The status returns to `paid`, `sent` or `open` and `cancelled_at` is cleared | Not documented |
+| `events/paid.json` | Lists `invoice_paid` events, oldest first, 40 a page, filtered by `since` on `created_at`; `related_objects` `[{type: "Invoice", id}]` | A.28 names the endpoint and `since`; the content is assumed |
+| Index order for `updated_since` | Oldest id first, 40 a page; the poller keeps one `updated_since` for the whole scan, goes on by page and moves the cursor to the newest `updated_at` seen only when the scan is complete, with 2 minutes of overlap | Ordering of the index is not documented (A.8) |
+| Removed invoice | A 404 on the detail | Not documented for deleted documents |
+| Payments by hand | Same shape as API payments, `created_at` included | Assumed |
+
 ## Assumptions of the connection (FK02)
 
 | Topic | What the package does | Why |
@@ -82,7 +103,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Token endpoint errors | Classified by the kernel: a 401, or `error` `invalid_grant`, `invalid_client`, `unauthorized_client` or `connection_revoked`, means "connect again" (`needs_reauth`); a 429 or a 5xx is retried later; other 4xx are client errors. An answer without `expires_in` counts as valid until refused (Fakturoid sends 7200) | The page documents no error bodies; these are OAuth2's (RFC 6749). The fake answers a refused code or refresh grant with 400 `invalid_grant` and a refused app with 401 `invalid_client` |
 | Redirect URL | aFina's OAuth callback (`…/modules/<md5 of "aFina">/oauth/callback` or `oauth.callback_url`); Fakturoid requires an exact match and refuses `localhost`, so a local site uses a nip.io host. The fake refuses a `localhost` redirect URL too | Documented |
 | Where the shop registers its OAuth app | The help texts point to Fakturoid's help "OAuth 2 pro tvůrce aplikací" | The exact menu path for an authorization code app is not verified; check on the test account (gate G4) |
-| Webhooks with the authorization code flow | Not used yet (FK06) | Webhook management through the API needs Fakturoid support's approval per app (A.25) |
+| Webhooks with the authorization code flow | `fakturoid:webhooks:install` tries; a 403 other than `upgrade_required` is read as "not approved" and the connection is polled | Webhook management through the API needs Fakturoid support's approval per app (A.25); the refusal body is not documented (switch `webhooks_unapproved`) |
 | Grant requests and the monthly quota | `oauth/token` is not counted in the package's monthly count | Not documented; Fakturoid's own `api_calls_used` corrects the count either way |
 | `plan` strings (A.40) | Read leniently ("Na každý den" → `na_kazdy_den`, any string with "test" → test account); unknown strings fall back to `api_calls_limit` (3,000, 20,000 and 10,000 name a plan, 1,500 does not) | The values are not documented |
 | Features of a developer test account | Assumed to have all features (webhooks, pairing, inventory, Peppol) | Not documented |
@@ -91,12 +112,15 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 ## Not served yet
 
-Added by later cards: webhooks and `events/paid.json` (FK06), `proforma_followup_document`, tax documents, final
+Added by later cards: `proforma_followup_document`, tax documents, final
 invoices and the bank pairing simulator (FK07, FK08), cancel rules, `fire.json`, corrections and payment removal
 (FK09). Subject updates (`PATCH subjects/{id}.json`) are not served: the package never changes a contact.
 
 ## Control endpoints of the HTTP mode
 
 `/__fake/health`, `/__fake/journal` (GET, DELETE), `/__fake/reset`, `/__fake/faults` (POST, DELETE),
-`/__fake/clock`, `/__fake/rate`, `/__fake/switches`, `/__fake/expire-tokens`, `/__fake/records`. They are not
-journaled and have no authentication: local and demo use only.
+`/__fake/clock`, `/__fake/rate`, `/__fake/switches`, `/__fake/expire-tokens`, `/__fake/records`,
+`/__fake/webhooks/deliveries` (GET; the token left out), `/__fake/webhooks/flush` (POST: sends the pending
+deliveries to their URLs) and `/__fake/merchant` (POST `{action, invoice_id, …}`: `pay`, `remove_payment`, `send`,
+`cancel`, `undo_cancel`, `uncollectible`, `edit`, `remove`). They are not journaled and have no authentication:
+local and demo use only.

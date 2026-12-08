@@ -24,7 +24,7 @@ use Psr\Log\LoggerInterface;
 final class FakturoidClients
 {
     /** Credential keys whose values are kept out of every message. */
-    private const SECRET_KEYS = ['client_id', 'client_secret', 'refresh_token', 'access_token', 'webhook_token'];
+    private const SECRET_KEYS = ['client_id', 'client_secret', 'refresh_token', 'access_token', 'webhook_token', 'webhook_token_next'];
 
     public function __construct(
         private readonly ConnectionRepository $connections,

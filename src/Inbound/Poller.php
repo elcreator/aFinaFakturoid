@@ -1,0 +1,261 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Inbound;
+
+use Elcreator\aFina\Checkpoints\Checkpoint;
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Checkpoints\CheckpointScope;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
+use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Support\Clock;
+
+/**
+ * Polls one connection (spec §16.2), on every plan: webhooks may be missing, unapproved or lost.
+ *
+ * 1. `events/paid.json?since=` (2 minutes of overlap): invoices the events name and the package issued get the job
+ *    `fakturoid.inbound`.
+ * 2. The invoice index `invoices.json?updated_since=` only when it can find something the events did not: events
+ *    without the invoice they are about, open proformas of the package, a scan left unfinished, or the daily
+ *    reconcile. Documents of the package are synced from the index rows (DocumentSync); rows without `payments`
+ *    get the job instead. At most PAGES_PER_RUN pages a run; the next tick goes on from the page it stopped at.
+ *
+ * The cursor (`afinafakturoid/<connection>/poll`, `invoices`) holds Fakturoid's own times, never local ones, and
+ * moves only after the jobs and syncs it stands for are committed; a run that finds the revision moved meanwhile
+ * leaves it alone. No database lock is held across a request. `next_at` sets the pace: the quota's interval while
+ * the package has open proformas and no webhook, else once a day.
+ */
+final class Poller
+{
+    public const CURSOR = 'invoices';
+
+    public const PAGES_PER_RUN = 5;
+
+    public const PAGE_SIZE = 40;
+
+    public const OVERLAP_SECONDS = 120;
+
+    public const DAY_MINUTES = 1440;
+
+    public function __construct(
+        private readonly FakturoidClients $clients,
+        private readonly CheckpointRepository $checkpoints,
+        private readonly InboundTargets $targets,
+        private readonly InboundQueue $queue,
+        private readonly DocumentSync $sync,
+        private readonly DocumentStates $states,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    public static function scope(Connection $connection): CheckpointScope
+    {
+        return new CheckpointScope('afinafakturoid/' . $connection->id() . '/poll', self::CURSOR, $connection->id(), '', $connection->environment());
+    }
+
+    /** Whether the connection is due: polled by this instance, and its `next_at` has come. */
+    public function due(Connection $connection): bool
+    {
+        if (!$connection->pollsLocally()) {
+            return false;
+        }
+
+        $next = self::time($this->checkpoints->get(self::scope($connection))?->cursor['next_at'] ?? null);
+
+        return $next === null || $next <= $this->clock->now();
+    }
+
+    /** @return array<string, mixed> what the run did */
+    public function run(Connection $connection): array
+    {
+        if (!$connection->pollsLocally()) {
+            return ['skipped' => 'polled_elsewhere'];
+        }
+
+        $scope = self::scope($connection);
+        $checkpoint = $this->checkpoints->get($scope);
+        $revision = $checkpoint?->revision ?? 0;
+        $now = $this->clock->now();
+        $start = self::format($now->modify('-1 day'));
+        $cursor = ($checkpoint?->cursor ?? []) + ['paid_since' => $start, 'updated_since' => $start, 'scan' => null, 'reconciled_at' => null];
+        $receipt = ['events' => 0, 'queued' => [], 'synced' => [], 'pages' => 0];
+
+        try {
+            $client = $this->clients->forConnection($connection);
+            [$cursor, $unnamed] = $this->paidEvents($connection, $client, $cursor, $receipt);
+            $reconcile = self::time($cursor['reconciled_at']) === null || self::time($cursor['reconciled_at']) <= $now->modify('-1 day');
+            $scan = $cursor['scan'] !== null || $unnamed || $reconcile || $this->states->openCount($connection->id(), 'proforma') > 0;
+
+            if ($scan) {
+                $cursor = $this->scan($connection, $client, $cursor, $receipt);
+            }
+        } catch (RateLimited $e) {
+            return $this->save($scope, $revision, fn (array $c) => ['next_at' => self::format($now->modify('+' . max(1, $e->retryAfterSeconds) . ' seconds'))] + $c, ['rate_limited' => $e->retryAfterSeconds] + $receipt);
+        } catch (ConnectionInactive $e) {
+            return ['skipped' => 'connection_' . $e->status] + $receipt;
+        }
+
+        // No lease API yet (KR-36): the owner is read again before the cursor moves.
+        if (!$this->clients->connections()->get($connection->id())->pollsLocally()) {
+            return ['skipped' => 'polled_elsewhere'] + $receipt;
+        }
+
+        $cursor['next_at'] = self::format($cursor['scan'] !== null ? $now->modify('+1 minute') : $now->modify('+' . $this->interval($connection) . ' minutes'));
+
+        return $this->save($scope, $revision, static fn () => $cursor, $receipt);
+    }
+
+    /** Minutes to the next poll: the quota's pace while proformas wait and no webhook tells, else a day. */
+    public function interval(Connection $connection): int
+    {
+        $hooked = is_array($connection->config()['webhook'] ?? null);
+
+        return !$hooked && $this->states->openCount($connection->id(), 'proforma') > 0
+            ? $this->clients->quota()->pollInterval($connection)
+            : self::DAY_MINUTES;
+    }
+
+    /**
+     * @param array<string, mixed> $cursor
+     * @param array<string, mixed> $receipt
+     * @return array{0: array<string, mixed>, 1: bool} the cursor, and whether some event did not name its invoice
+     */
+    private function paidEvents(Connection $connection, FakturoidClient $client, array $cursor, array &$receipt): array
+    {
+        $since = self::time($cursor['paid_since']) ?? $this->clock->now();
+        $latest = $since;
+        $ids = [];
+        $unnamed = false;
+
+        for ($page = 1; $page <= self::PAGES_PER_RUN; $page++) {
+            $events = $client->get('events/paid.json', ['since' => self::format($since->modify('-' . self::OVERLAP_SECONDS . ' seconds')), 'page' => $page])->data;
+            $events = is_array($events) ? array_values(array_filter($events, 'is_array')) : [];
+
+            foreach ($events as $event) {
+                $receipt['events']++;
+                $named = false;
+
+                foreach ((array) ($event['related_objects'] ?? []) as $related) {
+                    if (is_array($related) && ($related['type'] ?? null) === 'Invoice' && (int) ($related['id'] ?? 0) > 0) {
+                        $ids[] = (int) $related['id'];
+                        $named = true;
+                    }
+                }
+
+                $unnamed = $unnamed || !$named;
+                $at = self::time($event['created_at'] ?? null);
+                $latest = $at !== null && $at > $latest ? $at : $latest;
+            }
+
+            if (count($events) < self::PAGE_SIZE) {
+                break;
+            }
+        }
+
+        foreach ($this->targets->many($connection, $ids) as $invoiceId => $target) {
+            $this->queue->enqueue($connection, $invoiceId);
+            $receipt['queued'][] = $invoiceId;
+        }
+
+        $cursor['paid_since'] = self::format($latest);
+
+        return [$cursor, $unnamed];
+    }
+
+    /**
+     * @param array<string, mixed> $cursor
+     * @param array<string, mixed> $receipt
+     * @return array<string, mixed> the cursor
+     */
+    private function scan(Connection $connection, FakturoidClient $client, array $cursor, array &$receipt): array
+    {
+        $now = $this->clock->now();
+        $scan = is_array($cursor['scan']) ? $cursor['scan']
+            : ['since' => $cursor['updated_since'], 'page' => 1, 'max' => $cursor['updated_since'], 'reconcile' => self::time($cursor['reconciled_at']) === null || self::time($cursor['reconciled_at']) <= $now->modify('-1 day')];
+        $since = self::time($scan['since']) ?? $now;
+        $max = self::time($scan['max']) ?? $since;
+
+        for ($i = 0; $i < self::PAGES_PER_RUN; $i++) {
+            $rows = $client->get('invoices.json', ['updated_since' => self::format($since->modify('-' . self::OVERLAP_SECONDS . ' seconds')), 'page' => (int) $scan['page']])->data;
+            $rows = is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
+            $receipt['pages']++;
+            $targets = $this->targets->many($connection, array_map(static fn (array $r) => (int) ($r['id'] ?? 0), $rows));
+
+            foreach ($rows as $row) {
+                $at = self::time($row['updated_at'] ?? null);
+                $max = $at !== null && $at > $max ? $at : $max;
+                $target = $targets[(int) ($row['id'] ?? 0)] ?? null;
+
+                if ($target === null) {
+                    continue;
+                }
+
+                if (is_array($row['payments'] ?? null)) {
+                    $this->sync->apply($connection, $target, $row);
+                    $receipt['synced'][] = $target->invoiceId;
+                } elseif (($this->states->find($connection->id(), $target->invoiceId)['remote_updated_at'] ?? null) !== ($row['updated_at'] ?? null)) {
+                    $this->queue->enqueue($connection, $target->invoiceId);
+                    $receipt['queued'][] = $target->invoiceId;
+                }
+            }
+
+            if (count($rows) < self::PAGE_SIZE) {
+                $cursor['updated_since'] = self::format($max);
+                $cursor['scan'] = null;
+
+                if ($scan['reconcile']) {
+                    $cursor['reconciled_at'] = self::format($now);
+                }
+
+                return $cursor;
+            }
+
+            $scan['page'] = (int) $scan['page'] + 1;
+        }
+
+        $cursor['scan'] = ['max' => self::format($max)] + $scan;
+
+        return $cursor;
+    }
+
+    /**
+     * Saves the cursor when no other run moved it since it was read.
+     *
+     * @param \Closure(array<string, mixed>): array<string, mixed> $change
+     * @param array<string, mixed> $receipt
+     * @return array<string, mixed>
+     */
+    private function save(CheckpointScope $scope, int $revision, \Closure $change, array $receipt): array
+    {
+        $saved = true;
+        $this->checkpoints->locked($scope, function (Checkpoint $current) use ($revision, $change, &$saved): ?array {
+            if ($current->revision !== $revision) {
+                $saved = false;
+
+                return null;
+            }
+
+            return $change($current->cursor);
+        });
+
+        return $receipt + ['cursor_saved' => $saved];
+    }
+
+    private static function time(mixed $value): ?\DateTimeImmutable
+    {
+        if (!is_string($value) || $value === '' || strtotime($value) === false) {
+            return null;
+        }
+
+        return (new \DateTimeImmutable($value))->setTimezone(new \DateTimeZone('UTC'));
+    }
+
+    private static function format(\DateTimeImmutable $at): string
+    {
+        return $at->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d\TH:i:sP');
+    }
+}

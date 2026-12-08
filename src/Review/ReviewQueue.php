@@ -10,7 +10,6 @@ use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Http\Redactor;
 use Illuminate\Database\ConnectionInterface;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -48,26 +47,25 @@ final class ReviewQueue
         $now = Carbon::now();
         $json = json_encode(self::safeDetails($details), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
 
-        try {
-            $id = (int) $this->db()->table(self::TABLE)->insertGetId([
-                'connection_id' => $connectionId,
-                'environment' => $environment,
-                'code' => $code,
-                'subject_key' => $subjectKey,
-                'details' => $json,
-                'count' => 1,
-                'status' => ReviewItem::OPEN,
-                'open_marker' => true,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+        $open = $this->openQuery($connectionId, $code, $subjectKey);
 
-            return $this->find($id) ?? throw new \RuntimeException('The review item was not stored.');
-        } catch (UniqueConstraintViolationException) {
-            // Already open: count the repeat on that item.
+        // insertOrIgnore: a duplicate must not abort a caller's transaction on PostgreSQL (inbound sync raises inside one).
+        if ($this->db()->table(self::TABLE)->insertOrIgnore([
+            'connection_id' => $connectionId,
+            'environment' => $environment,
+            'code' => $code,
+            'subject_key' => $subjectKey,
+            'details' => $json,
+            'count' => 1,
+            'status' => ReviewItem::OPEN,
+            'open_marker' => true,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]) === 1) {
+            return self::hydrate($open->clone()->first() ?? throw new \RuntimeException('The review item was not stored.'));
         }
 
-        $open = $this->openQuery($connectionId, $code, $subjectKey);
+        // Already open: count the repeat on that item.
         $open->clone()->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
         $row = $open->first();
 

@@ -6,9 +6,11 @@ namespace Elcreator\aFinaFakturoid;
 
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
+use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
@@ -19,6 +21,7 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\Webhooks\WebhookRegistry;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnectionSource;
@@ -28,6 +31,9 @@ use Elcreator\aFinaFakturoid\Console\InvoiceCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsCheckCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsExportCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsImportCommand;
+use Elcreator\aFinaFakturoid\Console\PollCommand;
+use Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand;
+use Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand;
 use Elcreator\aFinaFakturoid\Delivery\Consumers;
 use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
@@ -37,6 +43,16 @@ use Elcreator\aFinaFakturoid\Export\OrderPayments;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
+use Elcreator\aFinaFakturoid\Inbound\DocumentStates;
+use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
+use Elcreator\aFinaFakturoid\Inbound\InboundJob;
+use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
+use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
+use Elcreator\aFinaFakturoid\Inbound\Poller;
+use Elcreator\aFinaFakturoid\Inbound\PollJob;
+use Elcreator\aFinaFakturoid\Inbound\WebhookProcessor;
+use Elcreator\aFinaFakturoid\Inbound\Webhooks;
+use Elcreator\aFinaFakturoid\Inbound\WebhookVerifier;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Items\LineItems;
@@ -61,7 +77,8 @@ use Illuminate\Contracts\Container\Container;
  * Registers aFinaFakturoid with Evolution CMS. The package works only through the aFina kernel: it boots without
  * Finance, without eMCP and without an order source, and does no network or database work while registering.
  * The connection kind is added to the kernel's sources when they are built, the consumers of every connection
- * when the subscription registry is, and the PDF job when the job registry is.
+ * when the subscription registry is, the PDF, inbound and poll jobs when the job registry is, and the webhook
+ * verifier when the webhook registry is. `fakturoid:poll` runs every minute from the CMS scheduler.
  */
 class aFinaFakturoidServiceProvider extends ServiceProvider
 {
@@ -126,10 +143,50 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
-            if (!$jobs->has(DocumentRecorder::JOB)) {
-                $jobs->register(DocumentRecorder::JOB, PdfFetchJob::class);
+            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class] as $type => $handler) {
+                if (!$jobs->has($type)) {
+                    $jobs->register($type, $handler);
+                }
             }
         });
+        $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
+            $webhooks->register(self::PROVIDER, new WebhookVerifier($app->make(ConnectionRepository::class)),
+                new WebhookProcessor($app->make(InboundTargets::class), $app->make(InboundQueue::class)));
+        });
+        $this->registerInbound();
+    }
+
+    /** Webhooks, polling and status sync (FK06): all lazy. */
+    private function registerInbound(): void
+    {
+        $this->app->singleton(InboundTargets::class, static fn ($app) => new InboundTargets($app->make(ExternalReferenceRepository::class)));
+        $this->app->singleton(InboundQueue::class, static fn ($app) => new InboundQueue($app->make(TaskQueue::class)));
+        $this->app->singleton(DocumentStates::class, static fn () => new DocumentStates());
+        $this->app->singleton(DocumentSync::class, static fn ($app) => new DocumentSync(
+            $app->make(DocumentRegistry::class),
+            $app->make(DocumentQueries::class),
+            $app->make(PaymentIntents::class),
+            $app->make(ReviewQueue::class),
+            $app->make(DocumentStates::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(InboundTargets::class),
+            $app->make(DocumentSync::class),
+        ));
+        $this->app->singleton(Poller::class, static fn ($app) => new Poller(
+            $app->make(FakturoidClients::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(InboundTargets::class),
+            $app->make(InboundQueue::class),
+            $app->make(DocumentSync::class),
+            $app->make(DocumentStates::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(PollJob::class, static fn ($app) => new PollJob($app->make(ConnectionRepository::class), $app->make(Poller::class)));
+        $this->app->singleton(Webhooks::class, static fn ($app) => new Webhooks($app->make(ConnectionRepository::class), $app->make(FakturoidClients::class), $app->make(Clock::class)));
     }
 
     /** Issuing invoices and posting payments (FK05): all lazy, nothing runs while the site boots. */
@@ -196,7 +253,9 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class]);
+        $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
+            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
+        Schedules::everyMinute($this->app, 'fakturoid:poll');
     }
 
     /** Runs $callback on the kernel singleton now if it exists, else as soon as it is first built. */

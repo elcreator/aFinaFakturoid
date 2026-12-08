@@ -124,7 +124,54 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\MappingsImportCommand::class,
         \Elcreator\aFinaFakturoid\Console\MappingsCheckCommand::class,
         \Elcreator\aFinaFakturoid\Console\InvoiceCommand::class,
+        \Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand::class,
+        \Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand::class,
+        \Elcreator\aFinaFakturoid\Console\PollCommand::class,
     ]);
+});
+
+it('schedules the poll tick every minute, once per schedule', function () {
+    // The Schedule builds its mutexes from the container; no-op ones do here.
+    $this->app->instance(\Illuminate\Console\Scheduling\EventMutex::class, new class () implements \Illuminate\Console\Scheduling\EventMutex {
+        public function create(\Illuminate\Console\Scheduling\Event $event): bool
+        {
+            return true;
+        }
+
+        public function exists(\Illuminate\Console\Scheduling\Event $event): bool
+        {
+            return false;
+        }
+
+        public function forget(\Illuminate\Console\Scheduling\Event $event): void
+        {
+        }
+    });
+    $this->app->instance(\Illuminate\Console\Scheduling\SchedulingMutex::class, new class () implements \Illuminate\Console\Scheduling\SchedulingMutex {
+        public function create(\Illuminate\Console\Scheduling\Event $event, \DateTimeInterface $time): bool
+        {
+            return true;
+        }
+
+        public function exists(\Illuminate\Console\Scheduling\Event $event, \DateTimeInterface $time): bool
+        {
+            return false;
+        }
+    });
+    $this->app->singleton(\Illuminate\Console\Scheduling\Schedule::class, static fn () => new \Illuminate\Console\Scheduling\Schedule('UTC'));
+    $provider = new class ($this->app) extends aFinaFakturoidServiceProvider {
+        public function commands($commands)
+        {
+        }
+    };
+
+    $provider->boot();
+    $provider->boot();
+    $events = array_values(array_filter($this->app->make(\Illuminate\Console\Scheduling\Schedule::class)->events(),
+        static fn ($e) => $e->description === 'fakturoid:poll'));
+
+    expect($events)->toHaveCount(1)
+        ->and($events[0]->expression)->toBe('* * * * *');
 });
 
 it('builds the routing, subject, line, mapping and review services from the kernel bindings', function () {

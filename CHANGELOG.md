@@ -73,6 +73,19 @@ All notable changes to this package are recorded here. The format follows
   issued, with its PDF as issued (the job `fakturoid.pdf`, queued before the order points to the document);
   `fakturoid:invoice <order> --reason=` for the manual trigger. New codes and reviews with English remedies.
 - Fake switches `vat_per_rate_summary` and `pdf_marks_paid`.
+- Inbound sync (FK06). The webhook verifier and processor on aFina's connector route `afina/webhooks/<public id>`
+  (token in the `Authorization` header, compared in constant time; `Idempotency-Key` as the event id; refusals
+  fire `aFinaFakturoid.WebhookRejected`); `fakturoid:webhooks:install` and `fakturoid:webhooks:rotate`; the job
+  `fakturoid.inbound` (one per document, deduplicated `doc:<invoice id>`) that reads the document again and syncs
+  it; the poller `fakturoid.poll` with a checkpoint of Fakturoid's own times (`events/paid.json`, then the invoice
+  index only when needed, paced by the quota while proformas wait, else daily) and the tick `fakturoid:poll` every
+  minute. K44 gets delivery `sent` and lifecycle `cancelled` with Fakturoid's times; a changed, deleted or
+  un-cancelled issued invoice is the review `DOCUMENT_CHANGED_AFTER_ISSUE`; payments are sorted by rule 3 (own,
+  foreign, ambiguous) with the new reviews `PAYMENT_REMOVED`, `PAYMENT_CHANGED` and `POSSIBLE_DUPLICATE_PAYMENT`.
+  New table `fakturoid_documents`. A payment the inbound side binds first is not posted again.
+- Fake: webhook CRUD, `events.json`, `events/paid.json`, an outbox of deliveries, merchant actions outside the API
+  and the switches `webhook_retry_new_key`, `events_omit_related_objects`, `index_omits_payments`,
+  `payments_keep_updated_at` and `webhooks_unapproved`.
 
 ### Changed
 

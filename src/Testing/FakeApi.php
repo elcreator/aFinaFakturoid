@@ -7,7 +7,8 @@ namespace Elcreator\aFinaFakturoid\Testing;
 /**
  * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): OAuth (authorize, token, revoke), user, account,
  * bank accounts, number formats, subjects (index, detail, search, create), inventory items (index with `sku`, detail),
- * invoices (index, detail, create of `invoice` and `proforma`, PDF) and payments (create). Business rules: no drafts
+ * invoices (index, detail, create of `invoice` and `proforma`, PDF) and payments (create); webhooks and events are
+ * FakeWebhooks', and every create here emits its events there. Business rules: no drafts
  * (a created document is numbered at once), the subject limit of the free plan, 403 `upgrade_required` for inventory
  * on a plan without it, 403 on paying a paid document.
  *
@@ -283,8 +284,13 @@ final class FakeApi
     private function invoices(FakeRequest $request): FakeResponse
     {
         $rows = array_filter($this->state($request)['invoices'], fn (array $i) => $this->matches($i, $request->query, ['custom_id', 'document_type', 'subject_id']));
+        $page = $this->page($rows, $request->query);
 
-        return FakeResponse::json(200, $this->page($rows, $request->query));
+        if ($this->fake->switchOn('index_omits_payments')) {
+            $page = array_map(static fn (array $i) => array_diff_key($i, ['payments' => 1]), $page);
+        }
+
+        return FakeResponse::json(200, $page);
     }
 
     /** @return array<string, mixed> */
@@ -380,6 +386,7 @@ final class FakeApi
             'updated_at' => $now,
         ];
         $this->fake->state()->accounts[$slug]['invoices'][(string) $id] = $invoice;
+        $this->fake->webhooks()->emit($slug, 'invoice_created', $invoice);
 
         return FakeResponse::json(201, $invoice);
     }
@@ -429,11 +436,24 @@ final class FakeApi
         $row = &$this->fake->state()->accounts[$slug]['invoices'][$request->params['id']];
         $row['payments'][] = $payment;
         $row['remaining_amount'] = max(0.0, $remaining);
-        $row['updated_at'] = $now;
 
-        if ($remaining <= 0 && ($input['mark_document_as_paid'] ?? true) !== false) {
+        if (!$this->fake->switchOn('payments_keep_updated_at')) {
+            $row['updated_at'] = $now;
+        }
+
+        $paid = $remaining <= 0 && ($input['mark_document_as_paid'] ?? true) !== false;
+
+        if ($paid) {
             $row['status'] = 'paid';
             $row['paid_on'] = $payment['paid_on'];
+        }
+
+        $invoice = $row;
+        unset($row);
+        $this->fake->webhooks()->emit($slug, 'invoice_payment_added', $invoice);
+
+        if ($paid) {
+            $this->fake->webhooks()->emit($slug, 'invoice_paid', $invoice);
         }
 
         return FakeResponse::json(201, $payment);
