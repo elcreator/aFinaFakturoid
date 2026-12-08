@@ -74,7 +74,11 @@ final class QuotaBudget
     public function record(Connection $connection): void
     {
         $month = $this->open($connection);
-        $this->table()->where($this->key($connection, $month))->increment('used');
+        $this->table()->where($this->key($connection, $month))->update([
+            'used' => DB::raw('used + 1'),
+            'local_used' => DB::raw('local_used + 1'),
+            'since_sync' => DB::raw('since_sync + 1'),
+        ]);
     }
 
     public function used(Connection $connection): int
@@ -83,7 +87,8 @@ final class QuotaBudget
     }
 
     /**
-     * Fakturoid's own count of the month: raises the counter to it, never lowers it, and records the limit.
+     * Fakturoid's own count of the month, updated by Fakturoid hourly, so it may miss the requests since the last
+     * sync: the estimate becomes that count plus them, never less than this package's own requests. Records the limit.
      */
     public function sync(Connection $connection, int $apiCallsUsed, ?int $limit): void
     {
@@ -91,7 +96,9 @@ final class QuotaBudget
         $key = $this->key($connection, $month);
 
         if (!$this->inGrace($connection)) {
-            $this->table()->where($key)->where('used', '<', $apiCallsUsed)->update(['used' => $apiCallsUsed]);
+            // One statement, so a request counted meanwhile is neither lost nor counted twice.
+            $estimate = DB::raw('CASE WHEN local_used > ' . $apiCallsUsed . ' + since_sync THEN local_used ELSE ' . $apiCallsUsed . ' + since_sync END');
+            $this->table()->where($key)->update(['used' => $estimate, 'since_sync' => 0]);
         }
 
         $this->table()->where($key)->update(['limit' => $limit, 'synced_at' => $this->now()]);

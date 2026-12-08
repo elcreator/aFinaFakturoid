@@ -22,7 +22,7 @@ beforeEach(function () {
         $this->fake->clearJournal();
     };
     $this->current = fn () => $this->s['repo']->get($this->connection->id());
-    $this->setUsed = fn (int $used) => DB::table('fakturoid_quota')->where('connection_id', $this->connection->id())->where('month', $this->s['quota']->month(($this->current)()))->update(['used' => $used]);
+    $this->setUsed = fn (int $used) => DB::table('fakturoid_quota')->where('connection_id', $this->connection->id())->where('month', $this->s['quota']->month(($this->current)()))->update(['used' => $used, 'local_used' => $used]);
 });
 
 it('counts each answered request, errors and the 401 before a renewal included', function () {
@@ -87,7 +87,57 @@ it('only raises the count to Fakturoid\'s, and ignores Fakturoid\'s count early 
         ->and($quota->syncedAt(($this->current)())?->format('Y-m-d H:i'))->toBe('2026-12-31 23:30');
 });
 
-it('refreshes the account at most once an hour from the guard, raising the count to Fakturoid\'s', function () {
+it('adds the requests of the hour before a sync to Fakturoid\'s count, which may lag by up to an hour', function () {
+    ($this->boot)();
+    $quota = $this->s['quota'];
+    $quota->sync(($this->current)(), 90, 3000);
+
+    for ($i = 0; $i < 10; $i++) {
+        $quota->record(($this->current)());
+    }
+
+    $local = $quota->used(($this->current)());
+    // Fakturoid's 100 may predate the ten requests: at least 110 have been made.
+    $quota->sync(($this->current)(), 100, 3000);
+    $afterLagging = $quota->used(($this->current)());
+    $quota->record(($this->current)());
+    $quota->sync(($this->current)(), 112, 3000);
+
+    expect($local)->toBe(100)
+        ->and($afterLagging)->toBe(110)
+        ->and($quota->used(($this->current)()))->toBe(113);
+});
+
+it('never counts fewer than the requests this package sent itself this month', function () {
+    ($this->boot)();
+    $quota = $this->s['quota'];
+    ($this->setUsed)(40);
+
+    $quota->sync(($this->current)(), 5, 3000);
+
+    expect($quota->used(($this->current)()))->toBe(40);
+});
+
+it('enforces what a failed hourly refresh found out before the business request goes out', function (string $kind) {
+    ($this->boot)();
+    fakturoidTravel($this->fake, 3601);
+    $tokens = null;
+
+    if ($kind === 'long 429') {
+        $this->fake->inject(Fault::rateLimited(3600), 'GET', 'accounts/*/account.json');
+    } else {
+        // Grants the API never accepts: the refresh's 401 survives the renewal.
+        $tokens = new \Elcreator\aFinaFakturoid\Http\StaticTokenProvider('fake-access-never-valid-1', 'fake-access-never-valid-2');
+    }
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)(), $tokens)->get('invoices.json'));
+
+    expect($e)->toBeInstanceOf($kind === 'long 429' ? RateLimited::class : \Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive::class)
+        ->and($this->fake->calls('GET', 'accounts/*/invoices.json'))->toBe([])
+        ->and(($this->current)()->status())->toBe($kind === 'long 429' ? 'active' : 'needs_reauth');
+})->with(['long 429', 'second 401']);
+
+it('refreshes the account at most once an hour from the guard: Fakturoid\'s count plus the requests since the last sync', function () {
     ($this->boot)();
     $client = $this->s['clients']->forConnection(($this->current)());
     $accountReads = fn () => count($this->fake->calls('GET', 'accounts/*/account.json'));
@@ -102,7 +152,7 @@ it('refreshes the account at most once an hour from the guard, raising the count
 
     expect($withinHour)->toBe(0)
         ->and($accountReads())->toBe(1)
-        ->and($this->s['quota']->used(($this->current)()))->toBe(703);
+        ->and($this->s['quota']->used(($this->current)()))->toBe(706);
 });
 
 it('goes on under continue when the quota is used up, logging it once a day', function () {

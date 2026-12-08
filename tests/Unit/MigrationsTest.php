@@ -62,7 +62,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         ]);
 });
 
-it('adds the warning day to the quota table, harmlessly twice and reversibly', function () {
+it('adds the warning day and the estimate columns to the quota table, harmlessly twice and reversibly', function () {
     $warned = fn () => require fakturoidPath('database/migrations/2026_12_08_100002_add_fakturoid_quota_warned_on.php');
     $warned()->up();
 
@@ -72,7 +72,7 @@ it('adds the warning day to the quota table, harmlessly twice and reversibly', f
     $warned()->up();
     $warned()->up();
 
-    expect(Schema::getColumnListing('fakturoid_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'used', 'limit', 'synced_at', 'warned_on']);
+    expect(Schema::getColumnListing('fakturoid_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'used', 'limit', 'synced_at', 'warned_on', 'local_used', 'since_sync']);
 
     $warned()->down();
     $warned()->down();

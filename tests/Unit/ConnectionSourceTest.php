@@ -232,7 +232,7 @@ it('stores the account snapshot as an undeclared setting without names, company 
         ],
         'number_formats' => [['id' => 601, 'format' => '#yyyy#-#dddd#', 'default' => true]],
     ])
-        ->and($view)->toMatchArray(['api_calls_used' => 3, 'synced_at' => '2026-12-08T10:00:00Z'])
+        ->and($view)->toMatchArray(['api_calls_used' => 4, 'synced_at' => '2026-12-08T10:00:00Z'])
         ->and(json_encode($stored))->not->toContain('12345679')->not->toContain('Demo Shop')->not->toContain('CZ0001')->not->toContain('example.test')
         ->and(AccountSnapshots::plan($this->s['repo']->get($connection->id())))->toBe('na_kazdy_den')
         ->and(AccountSnapshots::vatPayer($this->s['repo']->get($connection->id())))->toBeTrue();

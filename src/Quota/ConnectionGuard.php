@@ -99,12 +99,18 @@ final class ConnectionGuard implements RequestGuard
 
             try {
                 ($this->hourly)($current);
-                $current = $this->connections->get($current->id());
             } catch (\Throwable $e) {
-                // The count stays the package's own until the next hour; the request itself goes on.
+                // The count stays the package's own until the next hour; what the refresh found out still applies.
                 $this->logger->warning('afinafakturoid.account_refresh_failed', ['connection_id' => $current->id(), 'error' => (new \ReflectionClass($e))->getShortName()]);
             } finally {
                 $this->refreshing = false;
+            }
+
+            // The refresh may have moved the status (401) or throttled the connection (429).
+            $current = $this->connections->get($current->id());
+
+            if (!in_array($current->status(), self::USABLE, true)) {
+                throw new ConnectionInactive($current->status());
             }
         }
 
