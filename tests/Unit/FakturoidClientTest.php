@@ -65,6 +65,18 @@ it('refuses to configure a client without a valid contact email or app name, so 
     'bad slug' => [['account_slug' => 'demo/../x'], [], ConfigurationError::ACCOUNT_SLUG],
 ]);
 
+it('sends a JSON object as the body of a write, and no body when there is none', function () {
+    $http = new Factory();
+    $http->fake(fn () => Factory::response('{}', 200, ['Content-Type' => 'application/json']));
+    $client = fakturoidClient($this->fake, $http, null, new StaticTokenProvider('fake-token-0001'))['client'];
+
+    $client->post('invoices/1/fire.json');
+    $client->post('invoices/1/fire.json', []);
+    $client->post('subjects.json', ['name' => 'Jana Example']);
+
+    expect($http->recorded()->map(fn ($pair) => $pair[0]->body())->all())->toBe(['', '', '{"name":"Jana Example"}']);
+});
+
 it('puts account paths under /accounts/{slug} and leaves /user.json without a slug', function () {
     $this->c['client']->get('/user.json');
     $this->c['client']->get('bank_accounts.json');

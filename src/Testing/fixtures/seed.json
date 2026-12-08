@@ -1,5 +1,5 @@
 {
-  "_meta": "Invented data for FakeFakturoid. Company ids are fictitious (valid checksum, not registered), addresses and emails use example.test. The plan strings are not documented by Fakturoid (A.40).",
+  "_meta": "Invented data for FakeFakturoid. Company ids are invented test values with a valid checksum, addresses and emails use example.test. The plan strings are not documented by Fakturoid (A.40).",
   "user": {
     "id": 9001,
     "full_name": "Demo Owner",

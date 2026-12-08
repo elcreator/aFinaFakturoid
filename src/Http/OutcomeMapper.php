@@ -41,7 +41,7 @@ final class OutcomeMapper
             $error instanceof RateLimited => DeliveryOutcome::wait(DeliveryOutcome::DEFERRED, $reason, max(1, $error->retryAfterSeconds)),
             $error instanceof AuthFailed, $error instanceof AccountBlocked => DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, $reason),
             $error instanceof Transient => $error->suggestsOutage() && $probe !== null && !self::answers($probe)
-                ? DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::SERVICE_UNAVAILABLE . ': Fakturoid does not answer even a basic read. ' . $reason)
+                ? DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::SERVICE_UNAVAILABLE . ': Fakturoid does not answer even a cheap read. ' . $reason)
                 : DeliveryOutcome::retry($reason),
             $error instanceof InDoubt => DeliveryOutcome::retry($reason),
             default => DeliveryOutcome::permanent($reason, $error->remedy() ?? '', strtolower($error->errorCode)),

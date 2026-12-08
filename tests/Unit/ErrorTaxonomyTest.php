@@ -50,7 +50,7 @@ it('maps every row of the §20.1 table to its error class and kernel outcome', f
     }
 })->with([
     '400 User-Agent or filter' => [400, ['error' => 'bad_request', 'error_description' => 'User-Agent is missing'], ClientError::class, 'HTTP_400', DeliveryOutcome::PERMANENT, null],
-    '401 (after renewal)' => [401, ['error' => 'invalid_token'], AuthFailed::class, 'AUTH_FAILED', DeliveryOutcome::RETRY, DeliveryOutcome::INACTIVE],
+    '401 (after renewal)' => [401, ['error' => 'invalid_token'], AuthFailed::class, 'ACCESS_REFUSED', DeliveryOutcome::RETRY, DeliveryOutcome::INACTIVE],
     '402 account blocked' => [402, ['error' => 'account_blocked'], AccountBlocked::class, 'ACCOUNT_BLOCKED', DeliveryOutcome::RETRY, DeliveryOutcome::INACTIVE],
     '403 upgrade required' => [403, ['error' => 'upgrade_required', 'error_description' => 'Plan'], PolicyRefused::class, 'PLAN_UPGRADE_REQUIRED', DeliveryOutcome::PERMANENT, null],
     '403 document locked' => [403, ['error' => 'document_locked'], PolicyRefused::class, 'DOCUMENT_LOCKED', DeliveryOutcome::PERMANENT, null],
@@ -75,6 +75,7 @@ it('keeps the fields and messages of a 422 and the policy and description of a 4
 
     expect($validation->fields)->toBe(['lines[0].unit_price' => ['is not a number'], 'subject_id' => ["can't be blank"]])
         ->and($validation->errorCode)->toBe('VALIDATION_LINES_0_UNIT_PRICE')
+        ->and(fakturoidAnswerError(422, ['errors' => ['taxable_fulfillment_due' => ['x']]])->errorCode)->toBe('VALIDATION_TAXABLE_FULFILLMENT')
         ->and($validation->getMessage())->toContain('subject_id: can\'t be blank')
         ->and($policy->policy)->toBe('upgrade_required')
         ->and($policy->getMessage())->toContain('upgrade_required (Feature needs Na maximum)');
@@ -159,7 +160,7 @@ it('probes with the client: a failing user.json makes an outage of a failing wri
 });
 
 it('has an English message for every error code the client raises, and only English', function () {
-    $codes = ['HTTP_400', 'HTTP_415', 'AUTH_FAILED', 'ACCOUNT_BLOCKED', 'QUOTA_EXHAUSTED', 'RATE_LIMITED', 'NOT_FOUND', 'TRANSIENT', 'IN_DOUBT',
+    $codes = ['HTTP_400', 'HTTP_415', 'ACCESS_REFUSED', 'ACCOUNT_BLOCKED', 'QUOTA_EXHAUSTED', 'RATE_LIMITED', 'NOT_FOUND', 'TRANSIENT', 'IN_DOUBT',
         'SERVICE_UNAVAILABLE', 'PAGINATION_LIMIT', 'POLICY_REFUSED', ...array_values(\Elcreator\aFinaFakturoid\Http\ErrorMap::POLICIES),
         ConfigurationError::CONTACT_EMAIL, ConfigurationError::APP_NAME, ConfigurationError::BASE_URL, ConfigurationError::ACCOUNT_SLUG];
     $missing = array_values(array_filter($codes, static fn (string $c) => !Lang::has('error_' . strtolower($c))));

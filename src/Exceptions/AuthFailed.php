@@ -4,10 +4,13 @@
 
 namespace Elcreator\aFinaFakturoid\Exceptions;
 
-/** HTTP 401 after one token renewal: the credentials are refused. The connection needs new credentials. */
+/**
+ * HTTP 401 after one token renewal: the credentials are refused. The connection needs new credentials. The code
+ * avoids `auth`, which the kernel's SecretMask reads as a secret name and masks the word after.
+ */
 final class AuthFailed extends FakturoidException
 {
-    public const CODE = 'AUTH_FAILED';
+    public const CODE = 'ACCESS_REFUSED';
 
     public function __construct(string $message, ?int $httpStatus = 401, array $secrets = [])
     {

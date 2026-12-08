@@ -20,7 +20,7 @@ return [
     'remedy_http_400' => 'This is a configuration or package problem. Check the User-Agent settings and the package version, then redeliver.',
     'error_http_415' => 'Fakturoid refused the request format (HTTP 415).',
     'remedy_http_415' => 'This is a package problem. Update aFinaFakturoid, then redeliver.',
-    'error_auth_failed' => 'Fakturoid refused the credentials of the connection.',
+    'error_access_refused' => 'Fakturoid refused the credentials of the connection.',
     'error_account_blocked' => 'The Fakturoid account is blocked, usually for an unpaid Fakturoid invoice (HTTP 402).',
     'remedy_account_blocked' => 'Settle the account with Fakturoid. Deliveries wait and continue once the account is unblocked.',
     'error_quota_exhausted' => 'The monthly Fakturoid request quota of the connection is used up.',

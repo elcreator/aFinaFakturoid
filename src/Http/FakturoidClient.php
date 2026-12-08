@@ -84,16 +84,16 @@ final class FakturoidClient
         return $this->send('GET', $path, $query);
     }
 
-    /** @param array<string, mixed> $body */
-    public function post(string $path, array $body = [], array $query = []): FakturoidResponse
+    /** @param array<string, mixed>|null $body JSON object; null or [] sends no body */
+    public function post(string $path, ?array $body = null, array $query = []): FakturoidResponse
     {
-        return $this->send('POST', $path, $query, $body);
+        return $this->send('POST', $path, $query, $body === [] ? null : $body);
     }
 
-    /** @param array<string, mixed> $body */
-    public function patch(string $path, array $body = [], array $query = []): FakturoidResponse
+    /** @param array<string, mixed>|null $body JSON object; null or [] sends no body */
+    public function patch(string $path, ?array $body = null, array $query = []): FakturoidResponse
     {
-        return $this->send('PATCH', $path, $query, $body);
+        return $this->send('PATCH', $path, $query, $body === [] ? null : $body);
     }
 
     public function delete(string $path, array $query = []): FakturoidResponse
@@ -235,7 +235,7 @@ final class FakturoidClient
                 if ($response->status() === 401) {
                     $status = 401;
 
-                    throw new AuthFailed('Fakturoid refused the access token again after a renewal (HTTP 401).', 401, [...$this->config->secrets, $token]);
+                    throw new AuthFailed('Fakturoid refused the credentials again after a renewal (HTTP 401).', 401, [...$this->config->secrets, $token]);
                 }
             }
 

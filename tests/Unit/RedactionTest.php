@@ -53,6 +53,41 @@ it('scrubs credential values Fakturoid echoes back in an error answer', function
         ->and($error->getMessage())->not->toContain(base64_encode('id:' . FAKTUROID_SECRET));
 });
 
+it('keeps credentials and email addresses out of the fields of a 422 that echoes them', function () {
+    $http = new Factory();
+    $http->fake(fn () => Factory::response(json_encode(['errors' => [
+        'email' => ['buyer.name@example.test is already used'],
+        'note' => ['contains ' . FAKTUROID_TOKEN],
+    ]]), 422, ['Content-Type' => 'application/json']));
+    $c = fakturoidClient(FakeFakturoid::seeded(), $http, null, new StaticTokenProvider(FAKTUROID_TOKEN));
+
+    $error = fakturoidCatch(fn () => $c['client']->post('subjects.json', ['name' => 'x']));
+    $dump = json_encode([$error->getMessage(), $error->fields]);
+
+    expect($error)->toBeInstanceOf(ValidationFailed::class)
+        ->and(array_keys($error->fields))->toBe(['email', 'note'])
+        ->and($error->fields['email'][0])->toBe(Redactor::MASK . ' is already used')
+        ->and($dump)->not->toContain('buyer.name')
+        ->and($dump)->not->toContain(FAKTUROID_TOKEN);
+});
+
+it('writes delivery reasons the kernel stores unchanged, so their codes stay filterable', function (\Elcreator\aFinaFakturoid\Exceptions\FakturoidException $error) {
+    $reason = (new \Elcreator\aFinaFakturoid\Http\OutcomeMapper())->map($error, fn () => false)->error;
+
+    expect(\Elcreator\aFina\Security\SecretMask::redact($reason))->toBe($reason)
+        ->and(\Elcreator\aFina\Delivery\ErrorCode::of($reason))->toBe(str_starts_with($reason, 'SERVICE_UNAVAILABLE') ? 'SERVICE_UNAVAILABLE' : $error->errorCode)
+        ->and(strlen($error->errorCode))->toBeLessThan(32);
+})->with([
+    'access refused' => [new \Elcreator\aFinaFakturoid\Exceptions\AuthFailed('Fakturoid refused the credentials again after a renewal (HTTP 401).')],
+    'account blocked' => [new \Elcreator\aFinaFakturoid\Exceptions\AccountBlocked('The Fakturoid account is blocked (HTTP 402).')],
+    'long validation field' => [new ValidationFailed(['taxable_fulfillment_due_with_more_words' => ['is invalid']], 'Fakturoid refused the data (HTTP 422).')],
+    'policy' => [new \Elcreator\aFinaFakturoid\Exceptions\PolicyRefused('PLAN_UPGRADE_REQUIRED', 'upgrade_required', 'Fakturoid refused the request (HTTP 403).')],
+    'rate' => [new \Elcreator\aFinaFakturoid\Exceptions\RateLimited(30, "Fakturoid's request limit is reached (HTTP 429).")],
+    'outage' => [new \Elcreator\aFinaFakturoid\Exceptions\Transient('maintenance', 'Fakturoid is unavailable (HTTP 503).', 503)],
+    'in doubt' => [new \Elcreator\aFinaFakturoid\Exceptions\InDoubt('Fakturoid did not answer the write in time; it may have been applied (cURL error 28).')],
+    'configuration' => [new \Elcreator\aFinaFakturoid\Exceptions\ConfigurationError('CONFIG_CONTACT_EMAIL', 'The connection has no valid technical contact email for the User-Agent.')],
+]);
+
 it('masks secret keys in nested structures, URLs and headers', function () {
     $tree = Redactor::tree([
         'client_secret' => 'x1', 'nested' => ['access_token' => 'x2', 'auth_header' => 'x3', 'note' => 'contains ' . FAKTUROID_SECRET],

@@ -45,7 +45,7 @@ final class ErrorMap
 
         return match (true) {
             $status === 400, $status === 415 => new ClientError($status, "Fakturoid refused the request (HTTP {$status}){$suffix}.", $secrets),
-            $status === 401 => new AuthFailed("Fakturoid refused the access token (HTTP 401){$suffix}.", 401, $secrets),
+            $status === 401 => new AuthFailed("Fakturoid refused the credentials (HTTP 401){$suffix}.", 401, $secrets),
             $status === 402 => new AccountBlocked("The Fakturoid account is blocked (HTTP 402){$suffix}.", $secrets),
             $status === 403 => $this->policy($parsed, $suffix, $secrets),
             $status === 404 => new NotFound("Fakturoid does not know the record (HTTP 404){$suffix}.", $secrets),

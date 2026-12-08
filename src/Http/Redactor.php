@@ -8,8 +8,8 @@ use Elcreator\aFina\Security\SecretMask;
 
 /**
  * Redaction for everything the package logs, throws or stores (spec §26.1), on top of the kernel's SecretMask: the
- * Authorization header, `client_secret`, `access_token` and the other OAuth keys, and any credential value of the
- * connection the caller names (including its base64 form, which HTTP Basic carries).
+ * Authorization header, `client_secret`, `access_token` and the other OAuth keys, any credential value of the
+ * connection the caller names (including its base64 form, which HTTP Basic carries) and email addresses in text.
  */
 final class Redactor
 {
@@ -17,6 +17,8 @@ final class Redactor
 
     /** Keys masked at any depth, compared case-insensitively. */
     public const KEYS = ['authorization', 'access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'password'];
+
+    private const EMAIL = '~[\w.+\-]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+~i';
 
     /**
      * Free text such as an exception message or a Fakturoid error message.
@@ -27,6 +29,7 @@ final class Redactor
     {
         $text = SecretMask::scrub($text, self::variants($secrets));
         $text = (string) preg_replace_callback('~\bhttps?://\S+~i', static fn (array $m) => self::url($m[0]), $text);
+        $text = (string) preg_replace(self::EMAIL, self::MASK, $text);
 
         return SecretMask::redact($text, $limit);
     }
