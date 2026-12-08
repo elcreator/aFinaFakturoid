@@ -11,6 +11,8 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
 use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -30,6 +32,7 @@ use Illuminate\Support\Facades\DB;
  * - **Retries.** A tax document still to issue (scenario `tax_document`, money in the shop) is queued again, and a
  *   held capture gets a fresh read of its proforma: a paid proforma has left the poller's open set, and closing a
  *   review wakes only parked deliveries.
+ * - **Parked final invoices.** A `fakturoid.final` job waiting on reviews is queued again once all are closed.
  */
 final class AdvanceDeadlines
 {
@@ -46,13 +49,14 @@ final class AdvanceDeadlines
         private readonly TaskQueue $jobs,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly IssueIntents $intents = new IssueIntents(),
     ) {
     }
 
-    /** @return array{due: int, overdue: int, taxdocs: int, reread: int} */
+    /** @return array{due: int, overdue: int, taxdocs: int, reread: int, finals: int} */
     public function run(): array
     {
-        $out = ['due' => 0, 'overdue' => 0, 'taxdocs' => 0, 'reread' => 0];
+        $out = ['due' => 0, 'overdue' => 0, 'taxdocs' => 0, 'reread' => 0, 'finals' => 0];
         $connections = [];
         $connection = function (string $id) use (&$connections): ?Connection {
             if (!array_key_exists($id, $connections)) {
@@ -105,6 +109,25 @@ final class AdvanceDeadlines
         }
 
         $out['reread'] = count($reread);
+
+        // Final invoices parked on reviews (FinalInvoices::park(), KR-47): queued again once every review is closed.
+        for ($after = 0; ($intents = $this->intents->withTerm(InvoiceIssuer::FINAL, 'waiting_reviews', $after, self::BATCH)) !== []; $after = end($intents)->id) {
+            foreach ($intents as $intent) {
+                $c = $connection($intent->connectionId);
+                $open = array_filter((array) $intent->terms['waiting_reviews'], fn ($id) => $this->reviews->find((int) $id)?->isOpen() === true);
+
+                if ($c === null || $open !== []) {
+                    continue;
+                }
+
+                $this->intents->mergeTerms($intent, ['waiting_reviews' => null, 'waiting_supplied_on' => null]);
+
+                if ($intent->status !== IssueIntents::ISSUED && is_string($intent->terms['waiting_supplied_on'] ?? null)) {
+                    $this->jobs->enqueue(FinalInvoiceJob::request($c, $intent->orderSource, $intent->orderLocalId, $intent->terms['waiting_supplied_on']));
+                    $out['finals']++;
+                }
+            }
+        }
 
         return $out;
     }

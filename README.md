@@ -465,7 +465,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   order). Resolving the duplicate review records the payment; dismissing any of these reviews means it is never
   recorded (settle the money by hand). Other holds pass once their cause is gone. A recorded payment that changes
   or is removed in Fakturoid is `PAYMENT_CHANGED` or `PAYMENT_REMOVED`, once; Finance is never changed or reversed
-  from here. A recorded bank payment is never taken for a card payment of the same amount and day.
+  from here. A removed payment that comes back is recorded again and its `PAYMENT_REMOVED` closed; back with other
+  values, it is `PAYMENT_CHANGED`. A recorded bank payment is never taken for a card payment of the same amount and day.
 - **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a
   partial one too (job `fakturoid.taxdoc`, `create_tax_document.json`); one Fakturoid issued itself is taken as it
   is. Each is recorded in aFina's legal documents as a `tax_invoice`. `fakturoid_advances` keeps per payment its
@@ -496,7 +497,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   amount, currency or day in Fakturoid differs from what the shop captured (raising `PAYMENT_CHANGED`), or while a
   `PAYMENT_CHANGED` or `PAYMENT_REMOVED` of the proforma is open. The way out is to correct the payment in Fakturoid
   so that it matches the capture again and close the review; closing the review alone parks the final invoice
-  again, and a final invoice issued by hand is not adopted while the payments differ.
+  again, and a final invoice issued by hand is not adopted while the payments differ. Under `on_full_payment` the
+  job parks on the reviews however long they stay open, and `fakturoid:advances` queues it again within the hour
+  after the last one closes. The comparison of `paid_advances` is recorded on the final invoice's intent only once it
+  ran: if it fails after the invoice is recorded, the next attempt runs it from a fresh read.
 
 ## Inbound: webhooks and polling
 

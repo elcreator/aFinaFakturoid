@@ -147,7 +147,12 @@ All notable changes to this package are recorded here. The format follows
   is overdue with `ADVANCE_DOCUMENT_OVERDUE`, and `fakturoid:advances --issue-late=<payment id> --reason=…` issues it
   once (column `late_issue_at`).
 - The final invoice waits on a review while a payment differs from its capture or a `PAYMENT_CHANGED` /
-  `PAYMENT_REMOVED` is open; a final invoice found after a lost answer is compared with the tax documents sent.
+  `PAYMENT_REMOVED` is open; a final invoice found after a lost answer is compared with the tax documents sent, and
+  a comparison cut short after recording runs on the next attempt (`advances_checked_at` in the intent's terms).
+  The job `fakturoid.final` parks on open reviews instead of retrying until its attempts run out; the hourly
+  `fakturoid:advances` queues it again once they are closed.
+- A removed payment that comes back in Fakturoid is recorded again and its `PAYMENT_REMOVED` closed, or is
+  `PAYMENT_CHANGED` when its values differ.
 - The poller's index queues a fresh read of a proforma whose payment amount or day changed or whose captured payment
   is gone, and does not mark it synced before that read.
 - `tax.allowed_rates.CZ` is `0`, `12` and `21`: the 10 % rate was abolished on 2024-01-01 (LB-CZ-VAT-RATES). A site

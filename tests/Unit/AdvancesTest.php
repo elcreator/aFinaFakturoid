@@ -617,6 +617,98 @@ it('adopts a final invoice a person already issued for the tax documents, and is
         ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1);
 });
 
+it('compares paid_advances on the next attempt when the read after recording the final invoice failed', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $failing = new \ArrayObject(['on' => true]);
+    $this->fake->route('GET', '/accounts/{slug}/invoices/{id}.json', function (\Elcreator\aFinaFakturoid\Testing\FakeRequest $r) use ($failing) {
+        $invoice = $this->fake->record('invoices', (int) $r->params['id']);
+
+        return $failing['on'] && ($invoice['document_type'] ?? null) === 'final_invoice'
+            ? \Elcreator\aFinaFakturoid\Testing\FakeResponse::error(503, 'unavailable', 'Try again later.')
+            : \Elcreator\aFinaFakturoid\Testing\FakeResponse::json(200, $invoice);
+    });
+    ($this->order)(['status' => 4]);
+    $first = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $order = fakturoidOrder(['total' => 12100]);
+    $recorded = $this->s['orderRefs']->invoice($this->s['connection'], $order);
+    $finals = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+    $this->fake->merchant()->edit((int) $finals[0]['id'], ['paid_advances' => []]);
+    $failing['on'] = false;
+    $second = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $third = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+
+    expect($recorded?->id)->toBe((int) $finals[0]['id'])
+        ->and($first->receipt['final']['review'] ?? null)->toBeNull()
+        ->and($second->receipt['final']['rechecked'] ?? null)->toBeTrue()
+        ->and($second->receipt['final']['review'] ?? null)->toBe(\Elcreator\aFinaFakturoid\Advances\FinalInvoices::ADVANCES_MISMATCH)
+        ->and($third->receipt['final']['skipped'] ?? null)->toBe('invoiced')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\FinalInvoices::ADVANCES_MISMATCH))->toHaveCount(1)
+        ->and($finals)->toHaveCount(1);
+});
+
+it('restores a removed payment that comes back, closing its removal and letting the final invoice go on; changed values are PAYMENT_CHANGED', function (string $case) {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $saved = $this->fake->record('invoices', $this->proformaId)['payments'];
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    ($this->order)(['status' => 4]);
+    $parked = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $removed = ($this->reviews)(ReviewRequired::PAYMENT_REMOVED);
+    $this->fake->merchant()->edit($this->proformaId, ['payments' => $case === 'same' ? $saved
+        : array_map(static fn (array $p) => ['amount' => '120.0'] + $p, $saved)]);
+    ($this->sync)();
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $finals = array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice');
+
+    expect($parked->code)->toBe(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW)
+        ->and($removed)->toHaveCount(1)
+        ->and($this->s['reviews']->find($removed[0]->id)?->status)->toBe('resolved')
+        ->and(($this->rows)()[0]->capture_status)->toBe('captured')
+        ->and(($this->captures)())->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount($case === 'same' ? 0 : 1)
+        ->and($finals)->toHaveCount($case === 'same' ? 1 : 0)
+        ->and($outcome->code)->toBe($case === 'same' ? '' : \Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW);
+})->with(['same', 'changed']);
+
+it('keeps a final invoice parked on an open review for longer than its retries, and issues it once the review is closed', function () {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-06');
+    $review = $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $paymentId);
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+    $deadlines = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock'], $this->s['issueIntents']);
+    $finals = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+    $requeued = 0;
+
+    for ($hour = 0; $hour < 10; $hour++) {
+        fakturoidTravel($this->fake, 3600);
+        $requeued += $deadlines->run()['finals'];
+        fakturoidWork($this->s, 10);
+    }
+
+    $waiting = $finals();
+    $this->s['reviews']->resolve($review->id, 'admin', 'checked');
+    $pass = $deadlines->run();
+    fakturoidWork($this->s, 10);
+
+    expect($waiting)->toBe([])
+        ->and($requeued)->toBe(0)
+        ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE)->where('status', 'dead')->count())->toBe(0)
+        ->and($pass['finals'])->toBe(1)
+        ->and($finals())->toHaveCount(1)
+        ->and($finals()[0]['taxable_fulfillment_due'])->toBe('2026-12-06');
+});
+
 it('issues the final invoice on full payment, dated by the last payment', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
     ($this->issue)();

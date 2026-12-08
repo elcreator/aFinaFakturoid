@@ -164,8 +164,23 @@ final class CaptureRecorder
                     continue;
                 }
 
+                // A removed payment back in Fakturoid: captured again, its removal closed; other values than captured
+                // follow the PAYMENT_CHANGED rule below. Deliveries waiting on the order may go on.
+                if ($row !== null && $row->capture_status === Advances::REMOVED) {
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::CAPTURED]);
+                    $removed = $this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_REMOVED, 'fakturoid_payment:' . $payment['id']);
+
+                    if ($removed !== null) {
+                        $this->reviews->resolve($removed->id, 'afinafakturoid', 'The payment is back in Fakturoid.');
+                    }
+
+                    $row = $this->advances->find($connection->id(), $payment['id'], $db);
+                    $receipt['restored'][] = $payment['id'];
+                    $wake = true;
+                }
+
                 if ($row !== null && $row->capture_status !== Advances::HELD) {
-                    $changed = hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
+                    $changed =hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
 
                     if ($row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && $row->held_fingerprint !== $changed
                         && ((int) $row->amount_minor !== $payment['amount_minor'] || substr((string) $row->received_on, 0, 10) !== $payment['paid_on'])) {

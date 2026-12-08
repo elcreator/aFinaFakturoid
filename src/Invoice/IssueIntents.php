@@ -177,6 +177,34 @@ final class IssueIntents
             ->update($previous + ['updated_at' => Carbon::now()]);
     }
 
+    /**
+     * Merges `$values` into the intent's terms (null removes a key), keeping what claim() stored; answers the intent
+     * as stored now.
+     *
+     * @param array<string, mixed> $values
+     */
+    public function mergeTerms(IssueIntent $intent, array $values): IssueIntent
+    {
+        $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first();
+        $terms = is_string($row?->terms) ? json_decode($row->terms, true) : null;
+        $terms = array_filter(array_merge(is_array($terms) ? $terms : [], $values), static fn ($v) => $v !== null);
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['terms' => json_encode($terms, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            'updated_at' => Carbon::now()]);
+
+        return $this->reload($intent);
+    }
+
+    /**
+     * Intents of a document type whose terms name `$key`, oldest first (a final invoice parked on reviews, FK08).
+     *
+     * @return list<IssueIntent>
+     */
+    public function withTerm(string $documentType, string $key, int $afterId, int $limit): array
+    {
+        return array_map(static fn (object $row) => IssueIntent::fromRow($row), $this->db()->table(self::TABLE)->where('document_type', $documentType)
+            ->where('terms', 'like', '%' . json_encode($key) . '%')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all());
+    }
+
     public function issued(IssueIntent $intent, int $documentId, ?string $variableSymbol): void
     {
         $this->db()->table(self::TABLE)->where('id', $intent->id)->update([

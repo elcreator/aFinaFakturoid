@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Advances;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
@@ -15,6 +16,7 @@ use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntent;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
@@ -101,12 +103,19 @@ final class FinalInvoices
             return ['skipped' => 'no_tax_document_proforma'];
         }
 
+        $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
+
         if (($invoice = $this->references->invoice($connection, $order)) !== null) {
+            // Recorded, but the comparison of paid_advances did not finish: it runs now, from a fresh read.
+            if ($intent !== null && (int) ($intent->terms['final_invoice_id'] ?? 0) > 0 && !isset($intent->terms['advances_checked_at'])) {
+                return ['final_invoice_id' => (int) $intent->terms['final_invoice_id'], 'number' => $invoice->number, 'proforma_id' => $proforma->id, 'rechecked' => true]
+                    + $this->compare($connection, $order, $client, $intent);
+            }
+
             return ['skipped' => 'invoiced', 'invoice_id' => $invoice->id, 'number' => $invoice->number];
         }
 
         $site = (string) $this->settings->get(null, 'site', 'default');
-        $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
 
         // Recovery first: a create that may have reached Fakturoid is only looked up, never sent again blindly.
         if ($intent !== null && $intent->mayExist()) {
@@ -115,7 +124,7 @@ final class FinalInvoices
             if (count($found) === 1) {
                 $this->intents->issued($intent, (int) $found[0]['id'], null);
 
-                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, true), $proforma->id, self::sentIds($intent->terms), true);
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, true), $proforma->id, self::sentIds($intent->terms), true, $intent);
             }
         }
 
@@ -139,7 +148,10 @@ final class FinalInvoices
             $existing = (array) $client->get("invoices/{$settledBy}.json")->data;
 
             if (($existing['document_type'] ?? null) === InvoiceIssuer::FINAL) {
-                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($existing, $order->currency, true), $proforma->id, $taxDocuments, true);
+                $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::FINAL, self::operationKey($connection, $order), CustomIds::finalInvoice($site, $order), $trigger, $actor);
+                $this->intents->issued($intent, (int) $existing['id'], null);
+
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($existing, $order->currency, true), $proforma->id, $taxDocuments, true, $intent);
             }
         }
 
@@ -156,7 +168,29 @@ final class FinalInvoices
                 }
             });
 
-        return $this->record($connection, $order, $client, $final, $proforma->id, $taxDocuments, false);
+        return $this->record($connection, $order, $client, $final, $proforma->id, $taxDocuments, false, $intent);
+    }
+
+    /**
+     * Parks the final invoice of `$order` on the reviews it waits for (`fakturoid.final`): its intent keeps them, and
+     * the hourly `fakturoid:advances` queues the job again once all are closed (KR-47: closing a review wakes only
+     * deliveries).
+     *
+     * @param list<array<string, string>> $wakeOn the WaitingFor subjects
+     */
+    public function park(Connection $connection, OrderSnapshot $order, string $suppliedOn, array $wakeOn): void
+    {
+        $ids = [];
+
+        foreach ($wakeOn as $subject) {
+            if (($subject['entity_type'] ?? null) === 'fakturoid_review' && (int) ($subject['entity_id'] ?? 0) > 0) {
+                $ids[] = (int) $subject['entity_id'];
+            }
+        }
+
+        $site = (string) $this->settings->get(null, 'site', 'default');
+        $intent = $this->intents->open($connection, $order, InvoiceIssuer::FINAL, self::operationKey($connection, $order), CustomIds::finalInvoice($site, $order), self::ON_FULL_PAYMENT);
+        $this->intents->mergeTerms($intent, ['waiting_reviews' => array_values(array_unique($ids)), 'waiting_supplied_on' => $suppliedOn]);
     }
 
     /**
@@ -256,28 +290,49 @@ final class FinalInvoices
 
     /**
      * The final invoice recorded as the order's invoice, with its PDF and K44 document; `paid_advances` compared with
-     * what was sent (none known is a mismatch too: never accepted unchecked).
+     * what was sent (none known is a mismatch too: never accepted unchecked). What the comparison needs is stored in
+     * the intent before anything is recorded, and `advances_checked_at` only once it ran, so a failure in between
+     * never skips it (settle() runs it on the next attempt).
      *
      * @param list<int> $sent sorted
      * @return array<string, mixed>
      */
-    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $final, int $proformaId, array $sent, bool $adopted): array
+    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $final, int $proformaId, array $sent, bool $adopted,
+        IssueIntent $intent): array
     {
+        $intent = $this->intents->mergeTerms($intent, ['tax_document_ids' => $sent, 'final_invoice_id' => $final->id, 'advances_checked_at' => null,
+            'waiting_reviews' => null, 'waiting_supplied_on' => null]);
         $terms = (array) ($this->references->proforma($connection, $order)?->metadata['proforma'] ?? []);
         $recorded = $this->documents->record($connection, $order, $final, $client, OrderReferences::ROLE_INVOICE, is_string($terms['legal_role'] ?? null) ? $terms['legal_role'] : null);
-        $detail = (array) $client->get("invoices/{$final->id}.json")->data;
+
+        return ['final_invoice_id' => $final->id, 'number' => $final->number, 'proforma_id' => $proformaId, 'document_id' => $recorded['document_id'] ?? null]
+            + array_filter(['adopted' => $adopted ?: null]) + $this->compare($connection, $order, $client, $intent);
+    }
+
+    /**
+     * `paid_advances` of the intent's final invoice from a fresh read, compared with the tax documents it stored; a
+     * difference is FINAL_INVOICE_ADVANCES_MISMATCH. Marks the intent `advances_checked_at` once done.
+     *
+     * @return array<string, mixed>
+     */
+    private function compare(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent): array
+    {
+        $finalId = (int) ($intent->terms['final_invoice_id'] ?? 0);
+        $sent = self::sentIds($intent->terms);
+        $detail = (array) $client->get("invoices/{$finalId}.json")->data;
         $advances = array_map(static fn ($a) => (int) (is_array($a) ? ($a['id'] ?? 0) : 0), is_array($detail['paid_advances'] ?? null) ? $detail['paid_advances'] : []);
         sort($advances);
-        $receipt = ['final_invoice_id' => $final->id, 'number' => $final->number, 'proforma_id' => $proformaId, 'document_id' => $recorded['document_id'] ?? null,
-            'tax_document_ids' => $advances] + array_filter(['adopted' => $adopted ?: null]);
+        $out = ['tax_document_ids' => $advances];
 
         if ($sent === [] || $advances !== $sent) {
             $item = $this->reviews->raise($connection->id(), $connection->environment(), self::ADVANCES_MISMATCH, SubjectResolver::orderKey($order),
-                ['order_local_id' => $order->localId, 'final_invoice_id' => $final->id, 'sent' => $sent, 'paid_advances' => $advances]);
-            $receipt['review'] = self::ADVANCES_MISMATCH;
-            $receipt['review_id'] = $item->id;
+                ['order_local_id' => $order->localId, 'final_invoice_id' => $finalId, 'sent' => $sent, 'paid_advances' => $advances]);
+            $out['review'] = self::ADVANCES_MISMATCH;
+            $out['review_id'] = $item->id;
         }
 
-        return $receipt;
+        $this->intents->mergeTerms($intent, ['advances_checked_at' => Carbon::now()->format('Y-m-d H:i:s')]);
+
+        return $out;
     }
 }
