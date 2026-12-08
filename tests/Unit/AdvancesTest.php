@@ -416,3 +416,51 @@ it('lets a capture after the final invoice go to the invoice, never to the settl
 
     expect(count($this->fake->record('invoices', $this->proformaId)['payments']))->toBe($proformaPayments);
 });
+
+// ---- Review findings ----------------------------------------------------------------------------------------------
+
+it('never captures a dismissed hold, even when its cause is gone afterwards', function () {
+    ($this->issue)();
+    $this->s['financeOn']['on'] = false;
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['reviews']->dismiss(($this->rows)()[0]->hold_review_id, 'admin', 'refunded from the bank');
+    $this->s['financeOn']['on'] = true;
+    ($this->sync)();
+
+    expect(($this->captures)())->toBe([])->and(($this->rows)()[0]->capture_status)->toBe('not_captured');
+});
+
+it('wakes deliveries parked on the order when the package\'s own payment is recorded with its tax document', function () {
+    ($this->issue)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000c0de')];
+    $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['amount' => 12100, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000c0de']));
+    $id = (string) \Illuminate\Support\Str::uuid();
+    DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => (string) \Illuminate\Support\Str::uuid(), 'consumer_id' => 'fakturoid.orders', 'status' => 'parked',
+        'next_at' => '2026-12-09 10:00:00.000', 'created_at' => '2026-12-08 10:00:00.000', 'updated_at' => '2026-12-08 10:00:00.000']);
+    DB::table('afina_delivery_wakes')->insert(['subject_key' => \Elcreator\aFina\Delivery\Subject::of(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001'])->key(),
+        'delivery_id' => $id]);
+    ($this->sync)();
+
+    expect(($this->rows)()[0]->status)->toBe('documented')
+        ->and(substr((string) DB::table('afina_deliveries')->where('id', $id)->value('next_at'), 0, 16))->toBe('2026-12-08 10:00');
+});
+
+it('asks Fakturoid again for a refused tax document on the next pass, instead of replaying the refusal', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::refused('document', 'Tax document cannot be created'), 'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json');
+    ($this->bank)(21.00);
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $refused = ($this->reviews)(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::REFUSED);
+    $this->s['reviews']->resolve($refused[0]->id, 'admin', 'Fakturoid fixed');
+    (new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']))->run();
+    fakturoidWork($this->s, 10);
+
+    expect($refused)->toHaveCount(1)
+        ->and(count($this->fake->calls('POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json')))->toBe(2)
+        ->and(($this->rows)()[0]->status)->toBe('documented')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::REFUSED))->toBe([]);
+});

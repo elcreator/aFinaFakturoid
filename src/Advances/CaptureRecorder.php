@@ -149,6 +149,8 @@ final class CaptureRecorder
                         $this->insert($db, $connection, $target, $payment, $currency, $common + ['origin' => Advances::OWN,
                             'capture_ref' => $this->intents->financePaymentOf($connection->id(), $target->invoiceId, $payment['id']), 'capture_status' => Advances::CAPTURED]);
                         $receipt['own'][] = $payment['id'];
+                        // Its money and perhaps its tax document are in now: a final invoice waiting on the order may go on.
+                        $wake = true;
                         $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
                     } else {
                         $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment) || $wake;
@@ -175,6 +177,15 @@ final class CaptureRecorder
 
                 if (!in_array($payment['id'], $classes['foreign'], true)) {
                     // Pending or ambiguous: perhaps the package's own payment, so never money of its own.
+                    continue;
+                }
+
+                // Dismissed by a person: never captured, even when the cause of the hold is gone meanwhile.
+                if ($row !== null && $row->hold_reason !== 'proforma_held' && $row->hold_review_id !== null
+                    && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::DISMISSED) {
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::NOT_CAPTURED]);
+                    $receipt['not_captured'][] = $payment['id'];
+
                     continue;
                 }
 
@@ -251,7 +262,12 @@ final class CaptureRecorder
         $context['proforma_total'] = $currency === '' ? null : Decimal::minor($invoice['total'] ?? null, $currency);
         $proformas = array_filter($this->references->reverse(new ExternalIdentity(OrderReferences::PROVIDER, OrderReferences::ENTITY, (string) $target->invoiceId,
             $connection->id(), $connection->environment())), static fn ($r) => $r->local->role === OrderReferences::ROLE_PROFORMA && $r->local->localType === 'order');
-        $intent = $this->proformas->findRecoverable($target->orderLocalId, $target->orderSource, $connection->id());
+        try {
+            $intent = $this->proformas->findRecoverable($target->orderLocalId, $target->orderSource, $connection->id());
+        } catch (ReviewRequired) {
+            // PROFORMA_AMBIGUOUS: held for a person like any unclear attribution.
+            $intent = null;
+        }
 
         if (count($proformas) !== 1 || $intent === null || $intent->connectionId !== $connection->id()
             || !is_string($invoice['custom_id'] ?? null) || $invoice['custom_id'] !== $intent->customId) {
@@ -441,7 +457,7 @@ final class CaptureRecorder
     /** Status and tax document of a row brought up to date; true when a tax document appeared (deliveries may wake). */
     private function refresh(ConnectionInterface $db, object $row, array $common, Connection $connection, InboundTarget $target, ?string $scenario, array $payment): bool
     {
-        $documented = $row->tax_document_id === null && $payment['tax_document_id'] !== null;
+        $documented = ($row->tax_document_id === null && $payment['tax_document_id'] !== null) || ($common['status'] !== $row->status && $common['status'] === Advances::DOCUMENTED);
         $changes = array_filter($common, static fn ($v, $k) => (string) $row->{$k} !== (string) $v, ARRAY_FILTER_USE_BOTH);
 
         if ($changes !== []) {

@@ -79,6 +79,11 @@ final class FinalInvoiceJob implements JobHandlerInterface
             return JobOutcome::succeeded($this->finals->settle($connection, $order, $this->clients->forConnection($connection), FinalInvoices::ON_FULL_PAYMENT,
                 (string) ($request->payload['supplied_on'] ?? '')));
         } catch (WaitingFor $e) {
+            // A held proforma: no read re-queues this job when its review closes, so it is tried again later.
+            if ($e->errorCode === WaitingFor::AWAITING_REVIEW) {
+                return JobOutcome::retry($e->getMessage(), 3600);
+            }
+
             // Queued again by the read that records what it waits for.
             return JobOutcome::succeeded(['order_local_id' => $localId, 'waiting' => $e->errorCode]);
         } catch (ReviewRequired $e) {

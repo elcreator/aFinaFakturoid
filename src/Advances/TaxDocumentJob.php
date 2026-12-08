@@ -164,6 +164,7 @@ final class TaxDocumentJob implements JobHandlerInterface
      */
     private function create(Connection $connection, FakturoidClient $client, int $proformaId, int $paymentId): int|string|null
     {
+        $refused = false;
         $result = $this->runner->run(
             new OperationRequest(
                 idempotencyKey: self::operationKey($connection, $proformaId, $paymentId),
@@ -176,7 +177,7 @@ final class TaxDocumentJob implements JobHandlerInterface
                 target: 'invoice:' . $proformaId,
                 recovery: RecoveryStrategy::QUERY,
             ),
-            function (OperationContext $context) use ($client, $proformaId, $paymentId): array {
+            function (OperationContext $context) use ($client, $proformaId, $paymentId, &$refused): array {
                 try {
                     $found = self::documentOf($client, $proformaId, $paymentId);
                 } catch (FakturoidException $e) {
@@ -193,7 +194,14 @@ final class TaxDocumentJob implements JobHandlerInterface
                     // Refused (perhaps it exists already): what Fakturoid holds now decides.
                     $after = self::documentOf($client, $proformaId, $paymentId);
 
-                    return $after === null ? ['refused' => true] : ['tax_document_id' => $after, 'existing' => true];
+                    if ($after === null) {
+                        // Not stored under the key: the next attempt (the hourly pass) asks Fakturoid again.
+                        $refused = true;
+
+                        throw new OperationNotSentException('Fakturoid refused the tax document.');
+                    }
+
+                    return ['tax_document_id' => $after, 'existing' => true];
                 }
 
                 return ['tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : self::documentOf($client, $proformaId, $paymentId)];
@@ -217,12 +225,12 @@ final class TaxDocumentJob implements JobHandlerInterface
             },
         );
 
-        if (!$result->succeeded()) {
-            return 'pending';
+        if ($refused) {
+            return null;
         }
 
-        if (($result->result['refused'] ?? false) === true) {
-            return null;
+        if (!$result->succeeded()) {
+            return 'pending';
         }
 
         $id = $result->result['tax_document_id'] ?? null;
