@@ -371,12 +371,35 @@ it('refuses a capture in another currency than the order at once instead of wait
         ->and(($this->invoices)())->toBe([]);
 });
 
-it('acknowledges a payment of no order, whose empty allocations the view may drop', function () {
+it('refuses a view whose minimisation policy stripped allocations, and acknowledges an explicit empty list', function () {
+    ($this->order)();
     $event = fakturoidCaptured();
     $bare = new \Elcreator\aFina\Events\IntegrationEvent($event->event_id, $event->event_type, 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
         $event->occurred_at, $event->recorded_at, $event->correlation_id, null, array_diff_key($event->payload, ['allocations' => 1]));
 
-    expect($this->s['delivery']->payment($this->s['connection']->id(), $bare)->receipt)->toBe(['skipped' => 'no_order']);
+    $stripped = $this->s['delivery']->payment($this->s['connection']->id(), $bare);
+    $empty = $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['allocations' => []]));
+
+    expect([$stripped->kind, $stripped->code])->toBe([DeliveryOutcome::PERMANENT, 'minimisation_policy_missing'])
+        ->and($stripped->error)->toContain('allocations')
+        ->and($empty->receipt)->toBe(['skipped' => 'no_order'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('counts captures net of refunds: a refunded earlier capture and a small new one do not cover the order', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [
+        fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000a1', refunded: 8100),
+        fakturoidFinancePayment(4000, '0192a4f0-7c1e-7d3a-9b1e-0000000000a2'),
+    ];
+
+    $outcome = ($this->deliver)(['amount' => 4000, 'factId' => 'fact-small', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a2']);
+    $this->s['financeHolder']['finance'][] = fakturoidFinancePayment(4100, '0192a4f0-7c1e-7d3a-9b1e-0000000000a3');
+    $rest = ($this->deliver)(['amount' => 4100, 'factId' => 'fact-rest', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a3']);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and($rest->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)())->toHaveCount(1);
 });
 
 it('acknowledges allocations of another order source without reading the order', function () {

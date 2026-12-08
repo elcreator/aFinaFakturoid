@@ -103,6 +103,24 @@ it('wakes a parked deposit when the final payment\'s invoice is recorded, and po
         ->and($invoice['status'])->toBe('paid');
 });
 
+it('fails a payment of no order permanently when the site policy allows only the members of allocations', function () {
+    $id = PaymentsSubscriber::consumerId($this->s['connection']->id());
+    $narrow = [...array_diff(Consumers::PAYMENTS_ALLOW, ['/allocations']), '/allocations/*/commerce_source', '/allocations/*/order_local_id', '/allocations/*/amount_minor'];
+    $this->config->set('cms.settings.aFina.minimisation.recipients', [$id => ['mode' => Minimiser::ALLOWLIST, 'allow' => array_values($narrow), 'mask' => []]]);
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+
+    // The kernel drops an empty list that only its members allow: the view cannot tell it from a stripped one.
+    $this->s['publisher']->publish(PaymentEvents::captured('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000cccc', '2026-12-08T09:31:00.000Z', new Money(500, 'CZK'), 'final', 'card',
+        'ch_2', 'live', [], [], 'card', 'fact-2', [], false, []));
+    (new DeliveryWorker($this->s['subscriptions'], new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $delivery = DB::table('afina_deliveries')->first();
+
+    expect($delivery->status)->not->toBe('succeeded')
+        ->and($delivery->remote_receipt)->toBeNull()
+        ->and((string) $delivery->last_error)->toContain('allocations');
+});
+
 it('takes captures that carry a gateway connection id, and acknowledges a payment of no order', function () {
     $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
     $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());

@@ -170,7 +170,7 @@ return [
     'error_order_environment_mismatch' => 'The order and the Fakturoid connection belong to different environments (live and test).',
     'remedy_order_environment_mismatch' => 'Invoice test orders through a test connection and live orders through a live one.',
     'error_minimisation_policy_missing' => 'The payment as aFina hands it to aFinaFakturoid lacks a field the invoice needs.',
-    'remedy_minimisation_policy_missing' => 'The site\'s aFina minimisation policy for this consumer is narrower than the package needs. Remove it to get the package\'s own, or add the fields named in the error, then redeliver.',
+    'remedy_minimisation_policy_missing' => 'The site\'s aFina minimisation policy for this consumer is narrower than the package needs. Remove it to get the package\'s own, or add the fields named in the error (allow /allocations whole, not only its members), then redeliver.',
     'error_payment_allocation_unknown' => 'The payment pays several orders without saying how much each.',
     'remedy_payment_allocation_unknown' => 'The payment source must send the amount of each order. Post the payments in Fakturoid by hand, or fix the source and redeliver.',
     'error_currency_mismatch' => 'The payment and the Fakturoid invoice are in different currencies.',

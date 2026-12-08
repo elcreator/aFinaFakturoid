@@ -13,8 +13,8 @@ use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 /**
  * The part of one `PaymentCaptured` that pays one order, as the invoice and the payment need it (spec §12.1):
  *
- * - `factRef`: what the payment is keyed by in Fakturoid operations: the canonical fact id, else a hash of the
- *   provider reference, else the event id;
+ * - `factRef`: what the payment is keyed by in Fakturoid operations: the canonical fact id, else the event id (one
+ *   event per capture, the same on every redelivery; the provider reference is shared by all captures of a payment);
  * - `paymentId`: what the K44 document links as the payment: the Finance payment uuid when the event is Finance's,
  *   else the provider reference;
  * - `paidAt`: `captured_at`, else the event's `occurred_at`.
@@ -46,21 +46,22 @@ final readonly class Capture
      */
     public static function fromEvent(IntegrationEvent $event): array
     {
-        // Members every capture has; an empty `allocations` (a payment of no order) may be dropped from the view.
-        foreach (['provider', 'currency', 'amount_minor', 'ledger_kind'] as $member) {
+        // `allocations` must be allowed whole: the minimiser drops an empty list allowed only by its members, and a
+        // missing list cannot be told from a stripped one, so only an explicit `[]` is a payment of no order.
+        foreach (['provider', 'currency', 'amount_minor', 'ledger_kind', 'allocations'] as $member) {
             if (!array_key_exists($member, $event->payload)) {
                 throw new OrderRefused(OrderRefused::MINIMISATION_POLICY_MISSING, "The consumer's view of the payment lacks {$member}; its minimisation policy is narrower than the package needs.");
             }
         }
 
-        if (!array_key_exists('allocations', $event->payload)) {
+        if ($event->payload['allocations'] === []) {
             return [];
         }
 
         $fact = PaymentFact::fromEvent($event, lenient: true);
         $finance = $event->source === 'afina' && $event->source_entity_type === 'payment' ? $event->source_entity_id : null;
         $paymentId = $finance ?? (is_string($fact->details['payment_id'] ?? null) ? $fact->details['payment_id'] : null) ?? $fact->providerRef ?? $event->event_id;
-        $factRef = $fact->factId ?? ($fact->providerRef !== null ? 'ref-' . substr(hash('sha256', $fact->providerRef), 0, 32) : 'event-' . $event->event_id);
+        $factRef = $fact->factId ?? 'event-' . $event->event_id;
         $capturedAt = is_string($fact->details['captured_at'] ?? null) ? $fact->details['captured_at'] : $event->occurred_at;
         $paidAt = Timestamp::parse($capturedAt) ?? Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable($event->occurred_at);
         $count = count($fact->allocations);

@@ -146,12 +146,12 @@ final class InvoiceExporter
         }
     }
 
-    /** The captured sum of the order by other providers than Fakturoid, in its currency. */
+    /** The captured sum of the order less refunds, by other providers than Fakturoid, in its currency. */
     private function covered(OrderSnapshot $order, Capture $capture): int
     {
         $records = array_values(array_filter(($this->financePayments)($order),
             static fn (PaymentRecord $p) => $p->provider !== 'fakturoid' && $p->currency === $order->currency));
-        $sum = array_sum(array_map(static fn (PaymentRecord $p) => $p->capturedMinor, $records));
+        $sum = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $records));
         $listed = $capture->financePaymentId !== null && in_array($capture->financePaymentId, array_map(static fn (PaymentRecord $p) => $p->id, $records), true);
 
         if (!$listed && $capture->money->currency === $order->currency) {

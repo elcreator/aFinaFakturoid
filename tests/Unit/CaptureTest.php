@@ -15,14 +15,14 @@ it('reads Fakturoid amounts as numbers or decimal strings, exactly', function ()
         ->and(Decimal::minor('12', 'XXX'))->toBeNull();
 });
 
-it('keys a capture by its fact id, else a hash of the provider reference, and dates it by captured_at', function () {
+it('keys a capture by its fact id, else its event id, and dates it by captured_at', function () {
     $fact = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-1', 'capturedAt' => '2026-12-07T23:30:00.000Z']))[0];
-    $ref = Capture::fromEvent(fakturoidCaptured(['factId' => null, 'providerRef' => 'ch_1']))[0];
+    $ref = Capture::fromEvent(fakturoidCaptured(['factId' => null, 'providerRef' => 'ch_1', 'eventId' => '0192a4f0-0000-7000-8000-0000000000e2']))[0];
     $bare = fakturoidCaptured(['factId' => null, 'providerRef' => null, 'eventId' => '0192a4f0-0000-7000-8000-0000000000e1']);
 
     expect([$fact->factRef, $fact->paidAt->format('Y-m-d H:i'), $fact->paymentId, $fact->financePaymentId])
         ->toBe(['fact-1', '2026-12-07 23:30', $fact->financePaymentId, $fact->financePaymentId])
-        ->and($ref->factRef)->toBe('ref-' . substr(hash('sha256', 'ch_1'), 0, 32))
+        ->and($ref->factRef)->toBe('event-0192a4f0-0000-7000-8000-0000000000e2')
         ->and(Capture::fromEvent($bare)[0]->factRef)->toBe('event-0192a4f0-0000-7000-8000-0000000000e1')
         ->and(Capture::fromEvent(fakturoidCaptured(['source' => 'shop', 'factId' => null, 'providerRef' => 'ch_9']))[0]->paymentId)->toBe('ch_9');
 });

@@ -652,7 +652,8 @@ function fakturoidCaptured(array $o = []): \Elcreator\aFina\Events\IntegrationEv
 }
 
 /** A Finance payment record of the suite's order. */
-function fakturoidFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'CZK', string $orderId = '1001'): \Elcreator\aFina\Finance\Payments\PaymentRecord
+function fakturoidFinancePayment(int $captured, string $id, string $provider = 'card', string $currency = 'CZK', string $orderId = '1001', int $refunded = 0): \Elcreator\aFina\Finance\Payments\PaymentRecord
 {
-    return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'live', FAKTUROID_TEST_SOURCE, 'order', $orderId, $captured, $currency, 'captured', $captured, 0, null);
+    return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'live', FAKTUROID_TEST_SOURCE, 'order', $orderId, $captured, $currency,
+        $refunded > 0 ? 'partially_refunded' : 'captured', $captured, $refunded, null);
 }

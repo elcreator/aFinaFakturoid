@@ -92,6 +92,23 @@ it('does not take an equal payment recorded after the send window for a write th
         ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
 });
 
+it('posts each capture of one payment without fact ids once, keyed by its event', function () {
+    ($this->issue)();
+    $first = ['factId' => null, 'providerRef' => 'ch_same', 'amount' => 4000, 'eventId' => '0192a4f0-0000-7000-8000-0000000000f1'];
+    $second = ['factId' => null, 'providerRef' => 'ch_same', 'amount' => 4000, 'eventId' => '0192a4f0-0000-7000-8000-0000000000f2'];
+
+    $a = ($this->deliver)($first);
+    $b = ($this->deliver)($second);
+    $writes = count($this->fake->calls('POST'));
+    $again = ($this->deliver)($first);
+
+    expect(($this->invoice)()['payments'])->toHaveCount(2)
+        ->and($a->receipt['payment_id'])->not->toBe($b->receipt['payment_id'])
+        ->and($again->receipt['payment_id'])->toBe($a->receipt['payment_id'])
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(array_column(($this->intents)(), 0))->toBe(['event-0192a4f0-0000-7000-8000-0000000000f1', 'event-0192a4f0-0000-7000-8000-0000000000f2']);
+});
+
 it('raises a review instead of adopting when an equal payment appeared next to the lost one', function () {
     ($this->issue)();
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');

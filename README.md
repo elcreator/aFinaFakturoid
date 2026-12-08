@@ -302,13 +302,16 @@ each line's rate; an added line only at a rate the invoice already has, or 0 und
 Each Fakturoid connection that is not disabled has a consumer of aFina's payment events,
 `afinafakturoid/<connection>/payments.v1`, and under the `on_status` trigger one of order events,
 `…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id
-(`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order is acknowledged and skipped. The
-order itself is always read through aFina's order port, never from the event.
+(`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order (an empty `allocations`) is
+acknowledged and skipped. A policy of your own must allow `/allocations` whole: aFina drops an empty list allowed
+only by its members, and a view without `allocations` fails with `MINIMISATION_POLICY_MISSING` rather than losing an
+invoice. The order itself is always read through aFina's order port, never from the event. A capture without a
+`fact_id` is keyed by its event id.
 
 - **Trigger** (`invoice.trigger`): `on_payment` (default) issues the invoice when a capture by another provider than
-  Fakturoid makes the captures of the order cover its total. The captures are summed from aFina Finance; without
-  Finance only the amount the capture allocates to the order counts, whatever its `ledger_kind`. A deposit never
-  issues it; deposits and partial payments wait (`AWAITING_FULL_PAYMENT`) and are posted on the invoice once the
+  Fakturoid makes the captures of the order cover its total. The captures are summed from aFina Finance, each less
+  its refunds; without Finance only the amount the capture allocates to the order counts, whatever its
+  `ledger_kind`. A deposit never issues it; deposits and partial payments wait (`AWAITING_FULL_PAYMENT`) and are posted on the invoice once the
   final payment issued it. In a payment of several orders each order goes on its own: the ready ones are issued
   and paid, and the event waits only for the others.
   `on_status` issues it when the order reaches one of `invoice.supply_statuses` (the shop's status codes).
