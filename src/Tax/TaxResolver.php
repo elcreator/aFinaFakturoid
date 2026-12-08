@@ -138,13 +138,14 @@ final class TaxResolver
     {
         $prefix = $scenario->ratePrefix();
         $rate = null;
+        // A code mapping wins before the shop's rate is even read, so a broken stored rate does not hide it.
+        $mapped = $this->mappings->value($connection, MappingDomains::VAT_RATE, self::keys($before), $source, false);
 
-        if ($shopRate !== null && trim($shopRate) !== '') {
+        if ($mapped === null && $shopRate !== null && trim($shopRate) !== '') {
             $rate = MappingDomains::rate($shopRate) ?? throw new OrderRefused(OrderRefused::INVALID_VAT_RATE, "The VAT rate of {$what} in the order is not a percentage.");
             $before[] = "{$prefix}rate:{$rate}";
+            $mapped = $this->mappings->value($connection, MappingDomains::VAT_RATE, self::keys(["{$prefix}rate:{$rate}"]), $source, false);
         }
-
-        $mapped = $this->mappings->value($connection, MappingDomains::VAT_RATE, self::keys($before), $source, false);
 
         if ($mapped === null && $rate === null) {
             $mapped = $this->mappings->value($connection, MappingDomains::VAT_RATE, self::keys([...$after, "{$prefix}*"]), $source, false);

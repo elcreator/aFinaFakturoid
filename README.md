@@ -275,7 +275,8 @@ and refuses with a code and a remedy where neither answers. It never leaves a VA
   Reverse charge needs the buyer's VAT id and prices without VAT, and adds no VAT to the total. An account that
   charges no VAT gets neither.
 - **Buyer**: the invoice's `client_*` fields come from the order (name, address, company ids as for contacts), so a
-  shared contact (`catch_all`) still prints the right buyer.
+  shared contact (`catch_all`) still prints the right buyer. To a shared contact every buyer field is sent, empty
+  where the order has none, so nothing of the contact's own address or ids is printed.
 - `custom_id` is `evo:<site>:<order source>:order:<id>`. `number` and `variable_symbol` are never sent.
 
 A listener may add fields to the payload before it is sent:

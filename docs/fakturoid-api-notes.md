@@ -13,6 +13,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 | Switch | Default | Unverified fact | Off | On |
 |---|---|---|---|---|
+| `client_empty_overrides` | on | Whether an empty string in a `client_*` field of an invoice overrides the subject's value (A.13) | `""` is ignored and the subject's value prints | `""` prints nothing |
 | `custom_id_unique` | off | Whether `custom_id` is unique per account (A.11) | Duplicates are accepted; lookups by `custom_id` can return several records | A second subject or invoice with the same `custom_id` is refused with 422 `errors.custom_id` |
 | `exchange_rate_autofill` | off | Whether the API fills `exchange_rate` itself for a foreign currency (A.17) | Missing rate is refused with 422 `errors.exchange_rate` | The fake fills a fixed rate (`FX_RATES`) |
 
@@ -53,7 +54,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `vat_price_mode` | Sends only `without_vat` and `from_total_with_vat`, never on an account that is no VAT payer | The invoice page lists these two; the account page lists more (A.16) |
 | `vat_rate` | Sent on every line of a VAT payer, also on discount, shipping and rounding lines | Its default is 0 (A.15) |
 | Reverse charge | `transferred_tax_liability: true` with the lines' rates as resolved, prices without VAT, the expected total without VAT | Which rate the lines should carry and how Fakturoid totals them is not documented; to confirm with the accountant and on the test account |
-| `client_*` | Sent from the order next to `subject_id`; Fakturoid is assumed to print them instead of the contact's | Documented as fields of the invoice; which wins over the subject is not. The fake prints the sent ones and falls back to the subject's |
+| `client_*` | Sent from the order next to `subject_id`; Fakturoid is assumed to print them instead of the contact's. For a shared contact (`catch_all`) every field is sent, `""` when the order has none, so no other buyer's address or ids are inherited | Documented as fields of the invoice; which wins over the subject is not, nor whether `""` clears a value (switch `client_empty_overrides`). The fake prints the sent ones and falls back to the subject's |
 | `exchange_rate` | A decimal string, units of the account currency per unit of the invoice currency (`25.10` for EUR on a CZK account) | The direction is the ČNB convention; not stated on the invoice page (A.17) |
 
 ## Assumptions of the connection (FK02)

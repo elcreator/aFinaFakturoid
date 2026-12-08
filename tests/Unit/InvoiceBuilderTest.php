@@ -55,6 +55,7 @@ beforeEach(function () {
         $o['trigger'] ?? null,
         $o['paymentMethodCode'] ?? null,
         $o['links'] ?? [],
+        $o['sharedSubject'] ?? false,
     );
     $this->build = function (string $slug, OrderSnapshot $order, array $package = [], array $mappings = [], array $context = []): InvoiceDraft {
         $builder = ($this->builder)($slug, $package, $mappings);
@@ -374,6 +375,18 @@ it('takes a line rate from the code mapping, then the rate mapping, then the sho
         ->and($rate(['taxRate' => '0'], []))->toBe('0');
 });
 
+it('lets a code mapping win over a broken stored rate, which fails only when it is used', function () {
+    $order = fakturoidOrder(['total' => 11200, 'lines' => [fakturoidLine(['taxRate' => '150', 'taxCode' => 'books'])]]);
+
+    $refused = fakturoidCatch(fn () => ($this->build)(FakeFakturoid::ACCOUNT, $order));
+    $draft = ($this->build)(FakeFakturoid::ACCOUNT, $order, [], [['fakturoid.vat_rate', 'code:books', ['vat_rate' => '12']]]);
+
+    expect($refused)->toBeInstanceOf(OrderRefused::class)
+        ->and($refused->errorCode)->toBe('INVALID_VAT_RATE')
+        ->and($refused->getMessage())->toContain('not a percentage')
+        ->and($draft->payload['lines'][0]['vat_rate'])->toBe('12');
+});
+
 it('uses only destination keys under OSS: a domestic wildcard does not apply', function () {
     $package = ['tax' => ['allowed_rates' => ['DE' => ['0', '7', '19']]]];
     $order = fakturoidOrder(['total' => 10700, 'billing' => fakturoidAddress(['country' => 'DE']), 'lines' => [fakturoidLine(['taxRate' => null])]]);
@@ -458,6 +471,31 @@ it('bounds a long custom_id as subjects do', function () {
 
     expect(strlen($draft->payload['custom_id']))->toBe(255)
         ->and($draft->payload['custom_id'])->toStartWith('evo:default:shop:order:999');
+});
+
+// ---- A shared subject -----------------------------------------------------------------------------------------
+
+it('sends every buyer field to a shared contact, empty where the order has none, so no data of another buyer prints', function () {
+    $this->subjectId = fakturoidSubject($this->fake, ['name' => 'Private buyers', 'street' => 'Sdílená 1', 'city' => 'Brno', 'zip' => '60200',
+        'country' => 'CZ', 'registration_no' => '12345679', 'vat_no' => 'CZ12345679']);
+    $order = fakturoidOrder(['total' => 12100, 'billing' => null]);
+    $shared = ['subjects' => ['mode' => 'catch_all', 'catch_all_subject_id' => $this->subjectId]];
+    $empty = ['client_street' => '', 'client_city' => '', 'client_zip' => '', 'client_country' => '', 'client_registration_no' => '', 'client_vat_no' => '', 'client_local_vat_no' => ''];
+
+    $draft = ($this->build)(FakeFakturoid::ACCOUNT, $order, $shared);
+    $invoice = ($this->create)($draft);
+    $byContext = ($this->build)(FakeFakturoid::ACCOUNT, $order, [], [], ['sharedSubject' => true]);
+    $own = ($this->build)(FakeFakturoid::ACCOUNT, $order);
+    $this->fake->switch('client_empty_overrides', false);
+    $inherited = ($this->create)($draft);
+
+    expect($draft->payload)->toMatchArray(['client_name' => 'Jana Example'] + $empty)
+        ->and($invoice)->toMatchArray(['client_name' => 'Jana Example'] + $empty)
+        ->and($byContext->payload)->toMatchArray($empty)
+        // An own contact keeps the order's fields only; Fakturoid fills the rest from it.
+        ->and($own->payload)->not->toHaveKeys(array_keys($empty))
+        // Where Fakturoid ignored "", the shared contact's data would print: the switch shows it.
+        ->and($inherited)->toMatchArray(['client_street' => 'Sdílená 1', 'client_registration_no' => '12345679']);
 });
 
 // ---- Purity ------------------------------------------------------------------------------------------------------

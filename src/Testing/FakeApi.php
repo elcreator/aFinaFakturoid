@@ -367,7 +367,7 @@ final class FakeApi
             'number_format_id' => $input['number_format_id'] ?? null,
             'custom_payment_method' => $input['custom_payment_method'] ?? null,
             'note' => $input['note'] ?? null,
-            ...self::client($input, $state['subjects'][(string) $input['subject_id']]),
+            ...self::client($input, $state['subjects'][(string) $input['subject_id']], $this->fake->switchOn('client_empty_overrides')),
             'lines' => $lines,
             'subtotal' => $subtotal,
             'total' => $total,
@@ -503,16 +503,18 @@ final class FakeApi
     }
 
     /**
-     * The buyer as the invoice prints it: `client_*` as sent, else copied from the subject (unverified which wins).
+     * The buyer as the invoice prints it: `client_*` as sent, else copied from the subject (unverified which wins);
+     * an empty string clears the subject's value only with `$emptyOverrides` (switch `client_empty_overrides`).
      *
      * @return array<string, mixed>
      */
-    private static function client(array $input, array $subject): array
+    private static function client(array $input, array $subject, bool $emptyOverrides = true): array
     {
         $out = [];
 
         foreach (['name', 'street', 'city', 'zip', 'country', 'registration_no', 'vat_no', 'local_vat_no'] as $field) {
-            $out['client_' . $field] = $input['client_' . $field] ?? $subject[$field] ?? null;
+            $sent = $input['client_' . $field] ?? null;
+            $out['client_' . $field] = $sent === null || ($sent === '' && !$emptyOverrides) ? ($subject[$field] ?? null) : $sent;
         }
 
         return $out;

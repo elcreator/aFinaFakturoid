@@ -49,6 +49,9 @@ final class InvoiceBuilder
     /** The resolved tax treatment of the document, which the payload hook may not change, add or remove. */
     private const TAX_FIELDS = ['vat_price_mode', 'oss', 'transferred_tax_liability', 'supply_code'];
 
+    /** The buyer fields of an invoice; Fakturoid fills a missing one from the subject. */
+    private const CLIENT_FIELDS = ['client_name', 'client_street', 'client_city', 'client_zip', 'client_country', 'client_registration_no', 'client_vat_no', 'client_local_vat_no'];
+
     /** Fields the package never sends on an invoice. */
     private const FORBIDDEN = ['number', 'variable_symbol'];
 
@@ -90,6 +93,12 @@ final class InvoiceBuilder
 
         $payload = $header + ['exchange_rate' => $rate, 'lines' => $lines];
         $payload = array_filter($payload, static fn ($v) => $v !== null && $v !== '');
+
+        // A shared contact's address and ids belong to nobody in particular: send every buyer field, empty when the
+        // order has none, so none is taken from the contact (unverified, docs/fakturoid-api-notes.md).
+        if ($this->sharedSubject($connection, $context)) {
+            $payload += array_fill_keys(self::CLIENT_FIELDS, '');
+        }
 
         return new InvoiceDraft($this->hook($connection, $order, $facts, $payload), $order->total, $rounding, $exchange);
     }
@@ -299,6 +308,15 @@ final class InvoiceBuilder
         }
 
         return $header;
+    }
+
+    /** Whether the invoice's subject is shared by many buyers: as the context says, or the configured catch-all contact. */
+    private function sharedSubject(Connection $connection, InvoiceContext $context): bool
+    {
+        $catchAll = $this->settings->get($connection, 'subjects.catch_all_subject_id');
+
+        return $context->sharedSubject || (is_numeric($catchAll) && (int) $catchAll === $context->subjectId
+            && in_array($this->settings->get($connection, 'subjects.mode', 'per_customer'), ['catch_all', 'single'], true));
     }
 
     /** The date of taxable supply named by `invoice.taxable_date` (spec §10.1). */

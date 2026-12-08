@@ -17,6 +17,7 @@ final readonly class InvoiceContext
      * @param string|null $trigger `on_payment`, `on_status` or `manual`; null reads `invoice.trigger`
      * @param string|null $paymentMethodCode the capture's `method_code`, mapped before the order's own method
      * @param array<string, array{sku?: string, inventory_item_id?: int}> $links inventory links by line key
+     * @param bool $sharedSubject the subject is shared by many buyers (`catch_all`, SubjectMatch::CATCH_ALL)
      */
     public function __construct(
         public int $subjectId,
@@ -26,6 +27,7 @@ final readonly class InvoiceContext
         public ?string $trigger = null,
         public ?string $paymentMethodCode = null,
         public array $links = [],
+        public bool $sharedSubject = false,
     ) {
         if ($subjectId < 1) {
             throw new \InvalidArgumentException('An invoice needs a Fakturoid subject id.');
