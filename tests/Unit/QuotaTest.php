@@ -173,18 +173,28 @@ it('keeps a 429 throttle that the quota did not set', function () {
         ->and(($this->current)()->throttledUntil())->not->toBeNull();
 });
 
-it('sends no business request for a connection that is not usable, even with a fresh grant', function (string $status) {
+it('sends no business request for a connection that is not usable, even with a fresh grant', function (string $status, bool $checkMayRead) {
     ($this->boot)();
     $this->s['repo']->transitionStatus($this->connection->id(), $status, 'test');
 
     $e = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('invoices.json'));
-    $health = $this->s['clients']->forConnection(($this->current)(), $this->s['clients']->tokens(($this->current)(), true))->get('account.json');
+    try {
+        $health = $this->s['clients']->forConnection(($this->current)(), $this->s['clients']->tokens(($this->current)(), true), true, true)->get('account.json')->status;
+    } catch (\Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive) {
+        $health = 'inactive';
+    }
 
     expect($e)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive::class)
         ->and($this->fake->calls('GET', 'accounts/*/invoices.json'))->toBe([])
         ->and($this->fake->calls('POST', 'oauth/token'))->toBe([])
-        ->and($health->status)->toBe(200);
-})->with(['disabled', 'paused', 'needs_reauth', 'error', 'pending_auth']);
+        ->and($health)->toBe($checkMayRead ? 200 : 'inactive');
+})->with([
+    'disabled' => ['disabled', false],
+    'paused' => ['paused', false],
+    'needs_reauth' => ['needs_reauth', true],
+    'error' => ['error', true],
+    'pending_auth' => ['pending_auth', true],
+]);
 
 it('throttles the connection on a 429 that resets in more than 15 minutes and sends nothing until then', function () {
     ($this->boot)();
@@ -194,7 +204,8 @@ it('throttles the connection on a 429 that resets in more than 15 minutes and se
     $first = fakturoidCatch(fn () => $client->get('invoices.json'));
     $waiting = fakturoidCatch(fn () => $client->get('subjects.json'));
     $sentWhileWaiting = count($this->fake->calls('GET', 'accounts/*/subjects.json'));
-    $health = $this->s['clients']->forConnection(($this->current)())->get('account.json');
+    $health = $this->s['clients']->forConnection(($this->current)(), null, true, true)->get('account.json');
+    $ordinaryHealth = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('account.json'));
     fakturoidTravel($this->fake, 3601);
     $later = $client->get('subjects.json');
 
@@ -204,6 +215,7 @@ it('throttles the connection on a 429 that resets in more than 15 minutes and se
         ->and($waiting->retryAfterSeconds)->toBe(3600)
         ->and($sentWhileWaiting)->toBe(0)
         ->and($health->status)->toBe(200)
+        ->and($ordinaryHealth)->toBeInstanceOf(RateLimited::class)
         ->and($later->status)->toBe(200);
 });
 
@@ -262,13 +274,68 @@ it('takes the limit from quota.monthly, the account, or the plan table', functio
         ->and($this->s['quota']->limit($fromPlan))->toBe(20000);
 });
 
-it('treats the health reads as exempt', function (string $path, bool $exempt) {
-    expect(ConnectionGuard::health($path))->toBe($exempt);
+it('treats only GET of the check\'s exact reads as health reads', function (string $method, string $path, bool $exempt) {
+    expect(ConnectionGuard::health($method, $path))->toBe($exempt);
 })->with([
-    ['/user.json', true],
-    ['/accounts/demo-shop/account.json', true],
-    ['/accounts/demo-shop/bank_accounts.json', true],
-    ['/accounts/demo-shop/number_formats/invoices.json', true],
-    ['/accounts/demo-shop/invoices.json', false],
-    ['/accounts/demo-shop/subjects.json', false],
+    ['GET', '/user.json', true],
+    ['GET', '/accounts/demo-shop/account.json', true],
+    ['GET', '/accounts/demo-shop/bank_accounts.json', true],
+    ['GET', '/accounts/demo-shop/number_formats/invoices.json', true],
+    ['POST', '/accounts/demo-shop/account.json', false],
+    ['PATCH', '/accounts/demo-shop/bank_accounts.json', false],
+    ['GET', '/accounts/demo-shop/subjects/user.json', false],
+    ['GET', '/accounts/demo-shop/invoices/1/account.json', false],
+    ['GET', '/accounts/demo-shop/invoices.json', false],
+    ['GET', '/accounts/demo-shop/subjects.json', false],
 ]);
+
+it('sends nothing for a paused or disabled connection, not even a health read, while a grant is cached', function (string $status, bool $checking) {
+    ($this->boot)();
+    $this->s['repo']->transitionStatus($this->connection->id(), $status, 'test');
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)(), $this->s['clients']->tokens(($this->current)(), true), true, $checking)->get('account.json'));
+
+    expect($e)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive::class)
+        ->and($this->fake->calls())->toBe([]);
+})->with([
+    'paused' => ['paused', false],
+    'disabled' => ['disabled', false],
+    'paused, check client' => ['paused', true],
+    'disabled, check client' => ['disabled', true],
+]);
+
+it('lets only the check client read health for a connection that needs to be connected again', function () {
+    ($this->boot)();
+    $this->s['repo']->transitionStatus($this->connection->id(), 'needs_reauth', 'test');
+
+    $ordinary = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('account.json'));
+    $sentByOrdinary = $this->fake->calls();
+    $checked = $this->s['clients']->forConnection(($this->current)(), $this->s['clients']->tokens(($this->current)(), true), true, true)->get('account.json');
+
+    expect($ordinary)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive::class)
+        ->and($sentByOrdinary)->toBe([])
+        ->and($checked->status)->toBe(200);
+});
+
+it('hands out no cached grant for a connection that may not send', function (string $status) {
+    ($this->boot)();
+    $this->s['repo']->transitionStatus($this->connection->id(), $status, 'test');
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->tokens(($this->current)())->token());
+
+    expect($e)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive::class);
+})->with(['paused', 'disabled', 'needs_reauth']);
+
+it('returns a write Fakturoid accepted even when counting it fails, and logs the failure', function () {
+    ($this->boot)();
+    $client = $this->s['clients']->forConnection(($this->current)());
+    $client->get('invoices.json');
+    DB::statement("CREATE TRIGGER fakturoid_quota_broken BEFORE UPDATE OF used ON fakturoid_quota BEGIN SELECT RAISE(ABORT, 'quota store down'); END");
+
+    $created = $client->post('subjects.json', ['name' => 'Jana Example']);
+
+    expect($created->status)->toBe(201)
+        ->and(count($this->fake->writes('accounts/*/subjects.json')))->toBe(1)
+        ->and(array_column($this->s['logger']->records, 'message'))->toContain('afinafakturoid.quota_record_failed')
+        ->and(json_encode($this->s['logger']->records))->not->toContain('quota store down');
+});

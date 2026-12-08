@@ -62,9 +62,10 @@ final class FakturoidClients
         return new AuthorizationCodeTokens($this->connections, $connection->id(), $this->endpoint($connection), $this->quota->clock(), $anyStatus);
     }
 
-    public function forConnection(Connection $connection, ?TokenProvider $tokens = null, bool $withSlug = true): FakturoidClient
+    /** @param bool $checking only for the connection check and `fakturoid:accounts`: health reads in any status but paused or disabled */
+    public function forConnection(Connection $connection, ?TokenProvider $tokens = null, bool $withSlug = true, bool $checking = false): FakturoidClient
     {
-        $guard = new ConnectionGuard($this->connections, $this->quota, $connection, $this->logger);
+        $guard = new ConnectionGuard($this->connections, $this->quota, $connection, $this->logger, $checking);
         $client = new FakturoidClient(
             $this->config($connection, $withSlug),
             $tokens ?? $this->tokens($connection),

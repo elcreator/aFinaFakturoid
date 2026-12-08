@@ -5,7 +5,6 @@
 namespace Elcreator\aFinaFakturoid\Http;
 
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
-use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 
 /**
  * What a connection adds around each request of its client: the throttle and the monthly quota before it, the
@@ -14,8 +13,8 @@ use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
  */
 interface RequestGuard
 {
-    /** @throws RateLimited when the request must not be sent now */
-    public function before(string $path): void;
+    /** @throws FakturoidException RateLimited or ConnectionInactive when the request must not be sent now */
+    public function before(string $method, string $path): void;
 
     /** Fakturoid answered (any status). */
     public function answered(string $path, int $status): void;

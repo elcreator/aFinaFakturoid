@@ -31,7 +31,7 @@ class AccountsCommand extends Command
 
         try {
             // The slug may be the very thing that is wrong: /user.json does not need it.
-            $client = $clients->forConnection($connection, $clients->tokens($connection, true), false);
+            $client = $clients->forConnection($connection, $clients->tokens($connection, true), false, true);
             $accounts = $client->get('/user.json')->data['accounts'] ?? [];
         } catch (FakturoidException $e) {
             $this->error($e->deliveryReason());

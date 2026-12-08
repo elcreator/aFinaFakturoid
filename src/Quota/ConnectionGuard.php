@@ -19,20 +19,25 @@ use Psr\Log\NullLogger;
 /**
  * The connection around each request of its client (spec §19, §20.1):
  *
- * - before: a connection that is not active or degraded sends nothing (ConnectionInactive); once an hour the
- *   account is refreshed (Fakturoid's request count); a used-up monthly quota under
+ * - before: a paused or disabled connection sends nothing at all (ConnectionInactive), and any other connection
+ *   that is not active or degraded only the health reads of the connection check's client (`$checking`). Once an
+ *   hour the account is refreshed (Fakturoid's request count); a used-up monthly quota under
  *   `quota.on_exhausted=defer` throttles the connection until the next month, under `continue` it is logged once a
  *   day; a throttled connection sends nothing and answers RateLimited, and the quota's own throttle is lifted once
- *   the quota no longer holds requests back. Health reads (user, account, bank accounts,
- *   number formats) always pass, so the connection check works while it waits;
- * - after each answer: one request counted;
+ *   the quota no longer holds requests back. Health reads (GET of user, account, bank accounts, number formats) of
+ *   the check client and of the hourly refresh pass the quota and the throttle, so the check works while it waits;
+ * - after each answer: one request counted; a failure to count is logged, never thrown, so a write Fakturoid
+ *   accepted is never reported as failed;
  * - a 429 whose reset is more than 15 minutes away throttles the connection; a 401 after the renewal moves it to
  *   `needs_reauth`, a 402 to `degraded` (only from active or degraded, never out of paused or disabled).
  */
 final class ConnectionGuard implements RequestGuard
 {
-    /** Reads of the connection check and health; they are never refused by the throttle or the quota. */
-    public const HEALTH_PATHS = ['/user.json', '/account.json', '/bank_accounts.json', '/number_formats/invoices.json'];
+    /** GET reads of the connection check (paths below the base URL). */
+    public const HEALTH_PATHS = '~^/(?:user\.json|accounts/[a-z0-9-]+/(?:account|bank_accounts|number_formats/invoices)\.json)$~';
+
+    /** Statuses for which nothing is sent, not even by the check. */
+    public const SILENT = ['paused', 'disabled'];
 
     /** Statuses whose connection may send business requests. */
     public const USABLE = ['active', 'degraded'];
@@ -45,11 +50,15 @@ final class ConnectionGuard implements RequestGuard
     /** @var (\Closure(Connection): void)|null */
     private ?\Closure $hourly = null;
 
+    private bool $refreshing = false;
+
     public function __construct(
         private readonly ConnectionRepository $connections,
         private readonly QuotaBudget $quota,
         private readonly Connection $connection,
         ?LoggerInterface $logger = null,
+        /** The client of the connection check (`check()`, `fakturoid:accounts`): it may read health in any status but paused or disabled. */
+        private readonly bool $checking = false,
     ) {
         $this->logger = $logger ?? new NullLogger();
     }
@@ -62,25 +71,40 @@ final class ConnectionGuard implements RequestGuard
         return $this;
     }
 
-    public function before(string $path): void
+    public function before(string $method, string $path): void
     {
-        if (self::health($path)) {
+        $health = self::health($method, $path);
+
+        if ($health && $this->refreshing) {
+            // The hourly refresh inside before() of a request that already passed every rule.
             return;
         }
 
         $current = $this->connections->get($this->connection->id());
+
+        if (in_array($current->status(), self::SILENT, true)) {
+            throw new ConnectionInactive($current->status());
+        }
+
+        if ($health && $this->checking) {
+            return;
+        }
 
         if (!in_array($current->status(), self::USABLE, true)) {
             throw new ConnectionInactive($current->status());
         }
 
         if ($this->hourly !== null && $this->quota->claimSync($current)) {
+            $this->refreshing = true;
+
             try {
                 ($this->hourly)($current);
                 $current = $this->connections->get($current->id());
             } catch (\Throwable $e) {
                 // The count stays the package's own until the next hour; the request itself goes on.
                 $this->logger->warning('afinafakturoid.account_refresh_failed', ['connection_id' => $current->id(), 'error' => (new \ReflectionClass($e))->getShortName()]);
+            } finally {
+                $this->refreshing = false;
             }
         }
 
@@ -114,8 +138,15 @@ final class ConnectionGuard implements RequestGuard
 
     public function answered(string $path, int $status): void
     {
-        if (!str_starts_with($path, '/__fake')) {
+        if (str_starts_with($path, '/__fake')) {
+            return;
+        }
+
+        try {
             $this->quota->record($this->connection);
+        } catch (\Throwable $e) {
+            // Counting is best effort: the answer (maybe an accepted write) must reach the caller, or a retry duplicates it.
+            $this->logger->error('afinafakturoid.quota_record_failed', ['connection_id' => $this->connection->id(), 'path' => $path, 'status' => $status, 'error' => (new \ReflectionClass($e))->getShortName()]);
         }
     }
 
@@ -132,15 +163,9 @@ final class ConnectionGuard implements RequestGuard
         };
     }
 
-    public static function health(string $path): bool
+    public static function health(string $method, string $path): bool
     {
-        foreach (self::HEALTH_PATHS as $suffix) {
-            if (str_ends_with($path, $suffix)) {
-                return true;
-            }
-        }
-
-        return false;
+        return strtoupper($method) === 'GET' && preg_match(self::HEALTH_PATHS, $path) === 1;
     }
 
     private function transition(string $to, string $reason): void

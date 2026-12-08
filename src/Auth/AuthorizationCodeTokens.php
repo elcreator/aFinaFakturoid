@@ -25,8 +25,9 @@ use Elcreator\aFinaFakturoid\Support\Clock;
  *   and a grant another process stored meanwhile is taken instead of refreshing. A rotated refresh token is stored.
  * - `invalidate()` clears the stored grant only if it is still the one this instance handed out.
  * - A refused refresh token (`invalid_grant`, a revoked authorization) or app moves an active or degraded
- *   connection to `needs_reauth`. Only the connection check (`$anyStatus`) refreshes for a connection in another
- *   status.
+ *   connection to `needs_reauth`. Grants (cached or new) are handed out for active and degraded connections only;
+ *   the connection check (`$anyStatus`) also gets them for pending, failed and needs_reauth, never for paused or
+ *   disabled.
  */
 final class AuthorizationCodeTokens implements TokenProvider
 {
@@ -39,6 +40,9 @@ final class AuthorizationCodeTokens implements TokenProvider
     public const GRANT_KEYS = ['refresh_token', 'grant_client', 'access_token', 'expires_at'];
 
     private const USABLE = ['active', 'degraded'];
+
+    /** Nothing is refreshed or handed out for these, not even for the check. */
+    private const SILENT = ['paused', 'disabled'];
 
     private readonly Clock $clock;
 
@@ -113,15 +117,15 @@ final class AuthorizationCodeTokens implements TokenProvider
                 return [null, 0, new NotConnected()];
             }
 
+            if (in_array($connection->status(), self::SILENT, true) || (!$this->anyStatus && !in_array($connection->status(), self::USABLE, true))) {
+                return [null, 0, new ConnectionInactive($connection->status())];
+            }
+
             $stored = (string) ($credentials['access_token'] ?? '');
             $expiresAt = (int) ($credentials['expires_at'] ?? 0);
 
             if (!$force && $stored !== '' && $this->fresh($expiresAt)) {
                 return [$stored, $expiresAt, null];
-            }
-
-            if (!$this->anyStatus && !in_array($connection->status(), self::USABLE, true)) {
-                return [null, 0, new ConnectionInactive($connection->status())];
             }
 
             try {

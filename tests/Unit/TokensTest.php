@@ -154,12 +154,12 @@ it('refreshes nothing for a disabled connection and never moves it', function ()
     $this->fake->revokeGrants()->clearJournal();
 
     $inactive = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
-    $refused = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection, true)->token());
+    $forCheck = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection, true)->token());
 
     expect($inactive)->toBeInstanceOf(ConnectionInactive::class)
         ->and((new OutcomeMapper())->map($inactive)->code)->toBe('inactive')
-        ->and($refused)->toBeInstanceOf(AuthFailed::class)
-        ->and(($this->grants)())->toBe(1)
+        ->and($forCheck)->toBeInstanceOf(ConnectionInactive::class)
+        ->and(($this->grants)())->toBe(0)
         ->and($this->s['repo']->get($this->connection->id())->status())->toBe('disabled');
 });
 

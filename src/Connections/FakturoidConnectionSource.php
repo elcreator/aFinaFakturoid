@@ -147,7 +147,7 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource
         $checks = ['client' => true, 'authorization' => true, 'access' => true];
 
         try {
-            $clients->snapshots()->refresh($connection, $clients->forConnection($connection, $tokens));
+            $clients->snapshots()->refresh($connection, $clients->forConnection($connection, $tokens, checking: true));
         } catch (NotFound|PolicyRefused) {
             return ConnectionCheck::failed(Lang::get('check_account_slug', ['slug' => $slug, 'id' => $connection->id()]), $checks + ['account' => false]);
         } catch (AuthFailed) {

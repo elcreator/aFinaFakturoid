@@ -227,7 +227,7 @@ final class FakturoidClient
         try {
             $url = $this->url($path);
             $this->gate();
-            $this->guard?->before($logPath);
+            $this->guard?->before($method, $logPath);
             $token = $this->tokens->token();
             $response = $this->answer($method, $url, $logPath, $query, $json, $accept, $token);
 
