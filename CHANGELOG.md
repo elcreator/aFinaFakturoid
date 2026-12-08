@@ -19,10 +19,10 @@ All notable changes to this package are recorded here. The format follows
 - The Fakturoid connection kind in the aFina kernel (`FakturoidConnectionSource`): the fields of the connection,
   validation before a save, and a read-only check (credentials, access, account, bank account, plan features,
   quota) with `pending_auth`, `degraded` codes and `needs_reauth`. `FakturoidConnections::find()` by account slug.
-- Connecting with the OAuth2 authorization code flow: the module **Modules → aFinaFakturoid** (Connect, the
-  redirect URL to register) and its callback inside the manager, with a one-time `state` bound to the connection and
-  the manager (table `fakturoid_oauth_states`). `AuthorizationCodeTokens` refreshes one cached access grant per
-  connection from the stored refresh grant under the connection's row lock; a revoked authorization moves the
+- Connecting with the OAuth2 authorization code flow through the aFina kernel's OAuth connect (aFina 0.1.7):
+  `FakturoidConnectionSource` declares Fakturoid's profile (no PKCE or scopes, HTTP Basic, the `User-Agent`, no
+  refresh token rotation) and *Connect* on the connection's card in aFina does the rest. `KernelTokens` hands the
+  client the kernel's access token; a revoked authorization or a 401 that a new token does not fix moves the
   connection to `needs_reauth`. `pending_auth` until connected.
 - The account snapshot (plan, limit, VAT mode, currency, bank accounts, number formats) as the connection's
   undeclared setting `account`, written only when it changes.
@@ -58,3 +58,18 @@ All notable changes to this package are recorded here. The format follows
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
   `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and
   the fault `grantRevoked()`. `FakeClientCredentials` is now `FakeRefreshTokens`.
+- The OAuth connect moved onto the aFina kernel (FK02b). For a site that ran 0.1.1 to 0.1.3:
+  - the redirect URL is now aFina's, `…/modules/<md5 of "aFina">/oauth/callback`: change it in the Fakturoid OAuth
+    app (the connection's card and `fakturoid:doctor` show it);
+  - a stored authorization is not taken over: the kernel keys a grant to its client by another hash, so the
+    connection goes to `pending_auth` at its next check and waits, sending nothing, until it is connected again.
+- `TokenProvider` has `refused($token)`, called when Fakturoid answers 401 for the token handed out after
+  `invalidate()`. `FakeFakturoid` refuses a `localhost` redirect URL and has the fault `unauthorized()` (401 on an
+  API call). `fakturoid:doctor` warns about a `localhost` redirect URL.
+
+### Removed
+
+- The package's own OAuth code: `Auth\Authorization`, `Auth\AuthorizationCodeTokens`, `Auth\OAuthEndpoint`,
+  `Auth\OAuthGrant` and `Auth\OAuthStates`, the module **Modules → aFinaFakturoid** (`Manager\ConnectController`,
+  `ManagerGate`, `ManagerUrls`, `routes/manager.php`) with its Connect page and callback, and its `oauth_*`
+  messages. The table `fakturoid_oauth_states` is dropped by a migration; aFina keeps the states.
