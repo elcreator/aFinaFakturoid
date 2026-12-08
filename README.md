@@ -21,7 +21,7 @@ tab, in the `afina:connection:*` commands and in the agent tools like any other.
 | `label` | setting | Optional name in the manager |
 | `account_slug` | setting, required | The account part of your Fakturoid address (`app.fakturoid.cz/<slug>`). It is also the connection's **account key**: create the connection with the slug as its account, and one account has at most one connection per environment. `fakturoid:accounts` lists the slugs your credentials can use |
 | `contact_email` | setting, required | Your own technical contact. Fakturoid requires it in the `User-Agent` of every request. Never a customer's address |
-| `client_id` | secret, required | Of your own OAuth app in Fakturoid: **Settings → User account → API access**, an integration for the authorization code flow whose redirect URL is the one the aFinaFakturoid module page shows |
+| `client_id` | secret, required | Of your own OAuth 2 app (integration) in Fakturoid, registered as Fakturoid's help "OAuth 2 pro tvůrce aplikací" describes, with the redirect URL the aFinaFakturoid module page shows |
 | `client_secret` | secret, required | Shown next to the client id. Stored encrypted |
 | `webhook_token` | secret, optional | What Fakturoid sends with each webhook; generated when webhooks are installed |
 | `vat_payer` | `auto`, `yes`, `no` | `auto` reads the account's VAT mode |

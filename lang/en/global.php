@@ -63,7 +63,7 @@ return [
     'field_contact_email' => 'Technical contact email',
     'field_contact_email_help' => 'Your own address. Fakturoid requires it in the User-Agent of every request, to contact you about your integration. Never a customer\'s address.',
     'field_client_id' => 'OAuth app Client ID',
-    'field_client_id_help' => 'In Fakturoid: Settings → User account → API access, create an integration for the authorization code flow, with its redirect URL set to the one shown on the aFinaFakturoid module page. Then click Connect there.',
+    'field_client_id_help' => 'Of your own OAuth 2 app (integration) in Fakturoid, registered as Fakturoid\'s help "OAuth 2 pro tvůrce aplikací" describes, with its redirect URL set to the one shown on the aFinaFakturoid module page. Then click Connect there.',
     'field_client_secret' => 'OAuth app Client Secret',
     'field_client_secret_help' => 'Shown next to the Client ID of the integration in Fakturoid. Stored encrypted.',
     'field_webhook_token' => 'Webhook token',
@@ -82,7 +82,7 @@ return [
     // The connection check (spec §5.5).
     'check_account_key' => 'The account key of the connection differs from the account slug :slug. Create the connection with the account slug as its account key.',
     'check_not_called' => 'The connection is :status, so Fakturoid is not called for it. Enable it, then test it.',
-    'check_missing_client' => 'Enter the client id and secret of your Fakturoid OAuth app (Settings → User account → API access, authorization code flow).',
+    'check_missing_client' => 'Enter the client id and secret of your Fakturoid OAuth 2 app (Fakturoid help: "OAuth 2 pro tvůrce aplikací").',
     'check_not_connected' => 'Connect the Fakturoid account: open the aFinaFakturoid module in the manager and click Connect. Until then the connection waits.',
     'check_authorization_refused' => 'Fakturoid refused the stored authorization (revoked, or issued to another app). Connect the account again on the aFinaFakturoid module page.',
     'check_reauth_unverified' => 'The authorization could not be verified now (:error). The connection still needs to be connected again; test it again later.',

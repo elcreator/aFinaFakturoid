@@ -27,7 +27,7 @@ it('declares the §5.2 fields with the secrets write-only', function () {
         ->and($schema->field('vat_payer')->options)->toBe(['auto', 'yes', 'no'])
         ->and($schema->field('plan')->options)->toBe(['auto', 'zdarma', 'na_lehko', 'na_kazdy_den', 'na_maximum', 'test'])
         ->and($schema->field('client_id')->help)->toBe('aFinaFakturoid::global.field_client_id_help')
-        ->and(\Elcreator\aFinaFakturoid\Support\Lang::get('field_client_id_help'))->toContain('Settings → User account → API access');
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::get('field_client_id_help'))->toContain('OAuth 2 pro tvůrce aplikací');
 });
 
 it('creates an active connection through the kernel ConnectionManager, the secrets encrypted', function () {
