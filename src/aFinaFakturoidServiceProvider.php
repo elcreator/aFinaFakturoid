@@ -158,6 +158,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(OrderReferences::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(ReviewQueue::class),
         ));
         $this->app->singleton(PdfFetchJob::class, static fn ($app) => new PdfFetchJob(
             $app->make(ConnectionRepository::class),

@@ -15,6 +15,7 @@ final class WaitingFor extends FakturoidException
     public const ROUTING_RULES_INVALID = 'ROUTING_RULES_INVALID';
     public const AWAITING_FULL_PAYMENT = 'AWAITING_FULL_PAYMENT';
     public const AWAITING_INVOICE = 'AWAITING_INVOICE';
+    public const AWAITING_PDF = 'AWAITING_PDF';
 
     /** @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn */
     public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [])

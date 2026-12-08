@@ -54,6 +54,8 @@ final class PdfFetchJob implements JobHandlerInterface
         }
 
         if ($document->files !== []) {
+            DocumentRecorder::wakePdf($connection->id(), $invoiceId);
+
             return JobOutcome::succeeded(['pdf' => 'held']);
         }
 
@@ -62,11 +64,13 @@ final class PdfFetchJob implements JobHandlerInterface
 
             if ($pdf instanceof Pdf) {
                 $this->recorder->store($document->id, $pdf, (string) ($p['role'] ?? 'original'), $number, $subjectKey, $invoiceId);
+                DocumentRecorder::wakePdf($connection->id(), $invoiceId);
 
                 return JobOutcome::succeeded(['pdf' => 'stored', 'sha256' => $pdf->sha256()]);
             }
         } catch (ReviewRequired $e) {
             $this->reviews->settle($e, $connection);
+            DocumentRecorder::wakePdf($connection->id(), $invoiceId);
 
             return JobOutcome::permanent($e->getMessage());
         } catch (FakturoidException $e) {
@@ -87,6 +91,8 @@ final class PdfFetchJob implements JobHandlerInterface
     {
         $this->reviews->settle(new ReviewRequired(ReviewRequired::PDF_NOT_READY, "Fakturoid has not served the PDF of invoice {$number} after {$runtime->attempt()} attempts; the K44 document has no file.",
             $subjectKey, ['invoice_id' => $invoiceId, 'document_id' => $documentId]), $connection);
+        // Payments cannot wait for ever: once the review is raised they are posted without the PDF.
+        DocumentRecorder::wakePdf($connection->id(), $invoiceId);
 
         return JobOutcome::permanent($reason);
     }

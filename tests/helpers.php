@@ -585,7 +585,7 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['orderRefs'] = new \Elcreator\aFinaFakturoid\Export\OrderReferences($s['references']);
     $mappings = new \Elcreator\aFinaFakturoid\Mappings\FakturoidMappings(new \Elcreator\aFina\Mappings\MappingRepository(), $s['settings']);
     $s['router'] = new \Elcreator\aFinaFakturoid\Routing\Router($s['connections'], $s['references'], $s['settings']);
-    $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock']);
+    $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews']);
     $s['poster'] = new \Elcreator\aFinaFakturoid\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);
     $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock']);
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);

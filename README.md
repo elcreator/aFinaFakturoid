@@ -347,8 +347,11 @@ only by its members, and a view without `allocations`, or with an allocation mis
   and a company buyer it is kept as a visual copy, since Peppol may make the UBL the original. The PDF is
   read before the document is recorded (recording wakes the order's parked payments), and the document, the PDF or
   else the job `fakturoid.pdf`, and the order's reference are committed together. When the first download fails or
-  Fakturoid is still rendering, the job it asks again later (by then a payment may be on the invoice) and raises the review
-  `PDF_NOT_READY` if it never comes. A redelivery that finds the document without a file queues it again.
+  Fakturoid is still rendering, the job asks again later. Meanwhile payments of the invoice wait
+  (`AWAITING_PDF`), so the PDF kept is the invoice as issued; the job wakes them when it stores the PDF. Payments
+  cannot wait for ever: if the job gives up, it raises the review `PDF_NOT_READY` (it stays open) and the payments
+  are posted without the PDF. A redelivery that finds the document without a file and no such review queues the
+  job again.
 - A refused order (deleted, cancelled per `orders.cancelled_statuses`, unknown, another environment) fails its
   delivery with a remedy. When Fakturoid's total differs from the order's (its VAT rounding), the delivery's receipt
   shows `drift_minor`; the issued invoice is never changed.

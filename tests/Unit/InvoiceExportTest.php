@@ -458,6 +458,21 @@ it('refuses a view whose minimisation policy stripped allocations, and acknowled
         ->and(($this->invoices)())->toBe([]);
 });
 
+it('posts nothing on an existing invoice while the Finance read is incomplete, and parks with the manual way out', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->s['financeHolder']['finance'] = null;
+
+    $outcome = ($this->deliver)(['amount' => 12100]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and($outcome->error)->toContain('sum is not known')
+        ->and($outcome->error)->toContain('fakturoid:invoice')
+        ->and(($this->invoices)()[0]['payments'])->toBe([])
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
 it('parks with a clear reason when the order has more Finance payments than are read', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = null;

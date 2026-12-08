@@ -31,6 +31,9 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Http\Pdf;
 use Illuminate\Support\Facades\DB;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -67,7 +70,35 @@ final class DocumentRecorder
         private readonly OrderReferences $references,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?ReviewQueue $reviews = null,
     ) {
+    }
+
+    /** The subject a payment waiting for the invoice's PDF parks on; the job wakes it when it ends. */
+    public static function pdfSubject(string $connectionId, int $invoiceId): array
+    {
+        return ['source' => 'afinafakturoid', 'entity_type' => 'fakturoid_pdf', 'entity_id' => $connectionId . '.' . $invoiceId];
+    }
+
+    public static function wakePdf(string $connectionId, int $invoiceId): void
+    {
+        Parking::wakeKey(DB::connection(), Subject::of(self::pdfSubject($connectionId, $invoiceId))->key(), Carbon::now());
+    }
+
+    /**
+     * Whether the invoice's original PDF is still to come: no file, and the job has not given up (the review
+     * PDF_NOT_READY was never raised for the order). Payments wait meanwhile, so the PDF kept is the invoice as issued.
+     */
+    public function pdfPending(Connection $connection, OrderSnapshot $order, string $documentId): bool
+    {
+        $document = $this->queries->find($documentId);
+
+        return $document !== null && $document->files === [] && !$this->gaveUp($connection, $order);
+    }
+
+    private function gaveUp(Connection $connection, OrderSnapshot $order): bool
+    {
+        return $this->reviews?->exists($connection->id(), ReviewRequired::PDF_NOT_READY, SubjectResolver::orderKey($order)) ?? false;
     }
 
     /**
@@ -136,7 +167,8 @@ final class DocumentRecorder
     {
         $document = $this->queries->find($documentId);
 
-        if ($document === null || $document->files !== []) {
+        // Held, or the job gave up: queuing it again would hold the payments once more.
+        if ($document === null || $document->files !== [] || $this->gaveUp($connection, $order)) {
             return null;
         }
 

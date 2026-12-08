@@ -189,6 +189,8 @@ return [
     'remedy_document_changed_after_issue' => 'Compare the invoice in Fakturoid with the one kept in aFina (Documents). An issued invoice is corrected by a credit note, never changed.',
     'error_awaiting_full_payment' => 'The invoice waits until the order is paid in full.',
     'remedy_awaiting_full_payment' => 'Nothing to do: the invoice is issued when the rest is paid, and each payment is then posted on it.',
+    'error_awaiting_pdf' => 'The payment waits until the PDF of the invoice as issued is kept.',
+    'remedy_awaiting_pdf' => 'Nothing to do: the job fakturoid.pdf fetches the PDF and the payment is posted then. If Fakturoid never serves it, the review PDF_NOT_READY is raised and the payment is posted anyway.',
     'error_awaiting_invoice' => 'The payment waits for the order\'s invoice.',
     'remedy_awaiting_invoice' => 'Issue the invoice (the order\'s status, or fakturoid:invoice for the manual trigger); the payment is then posted on it.',
 

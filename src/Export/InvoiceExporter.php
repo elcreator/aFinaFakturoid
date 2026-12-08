@@ -107,6 +107,11 @@ final class InvoiceExporter
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->number, 'document_id' => $documentId] + $receipt + array_filter(['adopted' => $invoice->adopted ?: null, 'pdf' => $pdf]);
 
         if ($capture !== null) {
+            if ($this->documents->pdfPending($connection, $order, $documentId)) {
+                throw new WaitingFor(WaitingFor::AWAITING_PDF, "The PDF of Fakturoid invoice {$invoice->number} is not kept yet; the payment of order {$order->localId} is posted once it is, so the PDF stays the invoice as issued.",
+                    [DocumentRecorder::pdfSubject($connection->id(), $invoice->id)]);
+            }
+
             // An intent from an earlier attempt goes through the poster whatever is left now: it may have landed.
             $posted = $this->payments->post($connection, $order, $invoice, $capture, $client, $this->remaining($order, $capture));
 
@@ -168,7 +173,7 @@ final class InvoiceExporter
         $covered = $this->covered($order, $capture);
 
         if ($covered === null) {
-            throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "Order {$order->localId} has more payment records in aFina Finance than are read (" . (OrderPayments::PAGE * OrderPayments::MAX_PAGES) . "); their sum is not known, so the invoice waits. Issue it with fakturoid:invoice once the order is paid.", $wakeOn);
+            throw $this->unknownSum($order);
         }
 
         if ($covered < $order->total->amount_minor) {
@@ -186,13 +191,27 @@ final class InvoiceExporter
             return null;
         }
 
-        foreach (($this->financePayments)($order) ?? [] as $p) {
+        $all = ($this->financePayments)($order);
+
+        // Too many records to read: what is left of the payment is not known, and posting it whole could be wrong.
+        if ($all === null) {
+            throw $this->unknownSum($order);
+        }
+
+        foreach ($all as $p) {
             if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
                 return max(0, $p->capturedMinor - $p->refundedMinor);
             }
         }
 
         return null;
+    }
+
+    private function unknownSum(OrderSnapshot $order): WaitingFor
+    {
+        return new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "Order {$order->localId} has more payment records in aFina Finance than are read (" . (OrderPayments::PAGE * OrderPayments::MAX_PAGES)
+            . '); their sum is not known, so nothing is issued or posted automatically. Issue the invoice with fakturoid:invoice and record the payment in Fakturoid by hand.',
+            [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]]);
     }
 
     /** The captured sum of the order less refunds, by other providers than Fakturoid, in its currency; null: not known. */

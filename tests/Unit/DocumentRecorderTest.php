@@ -148,6 +148,49 @@ it('reads the PDF before the document is recorded, so payments the record wakes 
         ->and(($this->job)())->toBeNull();
 });
 
+it('holds a payment while the PDF is pending, and the job that stores it wakes the payment, which is then posted', function () {
+    $this->fake->inject(Fault::pdfNotReady(), 'GET', 'accounts/*/invoices/*/download.pdf', 4);
+    $receipt = ($this->issue)();
+    $deliver = fn () => $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['factId' => 'fact-1']));
+    $subject = DocumentRecorder::pdfSubject($this->s['connection']->id(), $receipt['invoice_id']);
+
+    $parked = $deliver();
+    $paymentsWhileParked = count($this->fake->records('invoices')[0]['payments'] ?? []);
+    DB::enableQueryLog();
+    $stored = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(1));
+    $woke = collect(DB::getQueryLog())->contains(fn (array $q) => in_array(\Elcreator\aFina\Delivery\Subject::of($subject)->key(), $q['bindings'], true));
+    DB::disableQueryLog();
+    $posted = $deliver();
+
+    expect($receipt['pdf'])->toBe('pending')
+        ->and([$parked->kind, $parked->code])->toBe([\Elcreator\aFina\Delivery\DeliveryOutcome::PARKED, 'AWAITING_PDF'])
+        ->and(array_map(fn ($w) => $w->toArray(), $parked->wakeOn))->toBe([$subject])
+        ->and($paymentsWhileParked)->toBe(0)
+        ->and($stored->result['pdf'] ?? null)->toBe('stored')
+        ->and($woke)->toBeTrue()
+        ->and($posted->kind)->toBe(\Elcreator\aFina\Delivery\DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->records('invoices')[0]['payments'])->toHaveCount(1);
+});
+
+it('posts a held payment once the job gives up on the PDF, and keeps the review open', function () {
+    $this->fake->inject(Fault::pdfNotReady(), 'GET', 'accounts/*/invoices/*/download.pdf', 50);
+    $receipt = ($this->issue)();
+    $deliver = fn () => $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['factId' => 'fact-1']));
+
+    $parked = $deliver();
+    $last = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(DocumentRecorder::JOB_ATTEMPTS));
+    $posted = $deliver();
+    $jobs = DB::table('afina_jobs')->where('job_type', DocumentRecorder::JOB)->count();
+
+    expect($parked->code)->toBe('AWAITING_PDF')
+        ->and($last->kind)->toBe(JobOutcome::PERMANENT)
+        ->and($posted->kind)->toBe(\Elcreator\aFina\Delivery\DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->records('invoices')[0]['payments'])->toHaveCount(1)
+        ->and($this->s['reviews']->findOpen($this->s['connection']->id(), 'PDF_NOT_READY', 'order:shop:1001'))->not->toBeNull()
+        ->and($this->s['queries']->find($receipt['document_id'])->files)->toBe([])
+        ->and($jobs)->toBe(1);
+});
+
 it('records an adopted or reissued invoice once and does not fetch the PDF again', function () {
     $first = ($this->issue)();
     $second = ($this->issue)();
