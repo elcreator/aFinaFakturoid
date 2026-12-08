@@ -64,7 +64,7 @@ All notable changes to this package are recorded here. The format follows
   the tax, `client_*`, note and number format fields of an invoice.
 - Issuing invoices and posting payments (FK05). A `payments.v1` consumer per connection (and `orders.v1` under the
   `on_status` trigger) with the package's minimisation allowlist; `invoice.create` through aFina's OperationRunner
-  with adoption by `custom_id`; `payment.create` per capture, dated by the capture in `fakturoid.timezone`, with the
+  with adoption by `custom_id`; `payment.create` per capture, net of refunds made before posting, dated by the capture in `fakturoid.timezone`, with the
   payment intent stored before sending; the loop rules (own events, Fakturoid captures, intents, one document per
   order); deposits and partial payments wait for the full payment (captures net of refunds, every Finance page; without Finance only
   the capture's own amount counts); a view without `allocations` is a minimisation error, only an empty list a

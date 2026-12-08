@@ -38,6 +38,13 @@ final readonly class Capture
     ) {
     }
 
+    /** The same capture for another amount in its currency (what is left after refunds). */
+    public function withAmount(int $amountMinor): self
+    {
+        return new self($this->commerceSource, $this->orderLocalId, new Money($amountMinor, $this->money->currency), $this->ledgerKind, $this->provider,
+            $this->methodCode, $this->paidAt, $this->factRef, $this->paymentId, $this->eventId, $this->financePaymentId);
+    }
+
     /**
      * One capture per allocation of the event.
      *

@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaFakturoid\Payments;
 
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
@@ -87,13 +88,15 @@ final class PaymentPoster
         $amount = $capture->money->amount_minor;
         $key = InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoice->id . '/fact-' . $capture->factRef);
         $intent = $this->intents->open($connection, $invoice->id, $amount, $currency, $paidOn, $capture->factRef, $key);
+        // The amount of the first attempt stays: it may have been sent, and recovery looks for what was sent.
+        $amount = $intent->amountMinor;
 
         // The inbound side met the payment first and bound it to this intent.
         if ($intent->paymentId !== null) {
             return $this->finish($connection, $capture, $intent->paymentId, true);
         }
 
-        $body = ['paid_on' => $paidOn, 'amount' => $capture->money->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)];
+        $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)];
         $request = new OperationRequest(
             idempotencyKey: $key,
             class: OperationClass::FINANCIAL_WRITE,

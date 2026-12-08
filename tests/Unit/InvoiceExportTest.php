@@ -442,6 +442,65 @@ it('parks with a clear reason when the order has more Finance payments than are 
         ->and(($this->invoices)())->toBe([]);
 });
 
+// ---- Refunds before posting ----------------------------------------------------------------------------------
+
+it('posts a parked capture net of its refund, so the payments match what was paid', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $a = ['amount' => 12100, 'factId' => 'fact-a', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c1'];
+    $b = ['amount' => 6050, 'factId' => 'fact-b', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c2'];
+
+    $parked = ($this->deliver)($a);
+    $this->s['financeHolder']['finance'] = [
+        fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000c1', refunded: 6050),
+        fakturoidFinancePayment(6050, '0192a4f0-7c1e-7d3a-9b1e-0000000000c2'),
+    ];
+    ($this->deliver)($b);
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $postA = ($this->deliver)($a);
+    $postB = ($this->deliver)($b);
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and([$postA->kind, $postB->kind])->toBe([DeliveryOutcome::SUCCEEDED, DeliveryOutcome::SUCCEEDED])
+        ->and(array_map(fn ($p) => (string) $p['amount'], ($this->invoices)()[0]['payments']))->toBe(['60.5', '60.5'])
+        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('amount_minor')->map(fn ($v) => (int) $v)->all())->toBe([6050, 6050]);
+});
+
+it('posts nothing for a parked capture refunded in full, and says so in the receipt', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $a = ['amount' => 12100, 'factId' => 'fact-a', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c1'];
+
+    ($this->deliver)($a);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000c1', refunded: 12100)];
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $outcome = ($this->deliver)($a);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['payment_skipped'] ?? null)->toBe('refunded')
+        ->and(($this->invoices)()[0]['payments'])->toBe([])
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
+it('recovers a lost write of a refunded capture by the net amount it sent', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $a = ['amount' => 12100, 'factId' => 'fact-a', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000c1'];
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-0000000000c1', refunded: 6050)];
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    $lost = ($this->deliver)($a);
+    fakturoidTravel($this->fake, 400);
+    $found = ($this->deliver)($a);
+    $payments = ($this->invoices)()[0]['payments'];
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($payments)->toHaveCount(1)
+        ->and((string) $payments[0]['amount'])->toBe('60.5')
+        ->and($found->receipt)->toMatchArray(['payment_id' => $payments[0]['id'], 'payment_adopted' => true]);
+});
+
 it('counts captures net of refunds: a refunded earlier capture and a small new one do not cover the order', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = [

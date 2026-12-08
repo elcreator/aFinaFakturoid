@@ -105,7 +105,14 @@ final class InvoiceExporter
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->number, 'document_id' => $documentId] + $receipt + array_filter(['adopted' => $invoice->adopted ?: null, 'pdf' => $pdf]);
 
         if ($capture !== null) {
-            $posted = $this->payments->post($connection, $order, $invoice, $capture, $client);
+            $net = $this->net($order, $capture);
+
+            // Refunded in full before it could be posted. A refund after posting is FK09's.
+            if ($net === 0) {
+                return $receipt + ['payment_skipped' => 'refunded'];
+            }
+
+            $posted = $this->payments->post($connection, $order, $invoice, $capture->withAmount($net), $client);
             $this->documents->linkPayment($documentId, $capture->paymentId);
             $receipt['payment_id'] = $posted['payment_id'];
 
@@ -148,6 +155,22 @@ final class InvoiceExporter
         if ($covered < $order->total->amount_minor) {
             throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "The captures of order {$order->localId} cover {$covered} of {$order->total->amount_minor} minor units; the invoice waits for the full payment.", $wakeOn);
         }
+    }
+
+    /** What is left of the capture after refunds of its Finance payment; the event's amount when Finance has none. */
+    private function net(OrderSnapshot $order, Capture $capture): int
+    {
+        if ($capture->financePaymentId === null) {
+            return $capture->money->amount_minor;
+        }
+
+        foreach (($this->financePayments)($order) ?? [] as $p) {
+            if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
+                return min($capture->money->amount_minor, max(0, $p->capturedMinor - $p->refundedMinor));
+            }
+        }
+
+        return $capture->money->amount_minor;
     }
 
     /** The captured sum of the order less refunds, by other providers than Fakturoid, in its currency; null: not known. */

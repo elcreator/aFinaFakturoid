@@ -323,8 +323,11 @@ invoice. The order itself is always read through aFina's order port, never from 
   package looks for an invoice with the order's `custom_id` and adopts it; several are the review
   `IN_DOUBT_AMBIGUOUS`. An answer lost after sending is looked up the same way before anything is sent again,
   once the send window has passed (a send may still land): one invoice adopts it, several are `IN_DOUBT_AMBIGUOUS`.
-- **Payments.** Each capture becomes one Fakturoid payment: the amount allocated to the order, `paid_on` the
-  capture's date in `fakturoid.timezone`, `send_thank_you_email` from `payments.thank_you_email`. The payment intent
+- **Payments.** Each capture becomes one Fakturoid payment: the amount allocated to the order, less what its
+  Finance payment refunded before it was posted (a capture refunded in full posts nothing, receipt
+  `payment_skipped: refunded`; a refund after posting is left to a later release, FK09); the amount of the first
+  attempt is kept for retries and recovery; `paid_on` the capture's date in `fakturoid.timezone`,
+  `send_thank_you_email` from `payments.thank_you_email`. The payment intent
   is stored before sending, so the package never takes its own payment for a new one later. A capture in another
   currency than the invoice is refused (`CURRENCY_MISMATCH`). After a lost answer nothing is decided until the send
   window has passed, as the write may still land; then the payment is adopted only when exactly one unclaimed payment
