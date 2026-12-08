@@ -30,6 +30,26 @@ All notable changes to this package are recorded here. The format follows
   per connection and month, raised to Fakturoid's own count hourly, `quota.on_exhausted` `continue` or `defer`, the
   poll interval and the estimate of orders left. A long 429 throttles the connection.
 - Console: `fakturoid:accounts` and `fakturoid:doctor`.
+- Routing (`Routing\Router`): one Fakturoid connection per order by `routing.rules` (currency, language, domain,
+  billing country), else the only connection no rule names; `ROUTING_AMBIGUOUS` for two, a waiting delivery
+  (`ROUTING_NO_CONNECTION`) for a target that cannot take orders now, never another account. `pin()` fixes an
+  order's connection through a kernel external reference.
+- Customers (`Subjects\SubjectResolver`): the linked contact, then `custom_id`, then the exact IČO, then the exact
+  email, then a new contact under an idempotent kernel operation (adopted after a lost answer). Czech and Slovak
+  company ids (`registration_no`, `vat_no`, `local_vat_no`) taken from the order as stored, never derived; ambiguous
+  or conflicting contacts, a deleted linked contact and the free plan's subject limit go to the review queue;
+  `subjects.mode` `catch_all` for private buyers; `subjects.country_map` for free-text countries.
+- Review queue (`Review\ReviewQueue`, table `fakturoid_reviews`): one open item per connection, code and subject,
+  counted on repeat, without personal data; resolve and dismiss. A delivery that raised one settles.
+- Line inventory links (`Items\LineItems`): `items.mode` `adhoc`, `sku` or `mapped`, `items.require_inventory`
+  (`UNMAPPED_PRODUCT`), ad hoc below Na maximum.
+- Mappings: the seven `fakturoid.*` domains with their key and value rules, checked against the account (number
+  formats, bank accounts and their currency, inventory items) by `FakturoidMappingValidator`; `FakturoidMappings`
+  reads them with the wildcard fallback and the payment method defaults. Console: `fakturoid:mappings:export`,
+  `fakturoid:mappings:import` (checked first, written in one transaction, `--dry-run`, `--no-remote`) and `fakturoid:mappings:check`.
+- `FakeFakturoid`: a Slovak identified-person account `sk-shop` on Na maximum with inventory, `subjects/{id}.json`,
+  `inventory_items.json` (by `sku`) and `inventory_items/{id}.json` (403 `upgrade_required` without inventory),
+  `removeSubject()` and `setInventory()`; `route()` with a served method and pattern replaces its handler.
 - Defaults: `proforma.variable_symbol` is `fakturoid`; an unset `advance.scenario` means `tax_document` for a VAT
   payer and `final_on_payment` otherwise.
 

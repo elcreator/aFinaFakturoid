@@ -39,9 +39,10 @@ final class FakeFakturoid
     /** Paths below /api/v3 that take no bearer token. */
     public const OAUTH_PATHS = ['/oauth', '/oauth/token', '/oauth/revoke'];
 
-    /** Seeded accounts: a paid plan, and the free plan with its subject limit. */
+    /** Seeded accounts: a paid plan, the free plan with its subject limit, and a Slovak account with inventory. */
     public const ACCOUNT = 'demo-shop';
     public const FREE_ACCOUNT = 'free-shop';
+    public const SK_ACCOUNT = 'sk-shop';
 
     public const TOKEN_TTL = 7200;
     public const PAGE_SIZE = 40;
@@ -122,7 +123,18 @@ final class FakeFakturoid
     public function route(string $method, string $pattern, callable $handler): self
     {
         $regex = strtr(preg_quote($pattern, '~'), ['\{slug\}' => '(?P<slug>[A-Za-z0-9_-]+)', '\{id\}' => '(?P<id>\d+)']);
-        $this->routes[] = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler];
+        $route = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler];
+
+        // The same method and pattern again replaces the handler, so a test can override a served endpoint.
+        foreach ($this->routes as $i => $existing) {
+            if ($existing['method'] === $route['method'] && $existing['regex'] === $route['regex']) {
+                $this->routes[$i] = $route;
+
+                return $this;
+            }
+        }
+
+        $this->routes[] = $route;
 
         return $this;
     }
@@ -542,6 +554,24 @@ final class FakeFakturoid
         return $this;
     }
 
+    /** @param list<array<string, mixed>>|null $items the account's inventory items; null: a plan without inventory */
+    public function setInventory(string $slug, ?array $items): self
+    {
+        $this->account($slug);
+        $this->state->accounts[$slug]['inventory'] = $items === null ? null : array_column($items, null, 'id');
+
+        return $this;
+    }
+
+    /** Deletes a subject, as the merchant would in Fakturoid. */
+    public function removeSubject(int $id, string $slug = self::ACCOUNT): self
+    {
+        $this->account($slug);
+        unset($this->state->accounts[$slug]['subjects'][(string) $id]);
+
+        return $this;
+    }
+
     /** Sets the account's request count of the current month, as Fakturoid would report it. */
     public function setApiCallsUsed(string $slug, int $used): self
     {
@@ -639,6 +669,8 @@ final class FakeFakturoid
                 'bank_accounts' => $account['bank_accounts'],
                 'number_formats' => $account['number_formats'],
                 'subject_limit' => $account['subject_limit'],
+                // null: the plan has no inventory (A.21, A.24), and inventory requests answer 403.
+                'inventory' => isset($account['inventory']) ? array_column($account['inventory'], null, 'id') : null,
                 'subjects' => [],
                 'invoices' => [],
                 'numbers' => [],

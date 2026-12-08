@@ -42,6 +42,8 @@ function fakturoidBoot(bool $migrate = true): Container
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
     $capsule->bootEloquent();
+    // As Laravel's DatabaseServiceProvider does on a site: after-commit callbacks inside a caller's transaction.
+    $capsule->getConnection()->setTransactionManager(new \Illuminate\Database\DatabaseTransactionsManager());
     Model::setConnectionResolver($capsule->getDatabaseManager());
 
     $container->instance('db', $capsule->getDatabaseManager());
@@ -407,4 +409,102 @@ function fakturoidRun(\Illuminate\Console\Command $command, array $input, object
     $command->setOutput(new \Illuminate\Console\OutputStyle($args, $output));
 
     return [$command->handle(...$services), trim($output->fetch())];
+}
+
+// ---- Orders, subjects and mappings (FK03) --------------------------------------------------------------------
+
+/** The order source of the suite's snapshots. */
+const FAKTUROID_TEST_SOURCE = 'shop';
+
+/** A buyer of a snapshot: a person unless `company`, `companyId` or `vatId` is given. */
+function fakturoidCustomer(array $o = []): \Elcreator\aFina\Commerce\OrderCustomer
+{
+    $company = isset($o['company']) || isset($o['companyId']) || isset($o['vatId']);
+
+    return new \Elcreator\aFina\Commerce\OrderCustomer(
+        $o['type'] ?? ($company ? 'company' : 'person'),
+        array_key_exists('name', $o) ? $o['name'] : 'Jana Example',
+        $o['company'] ?? null,
+        $o['vatId'] ?? null,
+        null,
+        array_key_exists('email', $o) ? $o['email'] : 'jana@example.test',
+        $o['phone'] ?? null,
+        $o['companyId'] ?? null,
+        $o['taxId'] ?? null,
+    );
+}
+
+/** A billing address; `country` null leaves only `countryText`. */
+function fakturoidAddress(array $o = []): \Elcreator\aFina\Commerce\PostalAddress
+{
+    return new \Elcreator\aFina\Commerce\PostalAddress(
+        $o['name'] ?? null,
+        $o['company'] ?? null,
+        $o['line1'] ?? 'Ukázková 1',
+        $o['line2'] ?? null,
+        $o['city'] ?? 'Praha',
+        $o['postcode'] ?? '11000',
+        null,
+        array_key_exists('country', $o) ? $o['country'] : 'CZ',
+        $o['countryText'] ?? null,
+    );
+}
+
+/** One order line; `sku`, `variantSku`, `name` override. */
+function fakturoidLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
+{
+    $money = new \Elcreator\aFina\Events\Money(10000, $o['currency'] ?? 'CZK');
+
+    return new \Elcreator\aFina\Commerce\OrderLine(
+        $o['lineKey'] ?? 'l1', 1, 0, $o['sku'] ?? 'FLT-100', $o['productSku'] ?? ($o['sku'] ?? 'FLT-100'), $o['name'] ?? 'Water filter', '1',
+        $money, $money, true, true, '21', null, null, false, null, $o['variantSku'] ?? null,
+    );
+}
+
+/**
+ * An order snapshot of the suite's source. Keys: localId, environment, customerId, guestIdentity, currency, lang,
+ * domain, customer (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod.
+ */
+function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
+{
+    $currency = $o['currency'] ?? 'CZK';
+
+    return new \Elcreator\aFina\Commerce\OrderSnapshot(
+        $o['source'] ?? FAKTUROID_TEST_SOURCE,
+        (string) ($o['localId'] ?? '1001'),
+        null,
+        1,
+        $o['environment'] ?? 'live',
+        array_key_exists('customerId', $o) ? $o['customerId'] : '42',
+        $o['guestIdentity'] ?? null,
+        [],
+        [],
+        1,
+        1,
+        '2026-12-08T09:00:00Z',
+        '2026-12-08T09:00:00Z',
+        $currency,
+        new \Elcreator\aFina\Events\Money(10000, $currency),
+        $o['lines'] ?? [fakturoidLine(['currency' => $currency])],
+        false,
+        $o['reference'] ?? 'DEMO-1001',
+        null,
+        array_key_exists('customer', $o) ? $o['customer'] : fakturoidCustomer(),
+        array_key_exists('billing', $o) ? $o['billing'] : fakturoidAddress(),
+        true,
+        null,
+        null,
+        $o['lang'] ?? null,
+        $o['domain'] ?? null,
+        $o['paymentMethod'] ?? null,
+    );
+}
+
+/** Saves a mapping of `$connection` as the operator would (no check: the kernel stores values as typed). */
+function fakturoidMapping(\Elcreator\aFina\Connections\Connection $connection, string $domain, string $key, mixed $value, string $managedBy = 'local'): \Elcreator\aFina\Mappings\MappingValue
+{
+    $repo = new \Elcreator\aFina\Mappings\MappingRepository();
+    $current = $repo->getExact(new \Elcreator\aFina\Mappings\MappingQuery($domain, $key, $connection->id(), $connection->environment()));
+
+    return $repo->put(new \Elcreator\aFina\Mappings\MappingChange($domain, $key, $value, $connection->id(), $connection->environment(), '', $current?->revision, $managedBy));
 }

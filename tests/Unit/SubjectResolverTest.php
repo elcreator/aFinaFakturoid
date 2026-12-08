@@ -1,0 +1,334 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\DatabaseOperationRunner;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Subjects\SubjectMatch;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+
+/*
+ * Invented ids with valid checksums: CZ buyer IČO 45678901 (DIČ CZ45678901); SK buyer IČO 31415920,
+ * DIČ 2022123400, IČ DPH SK2022123400.
+ */
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = [], string $slug = FakeFakturoid::ACCOUNT): void {
+        $this->s = fakturoidServices($this->fake, $package);
+        $this->connection = $this->s['repo']->find('fakturoid', $slug, 'live') ?? fakturoidConnection($this->s, ['account_slug' => $slug]);
+        $this->client = $this->s['clients']->forConnection($this->connection);
+        $this->resolver = new SubjectResolver(new ExternalReferenceRepository(), new DatabaseOperationRunner(), new FakturoidMappings(new MappingRepository(), $this->s['settings']), $this->s['settings'], $this->s['quota']->clock());
+        $this->slug = $slug;
+    };
+    ($this->setUp)();
+    $this->resolve = fn (array $order = []) => $this->resolver->resolve($this->connection, fakturoidOrder($order), $this->client);
+    $this->subject = fn (array $body) => fakturoidSubject($this->fake, $body, $this->slug);
+    $this->created = fn () => array_values(array_filter($this->fake->records('subjects', $this->slug), fn (array $s) => str_starts_with((string) $s['custom_id'], 'evo:')));
+    $this->company = fn (array $o = []) => fakturoidCustomer($o + ['company' => 'Example Trade s.r.o.', 'companyId' => '45678901', 'taxId' => 'CZ45678901', 'vatId' => 'CZ45678901', 'email' => 'buy@example.test']);
+});
+
+it('creates the subject of a new private buyer, links it, and uses the link next time without asking Fakturoid', function () {
+    $first = ($this->resolve)();
+    $calls = count($this->fake->calls());
+    $second = ($this->resolve)(['localId' => '1002']);
+    $subject = $this->fake->record('subjects', $first->subjectId);
+
+    expect($first->via)->toBe(SubjectMatch::CREATED)
+        ->and($first->customId)->toBe('evo:default:shop:customer:42')
+        ->and($subject)->toMatchArray(['custom_id' => 'evo:default:shop:customer:42', 'type' => 'customer', 'name' => 'Jana Example', 'email' => 'jana@example.test',
+            'street' => 'Ukázková 1', 'city' => 'Praha', 'zip' => '11000', 'country' => 'CZ', 'registration_no' => null, 'vat_no' => null, 'setting_update_from_ares' => 'inherit'])
+        ->and($second->subjectId)->toBe($first->subjectId)
+        ->and($second->via)->toBe(SubjectMatch::REFERENCE)
+        ->and($this->fake->calls())->toHaveCount($calls);
+});
+
+it('keeps the same customer id of two order sources apart: own custom_id, own create, own contact', function () {
+    $shop = ($this->resolve)(['customerId' => '42']);
+    $other = ($this->resolve)(['customerId' => '42', 'source' => 'b2b', 'customer' => fakturoidCustomer(['name' => 'Petr Other', 'email' => 'petr@example.test'])]);
+    $keys = \Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->pluck('idempotency_key')->all();
+
+    expect($shop->customId)->toBe('evo:default:shop:customer:42')
+        ->and($other->customId)->toBe('evo:default:b2b:customer:42')
+        ->and($other->via)->toBe(SubjectMatch::CREATED)
+        ->and($other->subjectId)->not->toBe($shop->subjectId)
+        ->and(array_unique($keys))->toHaveCount(2)
+        ->and(($this->created)())->toHaveCount(2);
+});
+
+it('adopts one subject by custom_id and sends a review for several', function () {
+    $id = ($this->subject)(['custom_id' => 'evo:default:shop:customer:42', 'name' => 'Jana Example']);
+    $adopted = ($this->resolve)();
+    ($this->subject)(['custom_id' => 'evo:default:shop:customer:77']);
+    ($this->subject)(['custom_id' => 'evo:default:shop:customer:77']);
+    $error = fakturoidCatch(fn () => ($this->resolve)(['customerId' => '77']));
+
+    expect($adopted->subjectId)->toBe($id)
+        ->and($adopted->via)->toBe(SubjectMatch::CUSTOM_ID)
+        ->and($this->fake->writes('accounts/*/subjects.json'))->toHaveCount(3)
+        ->and($error)->toBeInstanceOf(ReviewRequired::class)
+        ->and($error->errorCode)->toBe('SUBJECT_AMBIGUOUS')
+        ->and($error->subjectKey)->toBe('order:shop:1001')
+        ->and($error->details['found_by'])->toBe('custom_id')
+        ->and($error->details['subject_ids'])->toHaveCount(2);
+});
+
+it('finds a company by its IČO, exactly, across pages of partial matches', function () {
+    foreach (range(1, 41) as $i) {
+        ($this->subject)(['name' => "Partial {$i}", 'registration_no' => '45678901' . $i]);
+    }
+    $id = ($this->subject)(['name' => 'Example Trade s.r.o.', 'registration_no' => '456 789 01', 'vat_no' => 'CZ45678901']);
+
+    $match = ($this->resolve)(['customer' => ($this->company)()]);
+
+    expect($match->subjectId)->toBe($id)
+        ->and($match->via)->toBe(SubjectMatch::REGISTRATION_NO)
+        ->and($this->fake->calls('GET', 'accounts/*/subjects/search.json'))->toHaveCount(2);
+});
+
+it('sends a review when two subjects carry the IČO', function () {
+    ($this->subject)(['name' => 'Example Trade', 'registration_no' => '45678901']);
+    ($this->subject)(['name' => 'Example Trade (old)', 'registration_no' => '45678901']);
+
+    $error = fakturoidCatch(fn () => ($this->resolve)(['customer' => ($this->company)()]));
+
+    expect($error)->toBeInstanceOf(ReviewRequired::class)
+        ->and($error->errorCode)->toBe('SUBJECT_AMBIGUOUS')
+        ->and($error->details['found_by'])->toBe('registration_no');
+});
+
+it('creates a company with an IČO that has no hit, even when another subject has its email', function () {
+    $other = ($this->subject)(['name' => 'Other Company a.s.', 'email' => 'buy@example.test', 'registration_no' => '12345679']);
+
+    $match = ($this->resolve)(['customer' => ($this->company)()]);
+    $subject = $this->fake->record('subjects', $match->subjectId);
+
+    expect($match->via)->toBe(SubjectMatch::CREATED)
+        ->and($match->subjectId)->not->toBe($other)
+        ->and($subject)->toMatchArray(['name' => 'Example Trade s.r.o.', 'full_name' => 'Jana Example', 'registration_no' => '45678901', 'vat_no' => 'CZ45678901', 'local_vat_no' => null]);
+});
+
+it('finds a private buyer by email, case-insensitive and exact, and sends a review for two', function () {
+    ($this->subject)(['name' => 'Someone Else', 'email' => 'xjana@example.test']);
+    $id = ($this->subject)(['name' => 'Jana E.', 'email' => 'JANA@example.test']);
+    $found = ($this->resolve)();
+    ($this->subject)(['name' => 'Petr', 'email' => 'petr@example.test']);
+    ($this->subject)(['name' => 'Petr Example', 'email' => 'Petr@Example.test']);
+    $error = fakturoidCatch(fn () => ($this->resolve)(['customerId' => '43', 'customer' => fakturoidCustomer(['name' => 'Petr', 'email' => 'petr@example.test'])]));
+
+    expect($found->subjectId)->toBe($id)
+        ->and($found->via)->toBe(SubjectMatch::EMAIL)
+        ->and($error)->toBeInstanceOf(ReviewRequired::class)
+        ->and($error->details['found_by'])->toBe('email')
+        ->and($error->getMessage())->not->toContain('petr@example.test');
+});
+
+it('sends a review when the adopted subject has other company ids, naming the fields but not the values', function () {
+    ($this->subject)(['custom_id' => 'evo:default:shop:customer:42', 'name' => 'Example Trade', 'registration_no' => '12345679', 'vat_no' => 'CZ45678901']);
+
+    $error = fakturoidCatch(fn () => ($this->resolve)(['customer' => ($this->company)()]));
+
+    expect($error)->toBeInstanceOf(ReviewRequired::class)
+        ->and($error->errorCode)->toBe('SUBJECT_ID_MISMATCH')
+        ->and($error->details)->toBe(['subject_id' => $error->details['subject_id'], 'found_by' => 'custom_id', 'fields' => ['registration_no']])
+        ->and($error->getMessage())->not->toContain('12345679')
+        ->and((new ExternalReferenceRepository())->find(new ReferenceQuery('fakturoid', 'subject', 'customer', '42', $this->connection->id(), 'live', 'shop')))->toBeNull();
+});
+
+it('keeps a guest by a hash of the guest token, which never reaches Fakturoid', function () {
+    $match = ($this->resolve)(['customerId' => null, 'guestIdentity' => 'guest_0123456789abcdef0123456789abcdef']);
+    $expected = substr(hash('sha256', 'guest_0123456789abcdef0123456789abcdef'), 0, 16);
+
+    expect($match->customId)->toBe("evo:default:shop:guest:{$expected}")
+        ->and(json_encode($this->fake->toArray()['journal']))->not->toContain('guest_0123456789abcdef');
+});
+
+it('refuses an order without a buyer identity, or without any name or email', function () {
+    $noIdentity = fakturoidCatch(fn () => ($this->resolve)(['customerId' => null]));
+    $noName = fakturoidCatch(fn () => ($this->resolve)(['customer' => fakturoidCustomer(['name' => null, 'email' => null]), 'billing' => null]));
+
+    expect($noIdentity)->toBeInstanceOf(OrderRefused::class)
+        ->and($noIdentity->errorCode)->toBe('SUBJECT_IDENTITY_MISSING')
+        ->and($noName->errorCode)->toBe('SUBJECT_DATA_MISSING')
+        ->and(($this->created)())->toBe([]);
+});
+
+it('maps a free-text billing country with subjects.country_map, and refuses one it does not know', function () {
+    ($this->setUp)(['subjects' => ['country_map' => ['Slovensko' => 'sk']]]);
+
+    $mapped = $this->resolver->payload($this->connection, fakturoidOrder(['billing' => fakturoidAddress(['country' => null, 'countryText' => ' slovensko '])]), 'cid');
+    $unknown = fakturoidCatch(fn () => $this->resolver->payload($this->connection, fakturoidOrder(['billing' => fakturoidAddress(['country' => null, 'countryText' => 'Atlantis'])]), 'cid'));
+
+    expect($mapped['country'])->toBe('SK')
+        ->and($unknown)->toBeInstanceOf(OrderRefused::class)
+        ->and($unknown->errorCode)->toBe('COUNTRY_UNKNOWN');
+});
+
+it('sends the language of the order through the fakturoid.language mapping', function () {
+    fakturoidMapping($this->connection, 'fakturoid.language', 'en', ['language' => 'en']);
+
+    expect($this->resolver->payload($this->connection, fakturoidOrder(['lang' => 'EN']), 'cid')['language'])->toBe('en')
+        ->and($this->resolver->payload($this->connection, fakturoidOrder(['lang' => 'de']), 'cid'))->not->toHaveKey('language');
+});
+
+it('uses the catch-all subject for private buyers in catch_all mode, and the normal path for companies', function () {
+    ($this->setUp)(['subjects' => ['mode' => 'catch_all', 'catch_all_subject_id' => 100777]]);
+    $person = ($this->resolve)();
+    $company = ($this->resolve)(['customerId' => '50', 'customer' => ($this->company)()]);
+    ($this->setUp)(['subjects' => ['mode' => 'catch_all']]);
+    $missing = fakturoidCatch(fn () => ($this->resolve)());
+
+    expect($person->subjectId)->toBe(100777)
+        ->and($person->via)->toBe(SubjectMatch::CATCH_ALL)
+        ->and($company->via)->toBe(SubjectMatch::CREATED)
+        ->and($missing->errorCode)->toBe('CONFIG_CATCH_ALL_SUBJECT');
+});
+
+it('builds a stale-reference review for FK05 when Fakturoid lost a linked subject', function () {
+    $match = ($this->resolve)();
+    $this->fake->removeSubject($match->subjectId);
+
+    $review = $this->resolver->staleReference(fakturoidOrder(), $match->subjectId);
+
+    expect($review->errorCode)->toBe('SUBJECT_REFERENCE_STALE')
+        ->and($review->details)->toBe(['subject_id' => $match->subjectId])
+        ->and($review->remedy())->toBe('aFinaFakturoid::global.remedy_subject_reference_stale');
+});
+
+// ---- Slovak buyers and accounts ------------------------------------------------------------------------------
+
+it('lays out the Slovak IČO, DIČ and IČ DPH as registration_no, local_vat_no and vat_no', function () {
+    ($this->setUp)([], FakeFakturoid::SK_ACCOUNT);
+    $customer = fakturoidCustomer(['company' => 'Príklad s.r.o.', 'companyId' => '31415920', 'taxId' => '2022123400', 'vatId' => 'sk2022123400', 'email' => 'nakup@example.test']);
+
+    $match = ($this->resolve)(['currency' => 'EUR', 'customer' => $customer, 'billing' => fakturoidAddress(['country' => 'SK', 'city' => 'Košice', 'postcode' => '04001'])]);
+
+    expect($this->fake->record('subjects', $match->subjectId, FakeFakturoid::SK_ACCOUNT))
+        ->toMatchArray(['registration_no' => '31415920', 'local_vat_no' => '2022123400', 'vat_no' => 'SK2022123400', 'country' => 'SK']);
+});
+
+it('never derives one Slovak id from another', function (array $ids, array $expected) {
+    ($this->setUp)([], FakeFakturoid::SK_ACCOUNT);
+    $order = fakturoidOrder(['customer' => fakturoidCustomer(['company' => 'Príklad s.r.o.'] + $ids), 'billing' => fakturoidAddress(['country' => 'SK'])]);
+
+    $payload = $this->resolver->payload($this->connection, $order, 'cid');
+
+    expect(array_intersect_key($payload, array_flip(['registration_no', 'vat_no', 'local_vat_no'])))->toBe($expected);
+})->with([
+    'IČ DPH only' => [['vatId' => 'SK2022123400'], ['vat_no' => 'SK2022123400']],
+    'DIČ only' => [['taxId' => '2022123400'], ['local_vat_no' => '2022123400']],
+    'IČO only' => [['companyId' => '31415920'], ['registration_no' => '31415920']],
+    'an IČ DPH given as tax id' => [['taxId' => 'SK2022123400'], ['vat_no' => 'SK2022123400']],
+]);
+
+it('takes the Slovak layout from the VAT id prefix, else the account country, when the order has no billing country', function () {
+    ($this->setUp)([], FakeFakturoid::SK_ACCOUNT);
+    $byAccount = $this->resolver->payload($this->connection, fakturoidOrder(['customer' => fakturoidCustomer(['company' => 'Príklad s.r.o.', 'taxId' => '2022123400']), 'billing' => null]), 'cid');
+    ($this->setUp)();
+    $byPrefix = $this->resolver->payload($this->connection, fakturoidOrder(['customer' => fakturoidCustomer(['vatId' => 'SK2022123400', 'taxId' => '2022123400']), 'billing' => null]), 'cid');
+    $czech = $this->resolver->payload($this->connection, fakturoidOrder(['customer' => fakturoidCustomer(['companyId' => '45678901'])]), 'cid');
+
+    expect($byAccount)->toMatchArray(['local_vat_no' => '2022123400'])->not->toHaveKey('vat_no')
+        ->and($byPrefix)->toMatchArray(['vat_no' => 'SK2022123400', 'local_vat_no' => '2022123400'])
+        ->and($czech)->toMatchArray(['registration_no' => '45678901'])->not->toHaveKey('vat_no');
+});
+
+it('sends a review when a Slovak subject found by IČO has another DIČ', function () {
+    ($this->setUp)([], FakeFakturoid::SK_ACCOUNT);
+    ($this->subject)(['name' => 'Príklad s.r.o.', 'registration_no' => '31415920', 'local_vat_no' => '2030111105']);
+
+    $error = fakturoidCatch(fn () => ($this->resolve)(['customer' => fakturoidCustomer(['company' => 'Príklad s.r.o.', 'companyId' => '31415920', 'taxId' => '2022123400']), 'billing' => fakturoidAddress(['country' => 'SK'])]));
+
+    expect($error->errorCode)->toBe('SUBJECT_ID_MISMATCH')->and($error->details['fields'])->toBe(['local_vat_no']);
+});
+
+// ---- subject.create through the OperationRunner --------------------------------------------------------------
+
+it('adopts the subject a lost answer created, without a second one', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/subjects.json');
+
+    $lost = fakturoidCatch(fn () => ($this->resolve)());
+    $match = ($this->resolve)();
+
+    expect($lost)->toBeInstanceOf(InDoubt::class)
+        ->and($match->via)->toBe(SubjectMatch::CUSTOM_ID)
+        ->and(($this->created)())->toHaveCount(1);
+});
+
+it('sends nothing again while a failed create may still be in flight, then creates once it is proven absent', function () {
+    $this->fake->inject(Fault::serverError(500), 'POST', 'accounts/*/subjects.json');
+
+    $first = fakturoidCatch(fn () => ($this->resolve)());
+    $early = fakturoidCatch(fn () => ($this->resolve)());
+    fakturoidTravel($this->fake, 200);
+    $late = ($this->resolve)();
+
+    expect($first)->toBeInstanceOf(InDoubt::class)
+        ->and($early)->toBeInstanceOf(InDoubt::class)
+        ->and($this->fake->calls('POST', 'accounts/*/subjects.json'))->toHaveCount(2)
+        ->and($late->via)->toBe(SubjectMatch::CREATED)
+        ->and(($this->created)())->toHaveCount(1);
+});
+
+it('turns the free plan subject limit into one review, counts a repeat, and creates with the same key after an upgrade', function () {
+    ($this->setUp)([], FakeFakturoid::FREE_ACCOUNT);
+    foreach (range(1, 5) as $i) {
+        ($this->subject)(['name' => "Existing {$i}", 'email' => "c{$i}@example.test"]);
+    }
+    $queue = new ReviewQueue();
+
+    $error = fakturoidCatch(fn () => ($this->resolve)());
+    $queue->settle($error, $this->connection);
+    $queue->settle(fakturoidCatch(fn () => ($this->resolve)()), $this->connection);
+    $state = $this->fake->toArray();
+    $state['accounts']['free-shop']['subject_limit'] = null;
+    $this->fake->resetTo(\Elcreator\aFinaFakturoid\Testing\FakeState::fromArray($state));
+    $created = ($this->resolve)();
+
+    expect($error)->toBeInstanceOf(ReviewRequired::class)
+        ->and($error->errorCode)->toBe('PLAN_SUBJECT_LIMIT')
+        ->and($error->details)->toBe(['plan' => 'zdarma'])
+        ->and($error->remedy())->toBe('aFinaFakturoid::global.remedy_plan_subject_limit')
+        ->and($queue->findOpen($this->connection->id(), 'PLAN_SUBJECT_LIMIT', 'order:shop:1001')->count)->toBe(2)
+        ->and($queue->open())->toHaveCount(1)
+        ->and($created->via)->toBe(SubjectMatch::CREATED)
+        ->and(\Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->count())->toBe(1);
+});
+
+it('reports Fakturoid refusing the contact data as a validation failure, sends no second create, and keeps the operation retryable', function () {
+    $this->fake->route('POST', '/accounts/{slug}/subjects.json', fn () => \Elcreator\aFinaFakturoid\Testing\FakeResponse::invalid('email', 'is invalid'));
+
+    $error = fakturoidCatch(fn () => ($this->resolve)());
+    $state = \Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->value('state');
+
+    expect($error)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ValidationFailed::class)
+        ->and($error->httpStatus)->toBe(422)
+        ->and($state)->toBe('pending')
+        ->and($this->fake->calls('POST', 'accounts/*/subjects.json'))->toHaveCount(1)
+        ->and((new \Elcreator\aFinaFakturoid\Http\OutcomeMapper())->map($error)->kind)->toBe(\Elcreator\aFina\Delivery\DeliveryOutcome::PERMANENT);
+});
+
+it('leaves a refused create pending, reports the refusal, and creates with the same key next time', function () {
+    $this->fake->inject(Fault::rateLimited(30), 'POST', 'accounts/*/subjects.json');
+
+    $error = fakturoidCatch(fn () => ($this->resolve)());
+    $state = \Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->value('state');
+    fakturoidTravel($this->fake, 31);
+    $match = ($this->resolve)();
+
+    expect($error)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\RateLimited::class)
+        ->and($state)->toBe('pending')
+        ->and($match->via)->toBe(SubjectMatch::CREATED)
+        ->and(($this->created)())->toHaveCount(1);
+});

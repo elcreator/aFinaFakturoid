@@ -5,10 +5,11 @@
 namespace Elcreator\aFinaFakturoid\Testing;
 
 /**
- * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): OAuth (authorize, token, revoke), user, account, bank accounts, number
- * formats, subjects (index, search, create), invoices (index, detail, create of `invoice` and `proforma`, PDF) and
- * payments (create). Business rules: no drafts (a created document is numbered at once), the subject limit of the
- * free plan, 403 on paying a paid document.
+ * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): OAuth (authorize, token, revoke), user, account,
+ * bank accounts, number formats, subjects (index, detail, search, create), inventory items (index with `sku`, detail),
+ * invoices (index, detail, create of `invoice` and `proforma`, PDF) and payments (create). Business rules: no drafts
+ * (a created document is numbered at once), the subject limit of the free plan, 403 `upgrade_required` for inventory
+ * on a plan without it, 403 on paying a paid document.
  *
  * Shapes follow Appendix A; error wording and the 403 `error` values are the fake's assumption
  * (docs/fakturoid-api-notes.md).
@@ -36,6 +37,9 @@ final class FakeApi
             ->route('GET', '/accounts/{slug}/subjects.json', $this->subjects(...))
             ->route('GET', '/accounts/{slug}/subjects/search.json', $this->searchSubjects(...))
             ->route('POST', '/accounts/{slug}/subjects.json', $this->createSubject(...))
+            ->route('GET', '/accounts/{slug}/subjects/{id}.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->subject($r)))
+            ->route('GET', '/accounts/{slug}/inventory_items.json', $this->inventoryItems(...))
+            ->route('GET', '/accounts/{slug}/inventory_items/{id}.json', $this->inventoryItem(...))
             ->route('GET', '/accounts/{slug}/invoices.json', $this->invoices(...))
             ->route('GET', '/accounts/{slug}/invoices/{id}.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->invoice($r)))
             ->route('POST', '/accounts/{slug}/invoices.json', $this->createInvoice(...))
@@ -174,12 +178,12 @@ final class FakeApi
         return FakeResponse::json(200, $this->page($rows, $request->query));
     }
 
-    /** `query` over name, email, registration_no and vat_no, not custom_id (A.10). */
+    /** `query` over name, full_name, email, registration_no and vat_no as a substring, not custom_id (A.10). */
     private function searchSubjects(FakeRequest $request): FakeResponse
     {
         $needle = mb_strtolower(trim((string) ($request->query['query'] ?? '')));
         $rows = array_filter($this->state($request)['subjects'], static function (array $s) use ($needle): bool {
-            foreach (['name', 'email', 'registration_no', 'vat_no'] as $field) {
+            foreach (['name', 'full_name', 'email', 'registration_no', 'vat_no'] as $field) {
                 if ($needle !== '' && str_contains(mb_strtolower((string) ($s[$field] ?? '')), $needle)) {
                     return true;
                 }
@@ -215,6 +219,7 @@ final class FakeApi
             'name' => (string) $input['name'],
             'full_name' => $input['full_name'] ?? null,
             'email' => $input['email'] ?? null,
+            'phone' => $input['phone'] ?? null,
             'street' => $input['street'] ?? null,
             'city' => $input['city'] ?? null,
             'zip' => $input['zip'] ?? null,
@@ -223,6 +228,7 @@ final class FakeApi
             'vat_no' => $input['vat_no'] ?? null,
             'local_vat_no' => $input['local_vat_no'] ?? null,
             'setting_update_from_ares' => $input['setting_update_from_ares'] ?? 'inherit',
+            'language' => $input['language'] ?? null,
             'url' => $this->url($slug, "subjects/{$id}.json"),
             'created_at' => $now,
             'updated_at' => $now,
@@ -230,6 +236,40 @@ final class FakeApi
         $this->fake->state()->accounts[$slug]['subjects'][(string) $id] = $subject;
 
         return FakeResponse::json(201, $subject);
+    }
+
+    /** @return array<string, mixed> */
+    private function subject(FakeRequest $request): array
+    {
+        return $this->state($request)['subjects'][$request->params['id']]
+            ?? throw new FakeRejection(FakeResponse::error(404, 'not_found', 'Unknown subject.'));
+    }
+
+    // ---- Inventory (Na maximum only, A.21) -------------------------------------------------------------------
+
+    private function inventoryItems(FakeRequest $request): FakeResponse
+    {
+        $rows = array_filter($this->inventory($request), fn (array $i) => $this->matches($i, array_intersect_key($request->query, ['sku' => 1]), ['sku']));
+
+        return FakeResponse::json(200, $this->page($rows, $request->query));
+    }
+
+    private function inventoryItem(FakeRequest $request): FakeResponse
+    {
+        return FakeResponse::json(200, $this->inventory($request)[$request->params['id']]
+            ?? throw new FakeRejection(FakeResponse::error(404, 'not_found', 'Unknown inventory item.')));
+    }
+
+    /** @return array<string, array<string, mixed>> the items by id; 403 `upgrade_required` on a plan without inventory */
+    private function inventory(FakeRequest $request): array
+    {
+        $items = $this->state($request)['inventory'] ?? null;
+
+        if (!is_array($items)) {
+            throw new FakeRejection(FakeResponse::error(403, 'upgrade_required', 'Inventory is available in plan Max.'));
+        }
+
+        return $items;
     }
 
     // ---- Invoices -------------------------------------------------------------------------------------------

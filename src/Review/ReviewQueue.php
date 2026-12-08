@@ -1,0 +1,224 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Review;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Http\Redactor;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The manual review queue (spec §20.3, table `fakturoid_reviews`): one open item per connection, code and subject;
+ * raising it again bumps its count. Closing it (resolved or dismissed) keeps the row and frees the slot, so the same
+ * problem coming back later opens a new item.
+ *
+ * Details hold ids, counts and field names only. Anything else is dropped on the way in: keys that name personal
+ * data, nested structures, long strings; email addresses are masked.
+ */
+final class ReviewQueue
+{
+    public const TABLE = 'fakturoid_reviews';
+
+    public const MAX_DETAILS = 20;
+
+    /** Detail keys that name personal data, whatever the caller meant. */
+    private const PERSONAL = '~(e-?mail|name|phone|street|address|city|zip|postcode)~i';
+
+    public function __construct(private readonly ?string $db = null)
+    {
+    }
+
+    /** @param array<string, mixed> $details ids and field names only (see the class comment) */
+    public function raise(string $connectionId, string $environment, string $code, string $subjectKey, array $details = []): ReviewItem
+    {
+        if (preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) !== 1) {
+            throw new \InvalidArgumentException('A review code is 3 to 64 upper-case letters, digits and underscores.');
+        }
+
+        if ($subjectKey === '' || strlen($subjectKey) > 128 || $connectionId === '' || strlen($connectionId) > 36) {
+            throw new \InvalidArgumentException('A review needs a connection id and a subject key of at most 128 bytes.');
+        }
+
+        $now = Carbon::now();
+        $json = json_encode(self::safeDetails($details), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+
+        try {
+            $id = (int) $this->db()->table(self::TABLE)->insertGetId([
+                'connection_id' => $connectionId,
+                'environment' => $environment,
+                'code' => $code,
+                'subject_key' => $subjectKey,
+                'details' => $json,
+                'count' => 1,
+                'status' => ReviewItem::OPEN,
+                'open_marker' => true,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            return $this->find($id) ?? throw new \RuntimeException('The review item was not stored.');
+        } catch (UniqueConstraintViolationException) {
+            // Already open: count the repeat on that item.
+        }
+
+        $open = $this->openQuery($connectionId, $code, $subjectKey);
+        $open->clone()->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
+        $row = $open->first();
+
+        // Closed between the insert and the update: open a new one.
+        return $row !== null ? self::hydrate($row) : $this->raise($connectionId, $environment, $code, $subjectKey, $details);
+    }
+
+    /**
+     * Records the review of a failure and ends the delivery that met it: succeeded with `{review, review_id}`, as
+     * nothing more can happen automatically (spec §20.3). Redelivering after the fix runs the delivery again.
+     */
+    public function settle(ReviewRequired $error, Connection $connection): DeliveryOutcome
+    {
+        $item = $this->raise($connection->id(), $connection->environment(), $error->errorCode, $error->subjectKey, $error->details);
+
+        return DeliveryOutcome::succeeded(['review' => $error->errorCode, 'review_id' => $item->id]);
+    }
+
+    public function resolve(int $id, string $actorId, string $reason): ReviewItem
+    {
+        return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason);
+    }
+
+    public function dismiss(int $id, string $actorId, string $reason): ReviewItem
+    {
+        return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason);
+    }
+
+    public function find(int $id): ?ReviewItem
+    {
+        $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
+
+        return $row === null ? null : self::hydrate($row);
+    }
+
+    /** The open item of a connection, code and subject, if any. */
+    public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
+    {
+        $row = $this->openQuery($connectionId, $code, $subjectKey)->first();
+
+        return $row === null ? null : self::hydrate($row);
+    }
+
+    /**
+     * Open items oldest first, one page after `$afterId`.
+     *
+     * @return list<ReviewItem>
+     */
+    public function open(?string $connectionId = null, ?string $code = null, int $limit = 50, int $afterId = 0): array
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('status', ReviewItem::OPEN)
+            ->when($connectionId !== null, static fn ($q) => $q->where('connection_id', $connectionId))
+            ->when($code !== null, static fn ($q) => $q->where('code', $code))
+            ->where('id', '>', $afterId)
+            ->orderBy('id')
+            ->limit(max(1, min(500, $limit)))
+            ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /** @return list<ReviewItem> open items about one subject, such as an order */
+    public function openFor(string $connectionId, string $subjectKey): array
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('connection_id', $connectionId)->where('subject_key', $subjectKey)->where('status', ReviewItem::OPEN)
+            ->orderBy('id')->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /**
+     * What may be stored as details: scalars and short lists of scalars under keys that do not name personal data,
+     * strings cut to 200 characters with email addresses masked, at most MAX_DETAILS keys.
+     *
+     * @param array<array-key, mixed> $details
+     * @return array<string, scalar|list<scalar>|null>
+     */
+    public static function safeDetails(array $details): array
+    {
+        $safe = [];
+
+        foreach ($details as $key => $value) {
+            if (!is_string($key) || preg_match(self::PERSONAL, $key) === 1 || count($safe) >= self::MAX_DETAILS) {
+                continue;
+            }
+
+            if (is_array($value) && array_is_list($value) && array_filter($value, static fn ($v) => !is_scalar($v) && $v !== null) === []) {
+                $safe[$key] = array_map(self::scalar(...), array_slice($value, 0, 20));
+            } elseif (is_scalar($value) || $value === null) {
+                $safe[$key] = self::scalar($value);
+            }
+        }
+
+        return $safe;
+    }
+
+    private static function scalar(mixed $value): mixed
+    {
+        return is_string($value) ? Redactor::text($value, [], 200) : $value;
+    }
+
+    private function close(int $id, string $status, string $actorId, string $reason): ReviewItem
+    {
+        $actorId = trim($actorId);
+        $reason = trim($reason);
+
+        if ($actorId === '' || strlen($actorId) > 64 || $reason === '') {
+            throw new \InvalidArgumentException('Closing a review item needs an operator id (1 to 64 bytes) and a reason.');
+        }
+
+        $updated = $this->db()->table(self::TABLE)->where('id', $id)->where('status', ReviewItem::OPEN)->update([
+            'status' => $status,
+            'open_marker' => null,
+            'resolved_by' => $actorId,
+            'reason' => Redactor::text($reason, [], 500),
+            'updated_at' => Carbon::now(),
+        ]);
+
+        if ($updated !== 1) {
+            throw new \RuntimeException("Review item {$id} does not exist or is not open.");
+        }
+
+        return $this->find($id) ?? throw new \RuntimeException("Review item {$id} disappeared.");
+    }
+
+    private function openQuery(string $connectionId, string $code, string $subjectKey): \Illuminate\Database\Query\Builder
+    {
+        return $this->db()->table(self::TABLE)
+            ->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)->where('status', ReviewItem::OPEN);
+    }
+
+    private static function hydrate(object $row): ReviewItem
+    {
+        $details = is_string($row->details) ? json_decode($row->details, true) : null;
+
+        return new ReviewItem(
+            (int) $row->id,
+            (string) $row->connection_id,
+            (string) $row->environment,
+            (string) $row->code,
+            (string) $row->subject_key,
+            is_array($details) ? $details : [],
+            (int) $row->count,
+            (string) $row->status,
+            $row->resolved_by === null ? null : (string) $row->resolved_by,
+            $row->reason === null ? null : (string) $row->reason,
+            (string) $row->created_at,
+            (string) $row->updated_at,
+        );
+    }
+
+    private function db(): ConnectionInterface
+    {
+        return DB::connection($this->db);
+    }
+}

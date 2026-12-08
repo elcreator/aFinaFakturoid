@@ -117,7 +117,35 @@ it('registers the console commands on boot', function () {
 
     $provider->boot();
 
-    expect($provider->registered)->toBe([\Elcreator\aFinaFakturoid\Console\AccountsCommand::class, \Elcreator\aFinaFakturoid\Console\DoctorCommand::class]);
+    expect($provider->registered)->toBe([
+        \Elcreator\aFinaFakturoid\Console\AccountsCommand::class,
+        \Elcreator\aFinaFakturoid\Console\DoctorCommand::class,
+        \Elcreator\aFinaFakturoid\Console\MappingsExportCommand::class,
+        \Elcreator\aFinaFakturoid\Console\MappingsImportCommand::class,
+        \Elcreator\aFinaFakturoid\Console\MappingsCheckCommand::class,
+    ]);
+});
+
+it('builds the routing, subject, line, mapping and review services from the kernel bindings', function () {
+    fakturoidBoot();
+    $app = \Illuminate\Container\Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->singleton(\Elcreator\aFina\Mappings\MappingRepository::class);
+    $app->singleton(\Elcreator\aFina\References\ExternalReferenceRepository::class);
+    $app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, static fn () => new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $app->instance(\Illuminate\Http\Client\Factory::class, new \Illuminate\Http\Client\Factory());
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    foreach ([
+        \Elcreator\aFinaFakturoid\Routing\Router::class,
+        \Elcreator\aFinaFakturoid\Subjects\SubjectResolver::class,
+        \Elcreator\aFinaFakturoid\Items\LineItems::class,
+        \Elcreator\aFinaFakturoid\Mappings\FakturoidMappings::class,
+        \Elcreator\aFinaFakturoid\Mappings\MappingTransfer::class,
+        \Elcreator\aFinaFakturoid\Review\ReviewQueue::class,
+    ] as $class) {
+        expect($app->make($class))->toBeInstanceOf($class);
+    }
 });
 
 it('mounts the Connect page and the OAuth callback as a manager routing module on boot', function () {

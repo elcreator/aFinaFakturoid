@@ -32,6 +32,19 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Partial payments | Accepted; the document is paid when nothing remains | Implied, not stated (A.20) |
 | PDF | `download.pdf` answers 204 only when the `pdf_not_ready` fault is injected | Fakturoid answers 204 "for a second or two" while rendering (A.29); the client waits 2, 4 and 8 s |
 
+## Assumptions of customers, items and mappings (FK03)
+
+| Topic | What the package does | Why |
+|---|---|---|
+| Slovak company ids | `registration_no` = IČO, `vat_no` = IČ DPH (`SK` + 10 digits), `local_vat_no` = DIČ (10 digits, no prefix) | Fakturoid's subject docs (A.12). The package spec once put DIČ into `vat_no`; the docs win. To verify on a Slovak test account |
+| A Czech buyer's `taxId` without `vatId` | Sent as `vat_no` | A Czech DIČ is the prefixed VAT id; there is no Czech `local_vat_no` |
+| Subject search (`query`) | Substring over name, full name, email, email copy, `registration_no`, `vat_no` and the private note; never `custom_id`. The package filters the answers exactly | Documented fields; the fake does the same |
+| Free plan subject limit | 403 `subject_limit_reached` | The body is not documented (see the 403 row above); the package makes it the review item `PLAN_SUBJECT_LIMIT` and does not retry |
+| Inventory on a plan without it | 403 `upgrade_required` | Not documented; the package asks inventory only on Na maximum and treats the 403 as "no such feature" |
+| `inventory_items.json?sku=` | An exact SKU filter; the package compares the SKU again | The filter is documented, its matching is not |
+| `language` values | `cz`, `sk`, `en`, `de`, `fr`, `it`, `es`, `ru`, `pl`, `hu`, `ro` | Not checked against the API reference; a wrong value is a 422 at the first invoice |
+| A deleted subject | The package does not re-read a linked subject before use (quota); the invoice step turns a 404 for it into the review item `SUBJECT_REFERENCE_STALE` (`SubjectResolver::staleReference()`) | The kernel cannot replace a stored reference yet |
+
 ## Assumptions of the connection (FK02)
 
 | Topic | What the package does | Why |
@@ -53,7 +66,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 Added by later cards: webhooks and `events/paid.json` (FK06), `proforma_followup_document`, tax documents, final
 invoices and the bank pairing simulator (FK07, FK08), cancel rules, `fire.json`, corrections and payment removal
-(FK09), `inventory_items.json?sku=` (FK03).
+(FK09). Subject updates (`PATCH subjects/{id}.json`) are not served: the package never changes a contact.
 
 ## Control endpoints of the HTTP mode
 
