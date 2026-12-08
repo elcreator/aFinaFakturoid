@@ -719,7 +719,14 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     };
     $s['captures'] = new \Elcreator\aFinaFakturoid\Advances\CaptureRecorder($s['advances'], $s['intents'], $s['reviews'], $s['proformas'], $s['reader'], $s['references'],
         $s['settings'], $s['clock'], static fn () => $s['financeOn']['on'] ? $s['finance'] : null, $s['financePayments'],
-        static fn (\Elcreator\aFina\Connections\Connection $connection, int $proformaId, int $paymentId) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::request($connection, $proformaId, $paymentId)));
+        static fn (\Elcreator\aFina\Connections\Connection $connection, int $proformaId, int $paymentId) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::request($connection, $proformaId, $paymentId)),
+        static fn (\Elcreator\aFina\Connections\Connection $connection, string $source, string $localId, string $suppliedOn) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)));
+    $s['finals'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoices($s['orderRefs'], $s['proformas'], $s['issuer'], $s['issueIntents'], $s['advances'], $s['recorder'], $s['reviews'],
+        $s['reader'], $s['settings']);
+    $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews']);
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE, $s['finalJob']);
+    $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals']);
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures']);
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
         $s['inboundQueue'], $s['settings'], $s['clock']);

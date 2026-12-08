@@ -308,3 +308,111 @@ it('reads the proforma of a held capture again every hour, so a closed review ta
 
     expect($run['reread'])->toBe(1)->and(($this->captures)())->toHaveCount(1);
 });
+
+// ---- Final invoice (spec §11.4, A.36) ---------------------------------------------------------------------------
+
+/** OrderUpdated of the suite's order, as orders.v1 delivers it. */
+function fakturoidOrderUpdated(string $at = '2026-12-09T09:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null, $at, $at,
+        \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+}
+
+it('issues the final invoice on supply once every payment has its tax document, and records it as the order\'s invoice', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    ($this->order)(['status' => 4]);
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $finals = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+    $taxDocument = (int) ($this->rows)()[0]->tax_document_id;
+    $again = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+
+    expect($outcome->kind)->toBe('succeeded')
+        ->and($finals)->toHaveCount(1)
+        ->and($finals[0])->toMatchArray(['related_id' => $this->proformaId, 'custom_id' => 'evo:default:shop:order:1001:final', 'taxable_fulfillment_due' => '2026-12-09',
+            'status' => 'paid'])
+        ->and(array_column($finals[0]['paid_advances'], 'id'))->toBe([$taxDocument])
+        ->and($outcome->receipt['final'])->toMatchArray(['final_invoice_id' => $finals[0]['id'], 'tax_document_ids' => [$taxDocument]])
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder())?->id)->toBe($finals[0]['id'])
+        ->and($again->receipt['final']['skipped'] ?? null)->toBe('invoiced')
+        ->and(count($this->fake->calls('POST', 'accounts/*/invoices.json')))->toBe(2);
+});
+
+it('parks the supply on the order, issuing nothing, while a payment has no tax document', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]], 'advance' => ['scenario' => 'tax_document']]);
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::refused('document', 'Tax document cannot be created'), 'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json');
+    ($this->bank)(21.00);
+    ($this->sync)();
+    fakturoidWork($this->s);
+    ($this->order)(['status' => 4]);
+    $parked = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+
+    expect($parked->code)->toBe(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_ADVANCE_DOCUMENTS)
+        ->and(json_encode($parked->wakeOn))->toContain('1001')
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toBe([]);
+});
+
+it('issues the final invoice by hand only with a date of supply, never dated today', function () {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand(), $input, $this->s['reader'], $this->s['proformas'], $this->s['repo'],
+        $this->s['clients'], $this->s['finals'], $this->s['reviews']);
+
+    $refused = $command(['order' => '1001', '--reason' => 'shipped by hand']);
+    $issued = $command(['order' => '1001', '--reason' => 'shipped by hand', '--supplied-on' => '2026-12-05']);
+    $finals = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+
+    expect($refused[0])->toBe(1)
+        ->and($issued[0])->toBe(0)
+        ->and($finals)->toHaveCount(1)
+        ->and($finals[0]['taxable_fulfillment_due'])->toBe('2026-12-05');
+});
+
+it('adopts a final invoice a person already issued for the tax documents, and issues no second one', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $taxDocument = (int) ($this->rows)()[0]->tax_document_id;
+    $subject = $this->fake->record('invoices', $this->proformaId)['subject_id'];
+    $this->s['client']->post('invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'final_invoice', 'custom_id' => 'by-hand', 'tax_document_ids' => [$taxDocument],
+        'related_id' => $this->proformaId]));
+    ($this->order)(['status' => 4]);
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+
+    expect($outcome->receipt['final']['adopted'] ?? null)->toBeTrue()
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1);
+});
+
+it('issues the final invoice on full payment, dated by the last payment', function () {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-06');
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+    $finals = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+
+    expect($finals)->toHaveCount(1)->and($finals[0]['taxable_fulfillment_due'])->toBe('2026-12-06');
+});
+
+it('lets a capture after the final invoice go to the invoice, never to the settled proforma', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    fakturoidWork($this->s);
+    ($this->order)(['status' => 4]);
+    $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $proformaPayments = count($this->fake->record('invoices', $this->proformaId)['payments']);
+    $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['amount' => 12100]));
+
+    expect(count($this->fake->record('invoices', $this->proformaId)['payments']))->toBe($proformaPayments);
+});

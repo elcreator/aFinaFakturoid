@@ -446,8 +446,41 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   one is issued, and the tax document of a payment (`tax_document`) as a `tax_invoice`. Each is then watched by the
   poller as the proforma is, so the daily reconcile finds one changed or deleted in Fakturoid without a webhook
   (`DOCUMENT_CHANGED_AFTER_ISSUE`); one recorded in K44 but not yet watched (the job stopped in between) is watched
-  on the proforma's next sync. Issuing tax documents and the
-  final settlement invoice of the `tax_document` scenario themselves is a later step.
+  on the proforma's next sync. A capture after the order's invoice exists (the paid final invoice, or the settlement
+  below) is the invoice's, never the proforma's.
+
+## Bank transfers and advances
+
+- **Bank payments.** A payment met on the order's proforma that is not the package's own (a bank transfer Fakturoid
+  paired, or one entered by hand) is recorded in aFina Finance as the internal payment source `fakturoid`
+  (reference `fakturoid:<account>:payment:<payment id>`, method `bank_transfer`, at noon of its `paid_on` in
+  `fakturoid.timezone`), `deposit` until the order is paid and `final` then; partial payments add up exactly. Only
+  after a fresh read of the proforma (a webhook, or the poller queuing one) and only for a payment that cannot be
+  the package's own payment still in flight. In the same transaction it is referenced, kept in
+  `fakturoid_advances` and deliveries waiting on the order are woken.
+- **Never guessed.** Each doubt holds the payment under a review instead: an unclear proforma or order, another
+  currency, a cancelled or deleted order, a held proforma, `FINANCE_MISSING` (Finance not installed), payments of
+  the order that cannot all be read, `PAYMENT_NOT_CAPTURED` (with the reason) and `POSSIBLE_DUPLICATE_PAYMENT` when
+  the payment would take the order above its total (for example a card payment and a bank transfer for the same
+  order). Resolving the duplicate review records the payment; dismissing any of these reviews means it is never
+  recorded (settle the money by hand). Other holds pass once their cause is gone. A recorded payment that changes
+  or is removed in Fakturoid is `PAYMENT_CHANGED` or `PAYMENT_REMOVED`, once; Finance is never changed or reversed
+  from here. A recorded bank payment is never taken for a card payment of the same amount and day.
+- **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a
+  partial one too (job `fakturoid.taxdoc`, `create_tax_document.json`); one Fakturoid issued itself is taken as it
+  is. Each is recorded in aFina's legal documents as a `tax_invoice`. `fakturoid_advances` keeps per payment its
+  tax document, the deadline (`paid_on` + `advance.document_days`; unset, 15 days for a Czech account and none
+  elsewhere) and a status (`awaiting_document`, `documented`, `not_required` for a non-VAT payer, `overdue`).
+- **Deadlines.** `fakturoid:advances` runs every hour: `ADVANCE_DOCUMENT_DUE` `advance.alert_days` before the
+  deadline and `ADVANCE_DOCUMENT_OVERDUE` after it, each once. Nothing is issued or back-dated automatically for a
+  passed deadline. The same pass retries tax documents and held payments.
+- **Final invoice.** The `tax_document` proforma is settled by a `final_invoice` with all its `tax_document_ids`,
+  recorded as the order's invoice: on supply (`advance.final_trigger=on_status`, the order reaching
+  `invoice.supply_statuses`, dated by that day), by hand (`fakturoid:final-invoice <order> --reason=…
+  --supplied-on=YYYY-MM-DD`, the date is required) or `on_full_payment` (dated by the last payment). It waits
+  (`AWAITING_ADVANCE_DOCUMENTS`) while a payment is not recorded or has no tax document, adopts a final invoice that
+  already settles the tax documents, and raises `FINAL_INVOICE_ADVANCES_MISMATCH` when Fakturoid deducts other
+  ones.
 
 ## Inbound: webhooks and polling
 
@@ -481,7 +514,7 @@ nothing twice. Documents the package did not issue are acknowledged and ignored.
   in Fakturoid, one that is deleted there, or a cancellation undone there is the review
   `DOCUMENT_CHANGED_AFTER_ISSUE`; K44 keeps the invoice as issued. Paid, overdue and uncollectible are kept in
   `fakturoid_documents` (K44 has no value for them yet).
-- **Payments seen in Fakturoid** are sorted, never captured into the shop (that comes with FK08): the package's own
+- **Payments seen in Fakturoid** are sorted (bank payments on proformas are then recorded, see *Bank transfers and advances*): the package's own
   (bound to its payment intent, or the only payment of the amount and date created while a sent intent's write
   could land, which then binds it once that window has passed; such a payment is not posted again), others' (also
   any made before our payment was sent), and ones that cannot be told apart (`IN_DOUBT_AMBIGUOUS`, nothing bound).

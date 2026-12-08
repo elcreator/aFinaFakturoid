@@ -1,0 +1,239 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Advances;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
+use Elcreator\aFinaFakturoid\Support\CustomIds;
+use Elcreator\aFinaFakturoid\Support\Decimal;
+use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Database\ConnectionInterface;
+
+/**
+ * The final invoice that settles a proforma's tax documents (spec §11.4, A.36), for a proforma issued under the
+ * scenario `tax_document` only (`final_on_payment` has Fakturoid's paid final invoice, `manual` a person's):
+ *
+ * - **Triggers** (`advance.final_trigger`): `on_status`, an order update to `invoice.supply_statuses` (the date of
+ *   taxable supply is the event's day); `manual`, `fakturoid:final-invoice` with `--supplied-on` (required, never
+ *   today by default); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
+ * - **Recovery first.** A sent create is only ever looked up by its custom_id (`…:final`) before anything else is
+ *   sent; one found is recorded.
+ * - **Checks.** The proforma's hold gate (an open hold waits on its review); a fresh read of the proforma: every
+ *   payment's money is in the shop (its row captured, the package's own or a bank capture) and has its tax document,
+ *   and the set equals the rows; otherwise the delivery waits (AWAITING_ADVANCE_DOCUMENTS on the order, woken when a
+ *   tax document is recorded). Payments above the proforma's total are POSSIBLE_DUPLICATE_PAYMENT.
+ * - **No second invoice.** A tax document already settled (`related_id`, A.36) names its final invoice, which is
+ *   adopted; under the order's lock no invoice may exist (reference or sent intent).
+ * - **Payload.** The order as an invoice (`final_invoice`), `tax_document_ids` from the fresh read and `related_id`
+ *   the proforma; recorded as the order's invoice in K44. `paid_advances` other than the sent set is the review
+ *   FINAL_INVOICE_ADVANCES_MISMATCH (the invoice stays issued).
+ */
+final class FinalInvoices
+{
+    public const ON_STATUS = 'on_status';
+    public const MANUAL = 'manual';
+    public const ON_FULL_PAYMENT = 'on_full_payment';
+    public const TRIGGERS = [self::ON_STATUS, self::MANUAL, self::ON_FULL_PAYMENT];
+
+    public const ADVANCES_MISMATCH = 'FINAL_INVOICE_ADVANCES_MISMATCH';
+
+    public function __construct(
+        private readonly OrderReferences $references,
+        private readonly ProformaExporter $proformas,
+        private readonly InvoiceIssuer $issuer,
+        private readonly IssueIntents $intents,
+        private readonly Advances $advances,
+        private readonly DocumentRecorder $documents,
+        private readonly ReviewQueue $reviews,
+        private readonly OrderReader $orders,
+        private readonly Settings $settings,
+    ) {
+    }
+
+    public static function trigger(Connection $connection, Settings $settings): string
+    {
+        $trigger = (string) $settings->get($connection, 'advance.final_trigger', self::ON_STATUS);
+
+        return in_array($trigger, self::TRIGGERS, true) ? $trigger : self::MANUAL;
+    }
+
+    public static function operationKey(Connection $connection, OrderSnapshot $order): string
+    {
+        return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/final_invoice.create/order-' . $order->source . '-' . $order->localId);
+    }
+
+    /** Whether the order's proforma of this connection was issued under the scenario `tax_document`. */
+    public function applies(Connection $connection, OrderSnapshot $order): bool
+    {
+        $terms = (array) ($this->references->proforma($connection, $order)?->metadata['proforma'] ?? []);
+
+        return $this->references->issuedProforma($connection, $order) !== null && AdvanceScenario::fromTerms($terms)?->scenario === AdvanceScenario::TAX_DOCUMENT;
+    }
+
+    /**
+     * @param string|null $suppliedOn the date of taxable supply, `Y-m-d`; required
+     * @return array<string, mixed>
+     * @throws WaitingFor|ReviewRequired|OrderRefused|FakturoidException
+     */
+    public function settle(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $suppliedOn, ?string $actor = null): array
+    {
+        $proforma = $this->references->issuedProforma($connection, $order);
+
+        if ($proforma === null || !$this->applies($connection, $order)) {
+            return ['skipped' => 'no_tax_document_proforma'];
+        }
+
+        if (($invoice = $this->references->invoice($connection, $order)) !== null) {
+            return ['skipped' => 'invoiced', 'invoice_id' => $invoice->id, 'number' => $invoice->number];
+        }
+
+        $site = (string) $this->settings->get(null, 'site', 'default');
+        $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
+
+        // Recovery first: a create that may have reached Fakturoid is only looked up, never sent again blindly.
+        if ($intent !== null && $intent->mayExist()) {
+            $found = $this->issuer->documents($client, $intent->customId, InvoiceIssuer::FINAL);
+
+            if (count($found) === 1) {
+                $this->intents->issued($intent, (int) $found[0]['id'], null);
+
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, true), $proforma->id, null, true);
+            }
+        }
+
+        if ($suppliedOn === null || preg_match('~^\d{4}-\d{2}-\d{2}$~', $suppliedOn) !== 1 || \DateTimeImmutable::createFromFormat('!Y-m-d', $suppliedOn) === false) {
+            throw new OrderRefused(OrderRefused::TAXABLE_DATE_UNKNOWN, "The date of taxable supply of the final invoice of order {$order->localId} is not known; it is never taken from today.");
+        }
+
+        $hold = $this->proformas->holdFor($connection, $order, $client, $this->orders);
+
+        if ($hold !== null) {
+            throw new WaitingFor(WaitingFor::AWAITING_REVIEW, "The proforma of order {$order->localId} is held (" . implode(', ', $hold['fields']) . '); the final invoice is issued once the review item is closed.',
+                [ReviewQueue::subject($hold['review_id'])]);
+        }
+
+        $taxDocuments = $this->taxDocuments($connection, $order, $client, $proforma);
+        $first = (array) $client->get("invoices/{$taxDocuments[0]}.json")->data;
+        $settledBy = (int) ($first['related_id'] ?? 0);
+
+        // A tax document is settled by one final invoice only: the one Fakturoid names is the order's.
+        if ($settledBy > 0) {
+            $existing = (array) $client->get("invoices/{$settledBy}.json")->data;
+
+            if (($existing['document_type'] ?? null) === InvoiceIssuer::FINAL) {
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($existing, $order->currency, true), $proforma->id, $taxDocuments, true);
+            }
+        }
+
+        $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::FINAL, self::operationKey($connection, $order), CustomIds::finalInvoice($site, $order), $trigger, $actor);
+        $supplied = new \DateTimeImmutable($suppliedOn . ' 12:00:00', new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')));
+        $draft = $this->proformas->finalDraft($connection, $order, $client, $intent->customId, $supplied);
+        $payload = ['taxable_fulfillment_due' => $suppliedOn, 'tax_document_ids' => $taxDocuments, 'related_id' => $proforma->id] + $draft->payload;
+        $final = $this->issuer->create($connection, $order, $payload, $client, $intent,
+            ['total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency, 'terms' => ['tax_document_ids' => $taxDocuments, 'supplied_on' => $suppliedOn]],
+            function (ConnectionInterface $db) use ($connection, $order): void {
+                if ($this->references->invoice($connection, $order) !== null
+                    || $this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::INVOICE, $db)) {
+                    throw new OrderRefused(OrderRefused::ORDER_INVOICED, "Order {$order->localId} has a Fakturoid invoice, or one is being issued; no final invoice is issued next to it.");
+                }
+            });
+
+        return $this->record($connection, $order, $client, $final, $proforma->id, $taxDocuments, false);
+    }
+
+    /**
+     * The proforma's tax documents from a fresh read, once every payment has one and its money is in the shop.
+     *
+     * @return non-empty-list<int>
+     * @throws WaitingFor|ReviewRequired
+     */
+    private function taxDocuments(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $proforma): array
+    {
+        $data = (array) $client->get("invoices/{$proforma->id}.json")->data;
+        $currency = strtoupper((string) ($data['currency'] ?? $proforma->currency));
+        $rows = [];
+
+        foreach ($this->advances->forProforma($connection->id(), $proforma->id) as $row) {
+            $rows[(int) $row->payment_id] = $row;
+        }
+
+        $ids = [];
+        $paid = 0;
+        $missing = [];
+
+        foreach (is_array($data['payments'] ?? null) ? $data['payments'] : [] as $payment) {
+            $id = is_array($payment) ? (int) ($payment['id'] ?? 0) : 0;
+            $row = $rows[$id] ?? null;
+            $document = (int) ($payment['tax_document_id'] ?? 0);
+            $paid += Decimal::minor($payment['amount'] ?? null, $currency) ?? 0;
+
+            if ($id <= 0 || $row === null || $row->capture_status !== Advances::CAPTURED || $document <= 0) {
+                $missing[] = $id;
+            } else {
+                $ids[] = $document;
+            }
+        }
+
+        $total = Decimal::minor($data['total'] ?? null, $currency);
+
+        if ($total !== null && $paid > $total) {
+            throw new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT, "The proforma of order {$order->localId} holds more payments than its total; no final invoice is issued.",
+                SubjectResolver::orderKey($order), ['order_local_id' => $order->localId, 'proforma_id' => $proforma->id, 'paid_minor' => $paid, 'total_minor' => $total]);
+        }
+
+        $captured = array_filter($rows, static fn (object $r) => in_array($r->capture_status, [Advances::CAPTURED, Advances::REMOVED], true));
+
+        if ($ids === [] || $missing !== [] || count($ids) !== count($captured)) {
+            throw new WaitingFor(WaitingFor::AWAITING_ADVANCE_DOCUMENTS, "Order {$order->localId} waits until every payment on its proforma has its tax document; then the final invoice is issued.",
+                [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]]);
+        }
+
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * The final invoice recorded as the order's invoice, with its PDF and K44 document; `paid_advances` compared with
+     * what was sent.
+     *
+     * @param list<int>|null $sent
+     * @return array<string, mixed>
+     */
+    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $final, int $proformaId, ?array $sent, bool $adopted): array
+    {
+        $terms = (array) ($this->references->proforma($connection, $order)?->metadata['proforma'] ?? []);
+        $recorded = $this->documents->record($connection, $order, $final, $client, OrderReferences::ROLE_INVOICE, is_string($terms['legal_role'] ?? null) ? $terms['legal_role'] : null);
+        $detail = (array) $client->get("invoices/{$final->id}.json")->data;
+        $advances = array_map(static fn ($a) => (int) (is_array($a) ? ($a['id'] ?? 0) : 0), is_array($detail['paid_advances'] ?? null) ? $detail['paid_advances'] : []);
+        sort($advances);
+        $receipt = ['final_invoice_id' => $final->id, 'number' => $final->number, 'proforma_id' => $proformaId, 'document_id' => $recorded['document_id'] ?? null,
+            'tax_document_ids' => $advances] + array_filter(['adopted' => $adopted ?: null]);
+
+        if ($sent !== null && $advances !== $sent) {
+            $item = $this->reviews->raise($connection->id(), $connection->environment(), self::ADVANCES_MISMATCH, SubjectResolver::orderKey($order),
+                ['order_local_id' => $order->localId, 'final_invoice_id' => $final->id, 'sent' => $sent, 'paid_advances' => $advances]);
+            $receipt['review'] = self::ADVANCES_MISMATCH;
+            $receipt['review_id'] = $item->id;
+        }
+
+        return $receipt;
+    }
+}

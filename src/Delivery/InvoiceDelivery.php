@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
@@ -45,6 +46,7 @@ final class InvoiceDelivery
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly ?ProformaExporter $proformas = null,
+        private readonly ?FinalInvoices $finals = null,
     ) {
     }
 
@@ -190,6 +192,13 @@ final class InvoiceDelivery
                 ? $this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER)
                 : null;
 
+            // The supply of an order with a tax-document proforma is its final invoice (FK08, §11.4), dated by the event.
+            if ($proforma !== null && !isset($proforma['skipped']) && $this->finals !== null && FinalInvoices::trigger($connection, $this->settings) === FinalInvoices::ON_STATUS
+                && $this->finals->applies($connection, $order) && $this->orders->supplied($connection, $order)) {
+                return DeliveryOutcome::succeeded($proforma + ['final' => $this->finals->settle($connection, $order, $this->clients->forConnection($connection),
+                    FinalInvoices::ON_STATUS, $this->eventDay($connection, $event))]);
+            }
+
             // A skipped proforma (paid, invoiced, another connection) leaves the order to the invoice's trigger.
             if (!$onStatus) {
                 return DeliveryOutcome::succeeded($proforma ?? ['skipped' => 'payment_method']);
@@ -210,6 +219,15 @@ final class InvoiceDelivery
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
+    }
+
+    /** The day of the event in `fakturoid.timezone`; null when its time is not readable (never today instead). */
+    private function eventDay(Connection $connection, IntegrationEvent $event): ?string
+    {
+        $at = Timestamp::parse($event->occurred_at);
+
+        return $at === null ? null : \DateTimeImmutable::createFromInterface($at)
+            ->setTimezone(new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')))->format('Y-m-d');
     }
 
     /**

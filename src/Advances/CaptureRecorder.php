@@ -79,6 +79,7 @@ final class CaptureRecorder
      * @param \Closure(): ?InternalPayments $finance aFina Finance, null when it is not installed
      * @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments, null when not all are read
      * @param \Closure(Connection, int, int): void|null $taxDocuments queues the tax document of a payment (proforma id, payment id)
+     * @param \Closure(Connection, string, string, string): void|null $finalInvoice queues the final invoice (order source, local id, date of supply)
      */
     public function __construct(
         private readonly Advances $advances,
@@ -92,6 +93,7 @@ final class CaptureRecorder
         private readonly \Closure $finance,
         private readonly \Closure $financePayments,
         private readonly ?\Closure $taxDocuments = null,
+        private readonly ?\Closure $finalInvoice = null,
     ) {
     }
 
@@ -214,6 +216,17 @@ final class CaptureRecorder
 
             if ($wake) {
                 Parking::wakeKey($db, Subject::of(self::orderSubject($target))->key(), Carbon::now());
+            }
+
+            // on_full_payment: the paid proforma whose every payment has its tax document is settled by its final
+            // invoice, dated by the last payment; FinalInvoices checks everything again.
+            $dates = array_filter(array_column($payments, 'paid_on'));
+
+            if ($this->finalInvoice !== null && $scenario === AdvanceScenario::TAX_DOCUMENT && ($invoice['status'] ?? null) === 'paid' && $payments !== []
+                && count($dates) === count($payments) && array_filter($payments, static fn (array $p) => $p['tax_document_id'] === null) === []
+                && FinalInvoices::trigger($connection, $this->settings) === FinalInvoices::ON_FULL_PAYMENT) {
+                ($this->finalInvoice)($connection, $target->orderSource, $target->orderLocalId, max($dates));
+                $receipt['final_queued'] = true;
             }
 
             return array_filter($receipt, static fn ($v) => $v !== []);

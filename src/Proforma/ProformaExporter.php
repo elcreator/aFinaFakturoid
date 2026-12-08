@@ -314,7 +314,8 @@ final class ProformaExporter
 
         $issued = $this->references->issuedProforma($connection, $order);
 
-        if ($issued === null && $intent === null) {
+        // Settled by its final invoice (FK08) or Fakturoid's paid one: a later capture is the invoice's.
+        if (($issued === null && $intent === null) || $this->references->invoice($connection, $order) !== null) {
             return null;
         }
 

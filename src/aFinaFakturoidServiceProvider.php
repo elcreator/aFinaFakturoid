@@ -22,6 +22,9 @@ use Elcreator\aFina\Finance\ProviderRegistry;
 use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
 use Elcreator\aFinaFakturoid\Advances\Advances;
 use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
+use Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob;
+use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
+use Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand;
 use Elcreator\aFinaFakturoid\Advances\TaxDocumentJob;
 use Elcreator\aFinaFakturoid\Console\AdvancesCommand;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
@@ -159,7 +162,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
             foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class,
-                TaxDocumentJob::TYPE => TaxDocumentJob::class] as $type => $handler) {
+                TaxDocumentJob::TYPE => TaxDocumentJob::class, FinalInvoiceJob::TYPE => FinalInvoiceJob::class] as $type => $handler) {
                 if (!$jobs->has($type)) {
                     $jobs->register($type, $handler);
                 }
@@ -225,6 +228,16 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             static fn (): ?InternalPayments => $app->bound(InternalPayments::class) ? $app->make(InternalPayments::class) : null,
             self::financePayments($app),
             static fn (Connection $connection, int $proformaId, int $paymentId) => $app->make(TaskQueue::class)->enqueue(TaxDocumentJob::request($connection, $proformaId, $paymentId)),
+            static fn (Connection $connection, string $source, string $localId, string $suppliedOn) => $app->make(TaskQueue::class)
+                ->enqueue(FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)),
+        ));
+        $this->app->singleton(FinalInvoiceJob::class, static fn ($app) => new FinalInvoiceJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(OrderReader::class),
+            $app->make(FinalInvoices::class),
+            new OutcomeMapper(),
+            $app->make(ReviewQueue::class),
         ));
         $this->app->singleton(TaxDocumentJob::class, static fn ($app) => new TaxDocumentJob(
             $app->make(ConnectionRepository::class),
@@ -355,6 +368,18 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(ProformaExporter::class),
+            $app->make(FinalInvoices::class),
+        ));
+        $this->app->singleton(FinalInvoices::class, static fn ($app) => new FinalInvoices(
+            $app->make(OrderReferences::class),
+            $app->make(ProformaExporter::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(IssueIntents::class),
+            $app->make(Advances::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(ReviewQueue::class),
+            $app->make(OrderReader::class),
+            $app->make(Settings::class),
         ));
     }
 
@@ -370,7 +395,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
-            ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class]);
+            ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class,
+            FinalInvoiceCommand::class]);
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
             Schedules::everyMinute($this->app, 'fakturoid:poll');
             Schedules::every($this->app, 'fakturoid:advances', 60);

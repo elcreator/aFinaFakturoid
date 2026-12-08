@@ -121,8 +121,22 @@ All notable changes to this package are recorded here. The format follows
   document after a proforma payment) and the switches `search_omits_variable_symbol`, `variable_symbol_rewritten`,
   `variable_symbol_strict` and `tax_document_on_partial_payment`.
 
+- Bank transfers and advances (FK08): bank payments met on a proforma are recorded in aFina Finance as the internal
+  payment source `fakturoid` (`CaptureRecorder`), held under a review for every doubt (`PAYMENT_NOT_CAPTURED`,
+  `FINANCE_MISSING`, `POSSIBLE_DUPLICATE_PAYMENT`, the proforma's hold); `fakturoid_advances` keeps own and bank
+  payments with their tax document, deadline and status (migration `100010`); job `fakturoid.taxdoc` issues a tax
+  document per payment; `fakturoid:advances` (hourly) raises `ADVANCE_DOCUMENT_DUE` / `ADVANCE_DOCUMENT_OVERDUE`;
+  the final invoice of a `tax_document` proforma (`final_invoice` with `tax_document_ids`) on supply, by hand
+  (`fakturoid:final-invoice`) or on full payment (job `fakturoid.final`).
+- `FakeFakturoid`: `create_tax_document.json`, `final_invoice` with `tax_document_ids` and `paid_advances`, bank
+  pairing (`FakeMerchant::bankTransfer()`, `/__fake/merchant` action `bank_transfer`), payments by hand that issue
+  the proforma's follow-up document, the fault `refused()` and the switches `tax_document_create_existing` and
+  `pairing_partial_amounts`.
+
 ### Changed
 
+- `advance.document_days` defaults to null: 15 days for a Czech account, no deadline assumed elsewhere.
+- A captured bank payment is never bound to a payment intent or adopted by a gateway capture.
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
   `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and
   the fault `grantRevoked()`. `FakeClientCredentials` is now `FakeRefreshTokens`.

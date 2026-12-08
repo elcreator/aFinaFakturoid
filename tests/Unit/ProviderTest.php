@@ -129,6 +129,7 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand::class,
         \Elcreator\aFinaFakturoid\Console\PollCommand::class,
         \Elcreator\aFinaFakturoid\Console\AdvancesCommand::class,
+        \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand::class,
     ]);
 });
 
@@ -199,7 +200,9 @@ it('registers the internal payment source fakturoid with Finance and builds the 
     expect($early->hasInternalSource('fakturoid'))->toBeTrue()
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::class)
-        ->and($app->make(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class);
+        ->and($app->make(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
 });
 
 it('builds the routing, subject, line, mapping and review services from the kernel bindings', function () {
