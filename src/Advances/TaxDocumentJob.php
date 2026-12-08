@@ -39,7 +39,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
 
 /**
  * The job `fakturoid.taxdoc` (spec §11.5, A.20): the tax document of one payment of a proforma issued under the
- * scenario `tax_document`, one per payment, a partial one too, through
+ * scenario `tax_document`, one per payment, a partial one too (LB-CZ-VAT-20A-2), through
  * `POST invoices/{proforma}/payments/{payment}/create_tax_document.json`.
  *
  * Only for a row awaiting its document whose money is in the shop (the package's own payment, or a captured bank

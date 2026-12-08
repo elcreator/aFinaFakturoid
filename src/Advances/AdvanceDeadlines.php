@@ -25,7 +25,8 @@ use Illuminate\Support\Facades\DB;
  * - **Deadlines.** A row awaiting its tax document raises ADVANCE_DOCUMENT_DUE once `advance.alert_days` before its
  *   `due_on` (dates in `fakturoid.timezone`), and is `overdue` with ADVANCE_DOCUMENT_OVERDUE once the day has passed;
  *   each once. Nothing is issued or back-dated for a passed deadline: a person decides. A row whose deadline is
- *   unknown (outside Czechia without `advance.document_days`) raises nothing.
+ *   unknown (no rule for the account's country) raises nothing, nor by default one of a consumer buyer
+ *   (`advance.deadline_alerts`, Advances::alerts()); its tax document is still issued.
  * - **Retries.** A tax document still to issue (scenario `tax_document`, money in the shop) is queued again, and a
  *   held capture gets a fresh read of its proforma: a paid proforma has left the poller's open set, and closing a
  *   review wakes only parked deliveries.
@@ -109,7 +110,7 @@ final class AdvanceDeadlines
     /** The alert the row is due for now, raised once and recorded under the proforma's lock; null when none. */
     private function deadline(Connection $connection, object $row): ?string
     {
-        if ($row->due_on === null) {
+        if ($row->due_on === null || !Advances::alerts($connection, $this->settings, $row)) {
             return null;
         }
 

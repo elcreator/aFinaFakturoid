@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
+use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
@@ -38,8 +39,17 @@ final class Advances
     /** Captured, then removed in Fakturoid: a review, no reversal (KR-17). */
     public const REMOVED = 'removed';
 
-    /** The deadline of a Czech account when `advance.document_days` is not set (§28 ZDPH). */
-    public const CZ_DOCUMENT_DAYS = 15;
+    /**
+     * The deadline of a tax document for a received payment by the account's country, unless
+     * `advance.document_deadlines` overrides it: `days` from the day after receipt, or with `or_month_end` the later
+     * of that day and the last day of the month of receipt. Other countries have none (docs/legal-basis.md).
+     */
+    public const DEADLINES = [
+        // LB-CZ-VAT-28-8
+        'CZ' => ['days' => 15, 'or_month_end' => false],
+        // LB-SK-VAT-73-1B; 10 days without the month end from 2030-07-01 (385/2025 Z. z.), not applied yet.
+        'SK' => ['days' => 15, 'or_month_end' => true],
+    ];
 
     public function __construct(private readonly ?string $db = null)
     {
@@ -129,28 +139,59 @@ final class Advances
         return $this->db()->table(self::TABLE)->where('capture_status', self::HELD)->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
     }
 
-    /**
-     * The last day for the payment's tax document: `paid_on` plus `advance.document_days` calendar days; 15 for a Czech
-     * account when unset, unknown (null) elsewhere: the Czech rule is not assumed for other countries.
-     */
+    /** The last day for the payment's tax document under the rule of the account's country; null when there is none. */
     public static function dueOn(Connection $connection, Settings $settings, string $paidOn): ?string
     {
-        $days = $settings->get($connection, 'advance.document_days');
+        $country = strtoupper((string) (AccountSnapshots::stored($connection)['country'] ?? ''));
 
-        if ($days === null || $days === '') {
-            $country = strtoupper((string) (AccountSnapshots::stored($connection)['country'] ?? ''));
-            $days = $country === 'CZ' ? self::CZ_DOCUMENT_DAYS : null;
-        }
-
-        if (!is_numeric($days) || (int) $days < 0 || preg_match('~^\d{4}-\d{2}-\d{2}$~', $paidOn) !== 1) {
-            return null;
-        }
-
-        return (new \DateTimeImmutable($paidOn . ' 00:00:00', new \DateTimeZone('UTC')))->modify('+' . (int) $days . ' days')->format('Y-m-d');
+        return self::deadline(self::rule($country, (array) $settings->get($connection, 'advance.document_deadlines', [])), $paidOn);
     }
 
     /**
-     * The status of a payment's row (§11.5): a non-VAT payer needs no tax document; a tax document documents the
+     * The deadline rule of a country: its entry in `advance.document_deadlines` when there is one (null there: no
+     * deadline), else the built-in one.
+     *
+     * @param array<array-key, mixed> $overrides `advance.document_deadlines`
+     * @return array{days: int, or_month_end: bool}|null
+     */
+    public static function rule(string $country, array $overrides): ?array
+    {
+        $overrides = array_change_key_case($overrides, CASE_UPPER);
+        $country = strtoupper($country);
+        $rule = array_key_exists($country, $overrides) ? $overrides[$country] : (self::DEADLINES[$country] ?? null);
+
+        if ($country === '' || !is_array($rule) || !is_numeric($rule['days'] ?? null) || (int) $rule['days'] < 0) {
+            return null;
+        }
+
+        return ['days' => (int) $rule['days'], 'or_month_end' => ($rule['or_month_end'] ?? false) === true];
+    }
+
+    /** @param array{days: int, or_month_end: bool}|null $rule */
+    public static function deadline(?array $rule, string $paidOn): ?string
+    {
+        if ($rule === null || !Dates::valid($paidOn)) {
+            return null;
+        }
+
+        $paid = new \DateTimeImmutable($paidOn . ' 00:00:00', new \DateTimeZone('UTC'));
+        $due = $paid->modify('+' . $rule['days'] . ' days');
+
+        return ($rule['or_month_end'] ? max($due, $paid->modify('last day of this month')) : $due)->format('Y-m-d');
+    }
+
+    /**
+     * Whether deadline alerts (and the overdue status) apply to a row: always under `advance.deadline_alerts = all`;
+     * by default (`business`) only for a business buyer, as the duty to document a received payment covers supplies to
+     * businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72). A row whose buyer is unknown is alerted.
+     */
+    public static function alerts(Connection $connection, Settings $settings, object $row): bool
+    {
+        return $settings->get($connection, 'advance.deadline_alerts', 'business') === 'all' || $row->business_buyer === null || (bool) $row->business_buyer;
+    }
+
+    /**
+     * The status of a payment's row (§11.5): a non-VAT payer needs no tax document (LB-CZ-VAT-28-1D); a tax document documents the
      * payment; under `final_on_payment` and `manual` the proforma's final invoice documents every payment once the
      * proforma is paid; otherwise the payment awaits its document (overdue stays overdue).
      */

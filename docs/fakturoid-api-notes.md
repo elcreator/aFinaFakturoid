@@ -108,7 +108,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `proforma_followup_document` | `final_invoice_paid`, `final_invoice`, `tax_document` or `none`; the fake refuses another value with 422 and defaults to `final_invoice_paid` | A.19; the default is assumed |
 | Variable symbol of a proforma | Without one sent, the digits of the number; the package treats leading zeros as insignificant | Derivation documented loosely (A.14), the rest not (switches `variable_symbol_rewritten`, `variable_symbol_strict`) |
 | A proforma's number series | The fake numbers proformas `P<year>-<seq>` apart from invoices; K44 keeps them in the series `proforma:<number format>`, as K44's legal number is unique without the kind | Numbering is the account's setting |
-| Slovak advance rules | No default advance scenario for a VAT payer outside Czechia | The Czech rules (§20a, §28 ZDPH) are not assumed for other countries |
+| Slovak advance rules | No default advance scenario for a VAT payer outside Czechia | The Czech rules (LB-CZ-VAT-20A-2, LB-CZ-VAT-28-8) are not assumed for other countries |
 
 ## Assumptions of bank payments and advances (FK08)
 
@@ -120,7 +120,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Bank pairing | The fake pairs a transfer by variable symbol to the one unpaid, uncancelled proforma or invoice carrying it, only to a bank account with `pairing`, for the exact remaining amount; the payment carries `variable_symbol` and `bank_account_id`, and a proforma issues its follow-up document as for an API payment (`FakeMerchant::bankTransfer()`, `/__fake/merchant` action `bank_transfer`) | Pairing rules are Fakturoid's and not documented (switch `pairing_partial_amounts`) |
 | `proforma_followup_document` on a payment | Not sent by the package with `mark_document_as_paid`; the proforma's own value decides | The page says the field needs `mark_document_as_paid=true`; what Fakturoid does with the field alone is not documented |
 | `invoices/search.json` fields | The docs now list `variable_symbol` among the searched fields | `proforma.vs_search_verified` stays the owner's switch until checked on the test account |
-| Deadline of a tax document | `paid_on` + `advance.document_days` calendar days; unset, 15 for a Czech account, none elsewhere | §28 ZDPH is Czech; the Slovak rule is not assumed |
+| Deadline of a tax document | By the account's country: CZ `paid_on` + 15 days, SK the later of `paid_on` + 15 days and the month end, none elsewhere; `advance.document_deadlines` overrides it | LB-CZ-VAT-28-8, LB-SK-VAT-73-1B in [legal-basis.md](legal-basis.md) |
 
 ## Assumptions of the connection (FK02)
 

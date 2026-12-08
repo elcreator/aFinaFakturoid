@@ -194,13 +194,53 @@ it('keeps a row for the package\'s own gateway payment too, with its Finance pay
 it('computes the deadline by calendar days, and leaves it unknown outside Czechia unless set', function () {
     $connection = $this->s['connection'];
     $settings = $this->s['settings'];
+    $overridden = new \Elcreator\aFinaFakturoid\Support\Settings(fakturoidPackage(['advance' => ['document_deadlines' => ['cz' => ['days' => 10]]]]));
+    $none = new \Elcreator\aFinaFakturoid\Support\Settings(fakturoidPackage(['advance' => ['document_deadlines' => ['CZ' => null]]]));
 
     expect(Advances::dueOn($connection, $settings, '2026-12-20'))->toBe('2027-01-04')
-        ->and(Advances::dueOn($connection, new \Elcreator\aFinaFakturoid\Support\Settings(fakturoidPackage(['advance' => ['document_days' => 10]])), '2026-02-25'))->toBe('2026-03-07')
+        ->and(Advances::dueOn($connection, $overridden, '2026-02-25'))->toBe('2026-03-07')
+        ->and(Advances::dueOn($connection, $none, '2026-02-25'))->toBeNull()
+        ->and(Advances::dueOn($connection, $settings, '2026-02-30'))->toBeNull()
         ->and(Advances::statusFor(false, 'tax_document', null, false, null))->toBe(Advances::NOT_REQUIRED)
         ->and(Advances::statusFor(true, 'tax_document', 9, false, null))->toBe(Advances::DOCUMENTED)
         ->and(Advances::statusFor(true, 'final_on_payment', null, true, null))->toBe(Advances::DOCUMENTED)
         ->and(Advances::statusFor(true, 'tax_document', null, true, Advances::OVERDUE))->toBe(Advances::OVERDUE);
+});
+
+it('applies each country\'s deadline: CZ 15 days, SK 15 days or the month end whichever is later, none elsewhere', function () {
+    $due = static fn (string $country, string $paidOn, array $overrides = []) => Advances::deadline(Advances::rule($country, $overrides), $paidOn);
+
+    expect($due('CZ', '2026-03-10'))->toBe('2026-03-25')
+        ->and($due('CZ', '2026-03-25'))->toBe('2026-04-09')
+        ->and($due('SK', '2026-03-05'))->toBe('2026-03-31')
+        ->and($due('SK', '2026-03-25'))->toBe('2026-04-09')
+        ->and($due('SK', '2026-02-10'))->toBe('2026-02-28')
+        ->and($due('DE', '2026-03-05'))->toBeNull()
+        ->and($due('', '2026-03-05'))->toBeNull()
+        ->and($due('DE', '2026-03-05', ['DE' => ['days' => 10]]))->toBe('2026-03-15')
+        ->and($due('SK', '2026-03-05', ['SK' => ['days' => 15]]))->toBe('2026-03-20')
+        ->and($due('SK', '2026-03-05', ['SK' => null]))->toBeNull()
+        ->and($due('CZ', '2026-03-05', ['CZ' => ['days' => -1]]))->toBeNull();
+});
+
+it('accepts only real calendar dates written as Y-m-d', function (mixed $value, bool $valid) {
+    expect(\Elcreator\aFinaFakturoid\Support\Dates::valid($value))->toBe($valid)
+        ->and(\Elcreator\aFinaFakturoid\Support\Dates::orNull($value))->toBe($valid ? $value : null);
+})->with([
+    ['2026-02-28', true], ['2024-02-29', true], ['2026-12-31', true],
+    ['2026-02-30', false], ['2026-02-29', false], ['2026-13-01', false], ['2026-00-10', false], ['2026-2-3', false],
+    ['2026-02-28T10:00:00', false], [' 2026-02-28', false], ['', false], [null, false], [20260228, false],
+]);
+
+it('never captures or dates a payment whose paid_on is not a real day: a person reviews it', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-02-30']);
+    ($this->sync)();
+
+    expect(($this->captures)())->toBe([])
+        ->and(($this->rows)())->toBe([])
+        ->and(array_map(static fn ($r) => $r->details['payment_ids'] ?? null, ($this->reviews)('IN_DOUBT_AMBIGUOUS')))->toBe([[$paymentId]]);
 });
 
 // ---- Tax documents (spec §11.5, A.20) ---------------------------------------------------------------------------
@@ -274,7 +314,7 @@ it('issues no tax document while the proforma is held, nor for a scenario withou
 it('raises ADVANCE_DOCUMENT_DUE and then ADVANCE_DOCUMENT_OVERDUE once each, and marks the row overdue', function () {
     ($this->setUp)(['advance' => ['scenario' => 'manual']]);
     $this->fake->switch('pairing_partial_amounts');
-    ($this->issue)();
+    ($this->issue)(['customer' => fakturoidCustomer(['companyId' => '12345678'])]);
     ($this->bank)(21.00);
     ($this->sync)();
     $deadlines = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
@@ -294,6 +334,30 @@ it('raises ADVANCE_DOCUMENT_DUE and then ADVANCE_DOCUMENT_OVERDUE once each, and
         ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toHaveCount(1)
         ->and(($this->rows)()[0])->toMatchArray(['status' => 'overdue', 'alerted' => 'overdue', 'due_on' => '2026-12-23']);
 });
+
+it('raises no deadline alert for a consumer buyer by default, still issuing the tax document; all buyers when set', function (string $alerts, int $raised) {
+    ($this->setUp)(['advance' => ['deadline_alerts' => $alerts]]);
+    $this->fake->switch('pairing_partial_amounts');
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::refused('document', 'Tax document cannot be created'),
+        'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json', 100);
+    ($this->issue)();
+    ($this->bank)(21.00);
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $deadlines = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    fakturoidFreeze($this->fake, '2026-12-20T10:00:00Z');
+    $due = $deadlines->run();
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+    $overdue = $deadlines->run();
+    $row = ($this->rows)()[0];
+
+    expect($due['due'] + $overdue['overdue'])->toBe($raised)
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toHaveCount(intdiv($raised, 2))
+        ->and($row)->toMatchArray(['business_buyer' => 0, 'due_on' => '2026-12-23', 'status' => $raised === 0 ? 'awaiting_document' : 'overdue'])
+        ->and(count($this->fake->calls('POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json')))->toBeGreaterThan(0)
+        ->and($due['taxdocs'])->toBe(1);
+})->with([['business', 0], ['all', 2]]);
 
 it('reads the proforma of a held capture again every hour, so a closed review takes effect', function () {
     ($this->issue)();
@@ -417,7 +481,66 @@ it('lets a capture after the final invoice go to the invoice, never to the settl
     expect(count($this->fake->record('invoices', $this->proformaId)['payments']))->toBe($proformaPayments);
 });
 
+it('issues the final invoice by hand only for a real date of supply', function () {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand(), $input, $this->s['reader'], $this->s['proformas'], $this->s['repo'],
+        $this->s['clients'], $this->s['finals'], $this->s['reviews']);
+
+    $refused = $command(['order' => '1001', '--reason' => 'shipped by hand', '--supplied-on' => '2026-02-30']);
+
+    expect($refused[0])->toBe(1)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toBe([]);
+});
+
+it('compares paid_advances of a final invoice found after a lost answer with what was sent, and reviews a difference', function (string $case) {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $command = fn () => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand(), ['order' => '1001', '--reason' => 'shipped by hand', '--supplied-on' => '2026-12-05'],
+        $this->s['reader'], $this->s['proformas'], $this->s['repo'], $this->s['clients'], $this->s['finals'], $this->s['reviews']);
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $lost = $command();
+    $finals = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+
+    match ($case) {
+        'differing' => $this->fake->merchant()->edit((int) $finals[0]['id'], ['paid_advances' => []]),
+        'not_stored' => DB::table('fakturoid_issue_intents')->where('document_type', 'final_invoice')->update(['terms' => '{}']),
+        'same' => null,
+    };
+    fakturoidTravel($this->fake, 600);
+    $recovered = $command();
+    $mismatch = ($this->reviews)(\Elcreator\aFinaFakturoid\Advances\FinalInvoices::ADVANCES_MISMATCH);
+
+    expect($lost[0])->toBe(1)
+        ->and($recovered[0])->toBe(0)
+        ->and($finals)->toHaveCount(1)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1)
+        ->and($mismatch)->toHaveCount($case === 'same' ? 0 : 1);
+})->with(['differing', 'not_stored', 'same']);
+
 // ---- Review findings ----------------------------------------------------------------------------------------------
+
+it('captures a held payment with its amount and day as they are now, so neither PAYMENT_CHANGED nor a stale deadline follows', function () {
+    ($this->issue)();
+    $this->s['financeOn']['on'] = false;
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $held = ($this->rows)()[0];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 120.00, 'paid_on' => '2026-12-01']);
+    $this->s['financeOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+    $row = ($this->rows)()[0];
+
+    expect($held)->toMatchArray(['capture_status' => 'held', 'amount_minor' => 12100, 'due_on' => '2026-12-22'])
+        ->and($row)->toMatchArray(['capture_status' => 'captured', 'amount_minor' => 12000, 'received_on' => '2026-12-01', 'due_on' => '2026-12-16'])
+        ->and(($this->captures)()[0]->amount_minor)->toBe(12000)
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toBe([]);
+});
 
 it('never captures a dismissed hold, even when its cause is gone afterwards', function () {
     ($this->issue)();

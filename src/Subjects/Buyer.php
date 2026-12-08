@@ -49,6 +49,15 @@ final class Buyer
             || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)));
     }
 
+    /** A business buyer for VAT: marked a company, or with a company id (IČO) or tax id (DIČ, VAT id). */
+    public static function isBusiness(OrderSnapshot $order): bool
+    {
+        $customer = $order->customer;
+
+        return $customer !== null && ($customer->type === OrderCustomer::COMPANY || OrderCustomer::identifier($customer->companyId) !== null
+            || OrderCustomer::identifier($customer->taxId) !== null || OrderCustomer::vatIdentifier($customer->vatId) !== null);
+    }
+
     /**
      * The billing country as ISO-2: as stored, or the stored text mapped by `subjects.country_map`; null without a
      * billing address or country.

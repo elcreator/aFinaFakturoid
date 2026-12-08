@@ -32,7 +32,9 @@ use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Subjects\Buyer;
 use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
@@ -135,6 +137,9 @@ final class CaptureRecorder
             $scenario = AdvanceScenario::fromTerms($terms)?->scenario;
             $finalIssued = ($invoice['status'] ?? null) === 'paid' && (int) ($invoice['related_id'] ?? 0) > 0;
             $vatPayer = AccountSnapshots::vatPayer($connection);
+            // Kept as last known when the order cannot be read now.
+            $business = $context['order'] ?? null;
+            $business = $business === null ? [] : ['business_buyer' => (int) Buyer::isBusiness($business)];
             $finance = null;
             $sum = null;
             $wake = false;
@@ -142,7 +147,7 @@ final class CaptureRecorder
             foreach ($payments as $payment) {
                 $row = $rows[$payment['id']] ?? null;
                 $status = Advances::statusFor($vatPayer, $scenario, $payment['tax_document_id'], $finalIssued, $row?->status);
-                $common = ['status' => $status, 'tax_document_id' => $payment['tax_document_id'], 'scenario' => $scenario];
+                $common = ['status' => $status, 'tax_document_id' => $payment['tax_document_id'], 'scenario' => $scenario] + $business;
 
                 if (in_array($payment['id'], $classes['own'], true)) {
                     if ($row === null) {
@@ -377,7 +382,7 @@ final class CaptureRecorder
             $row = $this->advances->find($connection->id(), $payment['id'], $db);
         }
 
-        $values = $common + ['hold_reason' => $hold['reason'], 'amount_minor' => (int) $payment['amount_minor'], 'received_on' => $payment['paid_on']];
+        $values = $common + ['hold_reason' => $hold['reason']] + $this->money($connection, $payment, $currency);
 
         if ($hold['reason'] === 'proforma_held') {
             // The proforma's own gate keeps that review and decides when it passes.
@@ -439,7 +444,7 @@ final class CaptureRecorder
         }
 
         $values = $common + ['origin' => Advances::BANK, 'capture_ref' => $result->paymentId, 'capture_status' => Advances::CAPTURED, 'ledger_kind' => $kind,
-            'hold_reason' => null];
+            'hold_reason' => null] + $this->money($connection, $payment, $currency);
 
         if ($row === null) {
             $this->insert($db, $connection, $target, $payment, $currency, $values);
@@ -487,11 +492,18 @@ final class CaptureRecorder
             'commerce_source' => $target->orderSource,
             'proforma_id' => $target->invoiceId,
             'payment_id' => $payment['id'],
+        ] + $this->money($connection, $payment, $currency));
+    }
+
+    /** The row's copy of the payment and the deadline derived from it, as last seen in Fakturoid. */
+    private function money(Connection $connection, array $payment, string $currency): array
+    {
+        return [
             'amount_minor' => (int) $payment['amount_minor'],
             'currency' => substr($currency, 0, 3),
             'received_on' => $payment['paid_on'],
             'due_on' => $payment['paid_on'] === null ? null : Advances::dueOn($connection, $this->settings, $payment['paid_on']),
-        ]);
+        ];
     }
 
     /** @return array{own: list<int>, foreign: list<int>} */
@@ -540,7 +552,7 @@ final class CaptureRecorder
             $out[(int) $payment['id']] = [
                 'id' => (int) $payment['id'],
                 'amount_minor' => $currency === '' ? null : Decimal::minor($payment['amount'] ?? null, $currency),
-                'paid_on' => is_string($payment['paid_on'] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $payment['paid_on']) === 1 ? $payment['paid_on'] : null,
+                'paid_on' => Dates::orNull($payment['paid_on'] ?? null),
                 'created_at' => is_string($payment['created_at'] ?? null) ? $payment['created_at'] : null,
                 'tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null,
             ];

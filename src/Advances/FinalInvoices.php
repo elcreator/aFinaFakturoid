@@ -22,6 +22,7 @@ use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\CustomIds;
+use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
@@ -32,7 +33,7 @@ use Illuminate\Database\ConnectionInterface;
  *
  * - **Triggers** (`advance.final_trigger`): `on_status`, an order update to `invoice.supply_statuses` (the date of
  *   taxable supply is the event's day); `manual`, `fakturoid:final-invoice` with `--supplied-on` (required, never
- *   today by default); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
+ *   today by default; LB-CZ-VAT-21); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
  * - **Recovery first.** A sent create is only ever looked up by its custom_id (`…:final`) before anything else is
  *   sent; one found is recorded.
  * - **Checks.** The proforma's hold gate (an open hold waits on its review); a fresh read of the proforma: every
@@ -114,11 +115,11 @@ final class FinalInvoices
             if (count($found) === 1) {
                 $this->intents->issued($intent, (int) $found[0]['id'], null);
 
-                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, true), $proforma->id, null, true);
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, true), $proforma->id, self::sentIds($intent->terms), true);
             }
         }
 
-        if ($suppliedOn === null || preg_match('~^\d{4}-\d{2}-\d{2}$~', $suppliedOn) !== 1 || \DateTimeImmutable::createFromFormat('!Y-m-d', $suppliedOn) === false) {
+        if (!Dates::valid($suppliedOn)) {
             throw new OrderRefused(OrderRefused::TAXABLE_DATE_UNKNOWN, "The date of taxable supply of the final invoice of order {$order->localId} is not known; it is never taken from today.");
         }
 
@@ -156,6 +157,20 @@ final class FinalInvoices
             });
 
         return $this->record($connection, $order, $client, $final, $proforma->id, $taxDocuments, false);
+    }
+
+    /**
+     * The tax documents a sent create carried, as claim() stored them in the intent; empty when it stored none.
+     *
+     * @param array<string, mixed> $terms
+     * @return list<int> sorted
+     */
+    private static function sentIds(array $terms): array
+    {
+        $ids = is_array($terms['tax_document_ids'] ?? null) ? array_values(array_filter(array_map('intval', $terms['tax_document_ids']), static fn (int $id) => $id > 0)) : [];
+        sort($ids);
+
+        return $ids;
     }
 
     /**
@@ -212,12 +227,12 @@ final class FinalInvoices
 
     /**
      * The final invoice recorded as the order's invoice, with its PDF and K44 document; `paid_advances` compared with
-     * what was sent.
+     * what was sent (none known is a mismatch too: never accepted unchecked).
      *
-     * @param list<int>|null $sent
+     * @param list<int> $sent sorted
      * @return array<string, mixed>
      */
-    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $final, int $proformaId, ?array $sent, bool $adopted): array
+    private function record(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssuedInvoice $final, int $proformaId, array $sent, bool $adopted): array
     {
         $terms = (array) ($this->references->proforma($connection, $order)?->metadata['proforma'] ?? []);
         $recorded = $this->documents->record($connection, $order, $final, $client, OrderReferences::ROLE_INVOICE, is_string($terms['legal_role'] ?? null) ? $terms['legal_role'] : null);
@@ -227,7 +242,7 @@ final class FinalInvoices
         $receipt = ['final_invoice_id' => $final->id, 'number' => $final->number, 'proforma_id' => $proformaId, 'document_id' => $recorded['document_id'] ?? null,
             'tax_document_ids' => $advances] + array_filter(['adopted' => $adopted ?: null]);
 
-        if ($sent !== null && $advances !== $sent) {
+        if ($sent === [] || $advances !== $sent) {
             $item = $this->reviews->raise($connection->id(), $connection->environment(), self::ADVANCES_MISMATCH, SubjectResolver::orderKey($order),
                 ['order_local_id' => $order->localId, 'final_invoice_id' => $final->id, 'sent' => $sent, 'paid_advances' => $advances]);
             $receipt['review'] = self::ADVANCES_MISMATCH;

@@ -135,7 +135,11 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
-- `advance.document_days` defaults to null: 15 days for a Czech account, no deadline assumed elsewhere.
+- The deadline of a tax document for a received payment follows the account's country: CZ 15 days, SK 15 days or
+  the end of the month of receipt, whichever is later, none elsewhere; `advance.document_deadlines` overrides it per
+  country. Deadline alerts apply to business buyers only unless `advance.deadline_alerts` is `all`. The legal basis
+  of each rule is in `docs/legal-basis.md`.
+- Dates read from Fakturoid and given to commands are checked as real calendar days (`2026-02-30` is refused).
 - A captured bank payment is never bound to a payment intent or adopted by a gateway capture.
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
   `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and

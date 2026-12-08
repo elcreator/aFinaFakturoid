@@ -469,10 +469,13 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a
   partial one too (job `fakturoid.taxdoc`, `create_tax_document.json`); one Fakturoid issued itself is taken as it
   is. Each is recorded in aFina's legal documents as a `tax_invoice`. `fakturoid_advances` keeps per payment its
-  tax document, the deadline (`paid_on` + `advance.document_days`; unset, 15 days for a Czech account and none
-  elsewhere) and a status (`awaiting_document`, `documented`, `not_required` for a non-VAT payer, `overdue`).
+  tax document, the deadline by the account's country (CZ `paid_on` + 15 days, LB-CZ-VAT-28-8; SK the later of
+  `paid_on` + 15 days and the month end, LB-SK-VAT-73-1B; none elsewhere; `advance.document_deadlines` overrides
+  it per country, see [docs/legal-basis.md](docs/legal-basis.md)) and a status (`awaiting_document`, `documented`, `not_required` for a non-VAT payer, `overdue`).
 - **Deadlines.** `fakturoid:advances` runs every hour: `ADVANCE_DOCUMENT_DUE` `advance.alert_days` before the
-  deadline and `ADVANCE_DOCUMENT_OVERDUE` after it, each once. Nothing is issued or back-dated automatically for a
+  deadline and `ADVANCE_DOCUMENT_OVERDUE` after it, each once. By default only for a business buyer (an IČO, DIČ or
+  VAT id, or marked a company), as the duty covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72);
+  `advance.deadline_alerts = all` alerts for every buyer. A consumer's tax document is still issued. Nothing is issued or back-dated automatically for a
   passed deadline. The same pass retries tax documents and held payments.
 - **Final invoice.** The `tax_document` proforma is settled by a `final_invoice` with all its `tax_document_ids`,
   recorded as the order's invoice: on supply (`advance.final_trigger=on_status`, the order reaching
