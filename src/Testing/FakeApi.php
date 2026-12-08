@@ -390,7 +390,8 @@ final class FakeApi
         $sequence = ($this->fake->state()->accounts[$slug]['numbers'][$type] ?? 0) + 1;
         $this->fake->state()->accounts[$slug]['numbers'][$type] = $sequence;
         $number = ($type === 'proforma' ? 'P' : ($type === 'correction' ? 'OD' : '')) . substr($today, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT);
-        $mode = (string) ($input['vat_price_mode'] ?? $account['vat_price_mode'] ?? 'without_vat');
+        $mode = $type === 'correction' && $this->fake->switchOn('correction_ignores_price_mode') ? 'without_vat'
+            : (string) ($input['vat_price_mode'] ?? $account['vat_price_mode'] ?? 'without_vat');
         $reverseCharge = ($input['transferred_tax_liability'] ?? false) === true;
         [$subtotal, $total] = self::totals($lines, $mode, ($account['vat_mode'] ?? 'vat_payer') === 'vat_payer' && !$reverseCharge, $this->fake->switchOn('vat_per_rate_summary'));
         $due = (int) ($input['due'] ?? $account['due']);
@@ -708,7 +709,8 @@ final class FakeApi
 
     /**
      * The document a correction corrects (A.18): an issued, uncancelled invoice or final invoice of an account that is a
-     * VAT payer (a rule of the UI), with no other uncancelled correction unless `correction_multiple`; otherwise 422.
+     * VAT payer (a rule of the UI; `correction_non_vat_payer` lifts it), with no other uncancelled correction unless
+     * `correction_multiple`; otherwise 422.
      *
      * @return array<string, mixed>
      */
@@ -716,7 +718,7 @@ final class FakeApi
     {
         $document = is_numeric($id) ? ($state['invoices'][(string) (int) $id] ?? null) : null;
 
-        if (($state['account']['vat_mode'] ?? 'vat_payer') !== 'vat_payer') {
+        if (($state['account']['vat_mode'] ?? 'vat_payer') !== 'vat_payer' && !$this->fake->switchOn('correction_non_vat_payer')) {
             throw new FakeRejection(FakeResponse::invalid('document_type', 'correction is available to VAT payers only'));
         }
 

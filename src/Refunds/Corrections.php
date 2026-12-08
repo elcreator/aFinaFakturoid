@@ -49,8 +49,8 @@ use Illuminate\Database\ConnectionInterface;
  * - `correction.create` through InvoiceIssuer::create() as a financial write, adopted by its custom_id
  *   `…:correction:<fact>` (a cancelled order: `…:correction:cancel`);
  * - the payload copies the invoice's subject, currency, rate, language and tax regime; it is issued today, made on
- *   the day of the corrective event (`taxable_fulfillment_due`, LB-CZ-VAT-42-3) and states its reason in `note`
- *   (LB-CZ-VAT-45-1);
+ *   the day of the corrective event (`taxable_fulfillment_due`, LB-CZ-VAT-42-3; a Slovak one keeps the original
+ *   supply date, LB-SK-VAT-74-3C) and states its reason in `note` (LB-CZ-VAT-45-1), the operator's own when given;
  * - its lines: a refund's in gross prices (one line at the invoice's dominant rate, or the refunded order lines), a
  *   cancel's are the invoice's lines with the sign of the quantity turned;
  * - reference role `correction`, K44 `credit_note` with a `corrects` link to the invoice's document, its PDF with the
@@ -88,11 +88,13 @@ final class Corrections
     }
 
     /**
-     * The lines of a refund correction in gross prices (`from_total_with_vat`): the refunded order lines when the refund
-     * names them and `refunds.mode = lines`, else one line `refunds.line_name` at the invoice's dominant rate.
+     * The lines of a refund correction and their price mode: the refunded order lines when the refund names them and
+     * `refunds.mode = lines`, else one line `refunds.line_name` at the invoice's single rate, both in gross prices
+     * (`from_total_with_vat`); a refund of the whole invoice at several rates takes back its lines as a cancel does
+     * (owner default 2026-12-08), in the invoice's own mode.
      *
      * @param array<string, mixed> $invoice the invoice as Fakturoid answers it now
-     * @return list<array<string, mixed>>
+     * @return array{lines: list<array<string, mixed>>, mode: string}
      * @throws ReviewRequired REFUND_MIXED_RATES, REFUND_LINE_UNKNOWN
      */
     public function refundLines(Connection $connection, OrderSnapshot $order, ?OrderSnapshot $shopOrder, array $invoice, Refund $refund): array
@@ -103,11 +105,16 @@ final class Corrections
             $lines = $this->namedLines($order, $shopOrder, $invoice, $refund);
 
             if (array_sum(array_map(static fn (array $l) => $l['gross_minor'], $lines)) === $refund->money->amount_minor) {
-                return array_map(static fn (array $l) => array_diff_key($l, ['gross_minor' => 1]), $lines);
+                return ['lines' => array_map(static fn (array $l) => array_diff_key($l, ['gross_minor' => 1]), $lines), 'mode' => self::GROSS];
             }
         }
 
         $rates = $this->rates($connection, $invoice);
+        $total = abs(Decimal::minor($invoice['total'] ?? null, (string) ($invoice['currency'] ?? '')) ?? -1);
+
+        if (count($rates) > 1 && $refund->money->amount_minor === $total) {
+            return ['lines' => self::cancelLines($invoice), 'mode' => (string) ($invoice['vat_price_mode'] ?? 'without_vat')];
+        }
 
         if (count($rates) !== 1) {
             throw new ReviewRequired(ReviewRequired::REFUND_MIXED_RATES, "Fakturoid invoice {$invoice['number']} has lines at " . (count($rates) === 0 ? 'no' : 'several') . ' VAT rates and the refund names no order lines; '
@@ -115,7 +122,7 @@ final class Corrections
                 ['invoice_id' => (int) $invoice['id'], 'rates' => $rates, 'amount_minor' => $refund->money->amount_minor]);
         }
 
-        return [self::line($this->label($connection, 'refunds.line_name', $lang, 'line_refund'), -1, $refund->money, $rates[0])];
+        return ['lines' => [self::line($this->label($connection, 'refunds.line_name', $lang, 'line_refund'), -1, $refund->money, $rates[0])], 'mode' => self::GROSS];
     }
 
     /**
@@ -153,12 +160,14 @@ final class Corrections
      * @param list<array<string, mixed>> $lines
      * @param string $day the day of the corrective event, YYYY-MM-DD (LB-CZ-VAT-42-3)
      * @param int $expectedMinor what the correction takes back, unsigned
+     * @param string|null $reasonText the operator's own reason, stated instead of `$reasonKey`'s and kept on the reference
      * @return array<string, mixed>
      * @throws FakturoidException
      */
     public function issue(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, array $invoice, string $ref, array $lines, string $priceMode,
-        string $day, string $reasonKey, int $expectedMinor, FakturoidClient $client): array
+        string $day, string $reasonKey, int $expectedMinor, FakturoidClient $client, ?string $reasonText = null): array
     {
+        $reasonText = $reasonText === null || trim($reasonText) === '' ? null : mb_substr(trim($reasonText), 0, 191);
         $key = self::operationKey($connection, $order, $ref);
         $existing = $this->references->correction($connection, $order);
         $intent = $this->intents->find($connection->id(), $key);
@@ -179,8 +188,10 @@ final class Corrections
                 'subject_id' => (int) ($invoice['subject_id'] ?? 0),
                 'custom_id' => $intent->customId,
                 'issued_on' => $this->clock->now()->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'),
-                // LB-CZ-VAT-42-3: the correction is a supply of its own, made on the day of the corrective event.
-                'taxable_fulfillment_due' => $day,
+                // LB-CZ-VAT-42-3: a Czech correction is a supply of its own, made on the day of the corrective event. A Slovak
+                // corrective invoice keeps the original supply date and is dated by its issue (LB-SK-VAT-71-2, LB-SK-VAT-74-3C).
+                'taxable_fulfillment_due' => self::country($connection) === 'SK' && is_string($invoice['taxable_fulfillment_due'] ?? null)
+                    ? $invoice['taxable_fulfillment_due'] : $day,
                 'currency' => $invoice['currency'] ?? $issued->currency,
                 // The invoice's own rate, so the correction takes back what the invoice charged (A.17).
                 'exchange_rate' => $issued->currency !== strtoupper((string) (AccountSnapshots::stored($connection)['currency'] ?? $issued->currency)) ? $issued->exchangeRate : null,
@@ -189,7 +200,7 @@ final class Corrections
                 'oss' => $invoice['oss'] ?? null,
                 'transferred_tax_liability' => $invoice['transferred_tax_liability'] ?? null,
                 // LB-CZ-VAT-45-1: a corrective tax document states its reason.
-                'note' => $this->label($connection, $reasonKey, $lang, $ref === self::CANCEL ? 'correction_reason_cancel' : 'correction_reason_refund'),
+                'note' => $reasonText ?? $this->label($connection, $reasonKey, $lang, $ref === self::CANCEL ? 'correction_reason_cancel' : 'correction_reason_refund'),
                 'lines' => $lines,
             ], static fn ($v) => $v !== null);
 
@@ -204,16 +215,11 @@ final class Corrections
                 throw $e->errorCode === 'VALIDATION_CORRECTION_ID' ? self::exists($order, $issued, null) : $e;
             }
 
-            $this->references->attachDocument($connection, $order, OrderReferences::ROLE_CORRECTION, $correction, null, ['correction' => ['ref' => substr($ref, 0, 191)]]);
+            $this->references->attachDocument($connection, $order, OrderReferences::ROLE_CORRECTION, $correction, null,
+                ['correction' => array_filter(['ref' => substr($ref, 0, 191), 'reason' => $reasonText])]);
         }
 
-        $invoiceDocument = $this->references->documentId($connection, $order);
-        $original = $invoiceDocument === null ? null : $this->queries->find($invoiceDocument);
-        $role = $original === null || $original->files === [] ? null : $original->files[0]->role;
-        $recorded = $this->documents->record($connection, $order, $correction, $client, OrderReferences::ROLE_CORRECTION, $role,
-            $invoiceDocument === null ? [] : [DocumentLink::document($invoiceDocument, 'corrects')]);
-        $receipt = ['correction_id' => $correction->id, 'number' => $correction->number, 'document_id' => $recorded['document_id'], 'pdf' => $recorded['pdf']]
-            + array_filter(['adopted' => $correction->adopted ?: null]);
+        $receipt = $this->record($connection, $order, $correction, $client) + array_filter(['adopted' => $correction->adopted ?: null]);
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
 
         if ($correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance) {
@@ -223,6 +229,23 @@ final class Corrections
         }
 
         return $receipt;
+    }
+
+    /**
+     * Records a correction referenced for the order in K44 (a `credit_note` that `corrects` the invoice's document, its
+     * PDF with the role of the invoice's original); again after a crash between the reference and the record.
+     *
+     * @return array{correction_id: int, number: string, document_id: string, pdf: string}
+     */
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, FakturoidClient $client): array
+    {
+        $invoiceDocument = $this->references->documentId($connection, $order);
+        $original = $invoiceDocument === null ? null : $this->queries->find($invoiceDocument);
+        $role = $original === null || $original->files === [] ? null : $original->files[0]->role;
+        $recorded = $this->documents->record($connection, $order, $correction, $client, OrderReferences::ROLE_CORRECTION, $role,
+            $invoiceDocument === null ? [] : [DocumentLink::document($invoiceDocument, 'corrects')]);
+
+        return ['correction_id' => $correction->id, 'number' => $correction->number, 'document_id' => $recorded['document_id'], 'pdf' => $recorded['pdf']];
     }
 
     /** Links the refund to the correction's K44 document (relation `refund`). */
@@ -432,6 +455,11 @@ final class Corrections
         $lang = $lang === null ? '' : strtolower(trim($lang));
 
         return (string) ($texts[$lang] ?? $texts['en'] ?? ($texts === [] ? Lang::get($fallback) : reset($texts)));
+    }
+
+    private static function country(Connection $connection): string
+    {
+        return strtoupper((string) (AccountSnapshots::stored($connection)['country'] ?? ''));
     }
 
     private static function exists(OrderSnapshot $order, IssuedInvoice $invoice, ?int $correctionId): ReviewRequired

@@ -141,11 +141,15 @@ All notable changes to this package are recorded here. The format follows
   `REFUND_MIXED_RATES`, `REFUND_LINE_UNKNOWN`, `REFUND_ON_ADVANCE`, `REFUND_BEFORE_INVOICE`, `REFUND_EXCEEDS_INVOICE`,
   `PARTIAL_REFUND_NON_VAT`, `CANCEL_WITH_PAYMENTS`, `CANCEL_REFUSED`, `CANCEL_NEEDS_DECISION`, `REFUND_NOT_IN_SHOP`.
   `fakturoid:refund <order> --amount= --refunded-on= --reason=` records a bank transfer sent back by hand until
-  aFina refunds internal payments (KR-17). Config `refunds.reason` and `orders.cancel_reason`. Legal basis
-  LB-CZ-VAT-42, LB-CZ-VAT-42-3, LB-CZ-VAT-45-1, LB-CZ-VAT-NON-PAYER, LB-CZ-ACC-NO-DELETE, LB-SK-VAT-25-1.
+  aFina refunds internal payments (KR-17), keeping the reason and stating it on the correction. Config
+  `refunds.reason` and `orders.cancel_reason`. Table `fakturoid_refunds` (migration `100011`) keeps each refund with
+  its correction deadline; `fakturoid:advances` raises `REFUND_CORRECTION_DUE` / `REFUND_CORRECTION_OVERDUE`. Slovak
+  corrections keep the original supply date. Legal basis LB-CZ-VAT-42, LB-CZ-VAT-42-3, LB-CZ-VAT-45-1,
+  LB-CZ-VAT-NON-PAYER, LB-CZ-ACC-NO-DELETE, LB-CZ-VAT-35, LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
+  LB-SK-VAT-74-3C, LB-SK-VAT-85O-6C.
 - `FakeFakturoid`: corrections (`document_type=correction`, negative amounts and payments), `fire.json` with the
   cancel rules, payment removal and the switches `correction_multiple`, `correction_payment_positive`,
-  `cancel_paid_refused` and `fire_returns_document`.
+  `cancel_paid_refused`, `fire_returns_document`, `correction_non_vat_payer` and `correction_ignores_price_mode`.
 
 ### Changed
 

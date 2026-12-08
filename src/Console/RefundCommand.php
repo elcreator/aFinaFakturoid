@@ -27,7 +27,7 @@ use Illuminate\Console\Command;
 class RefundCommand extends Command
 {
     protected $signature = 'fakturoid:refund {order : Local id of the order} {--amount= : The amount sent back, e.g. 121.00, in the order\'s currency}'
-        . ' {--refunded-on= : The day the money was sent back, YYYY-MM-DD} {--reason= : Why it is recorded by hand (logged)}';
+        . ' {--refunded-on= : The day the money was sent back, YYYY-MM-DD} {--reason= : Why the money was sent back (kept, and stated on the correction)}';
 
     protected $description = 'Correct the Fakturoid invoice of an order whose bank transfer was sent back (until aFina records internal refunds).';
 
@@ -77,7 +77,8 @@ class RefundCommand extends Command
 
             // Noon of the day in Fakturoid's time zone, so the day stays the same in any zone it is read in.
             $refundedAt = new \DateTimeImmutable($day . ' 12:00:00', $settings->timeZone($connection));
-            $receipt = $refunds->bankRefund($connection, $order, $money, $refundedAt, $clients->forConnection($connection));
+            // The reason is kept with the refund's row, the review and the correction's reference, and stated on the correction.
+            $receipt = $refunds->bankRefund($connection, $order, $money, $refundedAt, $clients->forConnection($connection), trim((string) $this->option('reason')));
         } catch (ReviewRequired $e) {
             if ($connection !== null) {
                 $reviews->raise($connection->id(), $connection->environment(), $e->errorCode, $e->subjectKey, $e->details);

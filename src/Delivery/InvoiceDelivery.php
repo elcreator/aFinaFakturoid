@@ -58,8 +58,9 @@ final class InvoiceDelivery
     }
 
     /**
-     * `refunds.v1`: each refunded order on its own; a review of one order holds back none of the others. Rule 2 does not
-     * apply: a refund of a Fakturoid bank payment (after KR-17) is corrected the same way.
+     * `refunds.v1`: each refunded order on its own, as the orders of one capture (each()): one that waits, fails or
+     * raises a review holds back none of the others. Rule 2 does not apply: a refund of a Fakturoid bank payment (after
+     * KR-17) is corrected the same way.
      */
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
@@ -74,27 +75,20 @@ final class InvoiceDelivery
         }
 
         try {
-            $receipts = [];
-
-            foreach (Refund::fromEvent($event) as $refund) {
+            $refunds = Refund::fromEvent($event);
+            $run = function (Refund $refund) use ($connection): array {
                 if (!$this->ourSource($connection, $refund->commerceSource) && !$this->cancellations?->concerns($connection, $refund->commerceSource, $refund->orderLocalId)) {
-                    $receipts[] = ['skipped' => 'other_source', 'order_local_id' => $refund->orderLocalId];
-
-                    continue;
+                    return ['skipped' => 'other_source', 'order_local_id' => $refund->orderLocalId];
                 }
 
-                try {
-                    $receipts[] = $this->refunds->handle($connection, $refund, $this->clients->forConnection($connection));
-                } catch (ReviewRequired $e) {
-                    $receipts[] = ['order_local_id' => $refund->orderLocalId] + (array) $this->reviews->settle($e, $connection)->receipt;
-                }
-            }
+                return $this->refunds->handle($connection, $refund, $this->clients->forConnection($connection));
+            };
 
-            return DeliveryOutcome::succeeded(match (count($receipts)) {
-                0 => ['skipped' => 'no_order'],
-                1 => $receipts[0],
-                default => ['orders' => $receipts],
-            });
+            return match (count($refunds)) {
+                0 => DeliveryOutcome::succeeded(['skipped' => 'no_order']),
+                1 => DeliveryOutcome::succeeded($run($refunds[0])),
+                default => $this->each($connection, $refunds, $run, static fn (Refund $r) => [$r->commerceSource, $r->orderLocalId]),
+            };
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
@@ -124,36 +118,42 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded($this->capture($connection, $captures[0]));
             }
 
-            return $this->several($connection, $captures);
+            return $this->each($connection, $captures, fn (Capture $capture) => $this->capture($connection, $capture),
+                static fn (Capture $c) => [$c->commerceSource, $c->orderLocalId]);
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
     }
 
     /**
-     * A payment of several orders: each order on its own, so one that waits or fails holds back none of the others.
+     * A payment or a refund of several orders: each order on its own, so one that waits or fails holds back none of the others.
      * An order that fails permanently gets a review on its own subject with the failure's code (durable and visible),
      * and the event still parks on the subjects of the waiting orders; it fails permanently only when none is left
      * waiting. A failure that may pass retries the whole event. When it runs again, the orders already done are found
      * by their references and payments, without a write to Fakturoid.
      *
-     * @param list<Capture> $captures
+     * @template T of object
+     * @param list<T> $items
+     * @param \Closure(T): array<string, mixed> $run
+     * @param \Closure(T): array{0: string, 1: string} $order the item's order source and local id
      */
-    private function several(Connection $connection, array $captures): DeliveryOutcome
+    private function each(Connection $connection, array $items, \Closure $run, \Closure $order): DeliveryOutcome
     {
         $receipts = [];
         $waits = [];
         $retry = null;
         $permanent = null;
 
-        foreach ($captures as $capture) {
+        foreach ($items as $item) {
+            [$source, $localId] = $order($item);
+
             try {
-                $receipts[] = $this->capture($connection, $capture);
+                $receipts[] = $run($item);
             } catch (WaitingFor $e) {
                 $waits[] = $e;
-                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
+                $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
             } catch (ReviewRequired $e) {
-                $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $this->reviews->settle($e, $connection)->receipt;
+                $receipts[] = ['order_local_id' => $localId] + (array) $this->reviews->settle($e, $connection)->receipt;
             } catch (\Throwable $e) {
                 $outcome = $this->fail($connection, $e);
 
@@ -166,9 +166,9 @@ final class InvoiceDelivery
                 $permanent ??= $outcome;
                 $code = strtoupper((string) $outcome->code);
                 $code = preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) === 1 ? $code : 'DELIVERY_FAILED';
-                $item = $this->reviews->raise($connection->id(), $connection->environment(), $code,
-                    substr("order:{$capture->commerceSource}:{$capture->orderLocalId}", 0, 128), ['order_local_id' => $capture->orderLocalId]);
-                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'failed' => $code, 'review_id' => $item->id];
+                $review = $this->reviews->raise($connection->id(), $connection->environment(), $code,
+                    substr("order:{$source}:{$localId}", 0, 128), ['order_local_id' => $localId]);
+                $receipts[] = ['order_local_id' => $localId, 'failed' => $code, 'review_id' => $review->id];
             }
         }
 

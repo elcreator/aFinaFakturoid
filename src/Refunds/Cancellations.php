@@ -82,12 +82,17 @@ final class Cancellations
         $invoice = $this->references->invoice($connection, $order);
         $proforma = $this->references->issuedProforma($connection, $order);
 
+        // Not arrow functions: the invoice step tells the proforma step by reference whether the invoice is paid.
         if ($invoice !== null) {
-            $receipt['invoice'] = $this->settle($connection, $order, fn (): array => $this->invoice($connection, $order, $invoice, $client, $day, $invoicePaid));
+            $receipt['invoice'] = $this->settle($connection, $order, function () use ($connection, $order, $invoice, $client, $day, &$invoicePaid): array {
+                return $this->invoice($connection, $order, $invoice, $client, $day, $invoicePaid);
+            });
         }
 
         if ($proforma !== null) {
-            $receipt['proforma'] = $this->settle($connection, $order, fn (): array => $this->proforma($connection, $order, $proforma, $client, $invoicePaid));
+            $receipt['proforma'] = $this->settle($connection, $order, function () use ($connection, $order, $proforma, $client, &$invoicePaid): array {
+                return $this->proforma($connection, $order, $proforma, $client, $invoicePaid);
+            });
         }
 
         return $receipt === [] ? ['skipped' => 'no_documents'] : $receipt;
@@ -175,13 +180,14 @@ final class Cancellations
             return ['skipped' => 'cancelled', 'invoice_id' => $issued->id];
         }
 
+        $paid = ($invoice['status'] ?? null) === 'paid';
+
+        // Corrected already: its record (K44, PDF) is finished first, in case it stopped between the reference and the record.
         if (($correction = $this->references->correction($connection, $order)) !== null) {
-            return ['skipped' => 'corrected', 'invoice_id' => $issued->id, 'correction_id' => $correction->id];
+            return ['skipped' => 'corrected', 'invoice_id' => $issued->id] + $this->corrections->record($connection, $order, $correction, $client);
         }
 
-        if (($invoice['status'] ?? null) === 'paid') {
-            $paid = true;
-
+        if ($paid) {
             return ['skipped' => 'paid', 'invoice_id' => $issued->id];
         }
 
@@ -227,7 +233,16 @@ final class Cancellations
             throw self::withPayments($order, $issued);
         }
 
-        return ['proforma_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client);
+        $receipt = ['proforma_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client);
+        // A hold on the proforma has nothing left to hold (owner default 2026-12-08).
+        $hold = $this->reviews->findOpen($connection->id(), ReviewRequired::PROFORMA_ORDER_CHANGED, SubjectResolver::orderKey($order));
+
+        if ($hold !== null) {
+            $this->reviews->resolve($hold->id, 'afinafakturoid', 'The proforma was cancelled with its order.');
+            $receipt['hold_closed'] = $hold->id;
+        }
+
+        return $receipt;
     }
 
     /** @param \Closure(): array<string, mixed> $step a review ends only its own document */

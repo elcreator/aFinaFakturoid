@@ -51,6 +51,8 @@ use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
+use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
+use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Console\RefundCommand;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
@@ -410,6 +412,16 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             self::financePayments($app),
+            $app->make(RefundLog::class),
+            $app->make(RefundDeadlines::class),
+        ));
+        $this->app->singleton(RefundLog::class);
+        $this->app->singleton(RefundDeadlines::class, static fn ($app) => new RefundDeadlines(
+            $app->make(RefundLog::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
         ));
         $this->app->singleton(FinalInvoices::class, static fn ($app) => new FinalInvoices(
             $app->make(OrderReferences::class),

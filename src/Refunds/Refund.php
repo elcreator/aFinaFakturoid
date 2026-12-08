@@ -19,7 +19,8 @@ use Elcreator\aFinaFakturoid\Export\Capture;
  * - `factRef`: what the correction is keyed by: the refund's canonical fact id, else the event id;
  * - `refundId`: what the K44 correction links as its refund payment: the Finance refund uuid, else the fact;
  * - `refundedAt`: `refunded_at`, else the event's `occurred_at`; the day of the correction (LB-CZ-VAT-42-3);
- * - `lines`: the order lines the refund names, only when it refunds one order (Finance sends none yet).
+ * - `lines`: the order lines the refund names, only when it refunds one order (Finance sends none yet);
+ * - `reason`: the operator's reason for a refund recorded by hand, kept and stated on the correction.
  */
 final readonly class Refund
 {
@@ -34,6 +35,7 @@ final readonly class Refund
         public string $refundId,
         public array $lines = [],
         public bool $manual = false,
+        public ?string $reason = null,
     ) {
     }
 

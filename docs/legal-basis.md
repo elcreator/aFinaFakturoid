@@ -134,12 +134,14 @@ package that are not listed here will be covered by a later backfill.
   payer's evidence in the cases it lists. A VAT payer's invoice is therefore never cancelled or deleted after a
   refund or a cancelled order: Fakturoid's correction (`document_type: correction`) takes back the refunded part,
   or the whole invoice. The 15 days run from the day of LB-CZ-VAT-42-3. The package issues the correction when aFina
-  reports the refund or the cancellation, and does not alert on the deadline.
+  reports the refund or the cancellation. A refund still to be corrected (parked, or under a review) is alerted
+  before and after the deadline (`RefundDeadlines`, business buyers by default; owner default 2026-12-08).
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
 - **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
   https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
 - **Used in:** `Corrections` (one correction per invoice), `Refunds::handle()` (a VAT payer's refund),
+  `RefundDeadlines::DEADLINES['CZ']` (15 days from the refund),
   `Cancellations` (an unpaid invoice of a cancelled order), `invoice.cancel_mode` (config), `fakturoid:refund`
 
 ### LB-CZ-VAT-42-3: the day of a correction
@@ -151,7 +153,8 @@ package that are not listed here will be covered by a later backfill.
   opravy základu daně,“
 - **Effect in the package:** a correction's `taxable_fulfillment_due` is the day of the refund (`refunded_at` in
   `fakturoid.timezone`, or `--refunded-on`), or the day of the order's cancellation event; never the invoice's day.
-  Today is used only when the cancellation event's time is not readable.
+  Today is used only when the cancellation event's time is not readable. A Slovak correction keeps the original
+  supply date instead (LB-SK-VAT-74-3C).
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
 - **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
@@ -174,35 +177,63 @@ package that are not listed here will be covered by a later backfill.
 - **Used in:** `refunds.reason` and `orders.cancel_reason` (config), `Corrections::issue()`, lang keys
   `correction_reason_refund` and `correction_reason_cancel`
 
-### LB-CZ-VAT-NON-PAYER: a non-payer's invoice is not a tax document (partly unverified)
+### LB-CZ-VAT-NON-PAYER: a non-payer's invoice is not a tax document; its follow-up documents
+
+- **Jurisdiction:** CZ
+- **Acts:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty (ZDPH); zákon č. 563/1991 Sb., o účetnictví; zákon
+  č. 586/1992 Sb., o daních z příjmů (ZDP)
+- **Provisions:** ZDPH § 26 odst. 1, § 28 odst. 1; zákon o účetnictví § 11 odst. 1 písm. a) až f) and odst. 2;
+  ZDP § 7b odst. 1 písm. a) and b), odst. 5
+- **Quote:** „Daňovým dokladem je písemnost, která splňuje podmínky stanovené v tomto zákoně.“ (ZDPH § 26 odst. 1);
+  „Plátce je povinen vystavit daňový doklad v případě“ (ZDPH § 28 odst. 1); „Poplatník je povinen uschovávat daňovou
+  evidenci za všechna zdaňovací období, pro která neuplynula lhůta pro stanovení daně.“ (ZDP § 7b odst. 5)
+- **Summary:** only a payer must issue tax documents, so a non-payer issues no corrective tax document under § 42
+  and § 45. The original invoice stays, and the change is documented by a follow-up document. For a full
+  cancellation or refund, that is a document for the whole amount, which may be called storno or dobropis. For a partial
+  refund, it is a document for just that amount and the reason. An accounting entity follows § 11 odst. 1 and 2 (the
+  contents of an accounting document, made without undue delay). For a non-payer keeping tax records, § 7b ZDP
+  prescribes no form; linking the documents and the money supports the records. The package cancels the whole
+  invoice in Fakturoid (its storno) and issues a correction for a partial refund. Fakturoid may offer corrections to
+  VAT payers only (A.18, unverified); then the partial refund is `PARTIAL_REFUND_NON_VAT` and a person issues the
+  document.
+- **Version relied on:** ZDPH and zákon o účetnictví in force from 2026-01-01; ZDP in force from 2026-08-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.zakonyprolidi.cz/cs/2004-235; https://www.zakonyprolidi.cz/cs/1991-563#p11;
+  https://www.zakonyprolidi.cz/cs/1992-586#p7b
+- **Used in:** `Refunds::correct()` (cancel of a full refund, correction of a partial one, `PARTIAL_REFUND_NON_VAT`),
+  `Cancellations` (cancel of a non-payer's unpaid invoice)
+
+### LB-CZ-ACC-NO-DELETE: issued documents are kept and corrected, not deleted
+
+- **Jurisdiction:** CZ
+- **Act:** Zákon č. 563/1991 Sb., o účetnictví
+- **Provision:** § 31 odst. 1 and odst. 2 písm. b) (retention); § 35 odst. 2 and 3 (corrections)
+- **Quote and summary:** accounting documents are kept for five years from the end of the accounting period they
+  concern (§ 31; longer in the cases of § 32). A wrong record is corrected without undue delay (§ 35 odst. 2). The
+  correction must show the person, the time and „jak obsah opravovaného účetního záznamu před opravou, tak jeho obsah
+  po opravě.“ (§ 35 odst. 3). There is no literal "do not delete" sentence; deleting an issued document would lose
+  the content before the correction. § 33a (provability, signature records) is not the correction rule.
+- **Effect in the package:** a Fakturoid document is never deleted; a cancelled order cancels or corrects it, and
+  the package never deletes its own payments. Fakturoid's own rule that deleting releases the number (A.23) points
+  the same way.
+- **Version relied on:** consolidated text in force from 2026-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.zakonyprolidi.cz/cs/1991-563#p31; https://www.zakonyprolidi.cz/cs/1991-563#p35
+- **Used in:** `Cancellations` (cancel through `fire.json`, never `DELETE`), `PaymentIntents` (a removed payment is a
+  review, not something the package does)
+
+### LB-CZ-VAT-35: retention of issued tax documents (information)
 
 - **Jurisdiction:** CZ
 - **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty (ZDPH)
-- **Provision:** § 26 odst. 1; § 28 odst. 1
-- **Quote:** „Daňovým dokladem je písemnost, která splňuje podmínky stanovené v tomto zákoně.“ (§ 26 odst. 1);
-  „Plátce je povinen vystavit daňový doklad v případě“ (§ 28 odst. 1).
-- **Summary:** only a payer must issue tax documents, so a non-payer issues no corrective tax document under § 42
-  and § 45, and Fakturoid offers corrections to VAT payers only. The package cancels a non-payer's invoice that is
-  refunded in full or whose order is cancelled unpaid, and asks a person about a partial refund. **Unverified:**
-  that cancelling (rather than another accounting document) is the right way for a non-payer is an accounting
-  question that has not been checked against the accounting rules.
-- **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
-- **Checked:** 2026-12-08 (the quotes); the conclusion is unverified
-- **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
-  https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
-- **Used in:** `Refunds::handle()` (`PARTIAL_REFUND_NON_VAT`), `Cancellations` (cancel of a non-payer's invoice)
-
-### LB-CZ-ACC-NO-DELETE: issued documents are not deleted (unverified)
-
-- **Jurisdiction:** CZ
-- **Act:** Zákon č. 563/1991 Sb., o účetnictví (candidate)
-- **Provision:** not identified; **unverified**
-- **Summary:** an issued accounting document is corrected or cancelled, never deleted, and its number stays used.
-  The package never deletes a Fakturoid document or one of its own payments; a cancelled order cancels or corrects.
-  Fakturoid's own rule that deleting releases the number (A.23) is followed either way.
-- **Checked:** not checked
-- **Used in:** `Cancellations` (cancel through `fire.json`, never `DELETE`), `PaymentIntents` (a removed payment is a
-  review, not something the package does)
+- **Provision:** § 35 odst. 1 písm. a) and odst. 2
+- **Summary:** issued tax documents are kept for 10 years from the end of the tax period of the supply. This does not
+  make a non-payer's invoice a tax document. Fakturoid keeps the documents; the package only never deletes them
+  (LB-CZ-ACC-NO-DELETE) and keeps their originals in aFina's legal documents.
+- **Version relied on:** consolidated text in force from 2026-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.zakonyprolidi.cz/cs/2004-235#p35
+- **Used in:** nothing beyond LB-CZ-ACC-NO-DELETE; retention of K44 originals is the kernel's
 
 ## Slovakia
 
@@ -272,7 +303,8 @@ package that are not listed here will be covered by a later backfill.
   https://static.slov-lex.sk/static/SK/ZZ/2025/385/20300701.print.html
 - **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
   `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
-  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
+  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document);
+  `RefundDeadlines::DEADLINES['SK']` (corrections, month end + 10 days; the starting point is unverified)
 
 ### LB-SK-VAT-19-4: VAT on a payment received before the supply (information)
 
@@ -346,25 +378,78 @@ package that are not listed here will be covered by a later backfill.
 - **Quote:** the tax base is corrected „pri úplnom alebo čiastočnom zrušení dodávky tovaru alebo služby a pri úplnom
   alebo čiastočnom vrátení dodávky tovaru,“ (písm. a) and „pri znížení ceny tovaru alebo služby po vzniku daňovej
   povinnosti,“ (písm. b).
-- **Summary:** a refund or a cancelled order of a Slovak VAT payer also corrects, and the package issues the same
-  Fakturoid correction for it, with the Czech day (LB-CZ-VAT-42-3) and reason (LB-CZ-VAT-45-1) by default.
-  **Unverified:** the particulars of the Slovak corrective invoice (candidate § 71) and its deadline (candidate
-  § 73) have not been read, so whether those defaults fit is an open decision.
+- **Summary:** a refund or a cancelled order of a Slovak VAT payer also corrects; the package issues a Fakturoid
+  correction, a corrective invoice under LB-SK-VAT-71-2, dated as LB-SK-VAT-74-3C says, due by LB-SK-VAT-73-1E.
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31 (the HTML text is informative,
   the PDF is binding)
-- **Checked:** 2026-12-08 (§ 25 ods. 1); § 71 and § 73 for corrections unverified
+- **Checked:** 2026-12-08
 - **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20260101.html
 - **Used in:** `Corrections` (Slovak accounts too)
+
+### LB-SK-VAT-71-2: a document changing an invoice is an invoice
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty
+- **Provision:** § 71 ods. 2, first sentence
+- **Quote:** „Za faktúru sa považuje aj každý doklad alebo oznámenie, ktoré mení pôvodnú faktúru a osobitne a
+  jednoznačne sa na ňu vzťahuje.“ The second sentence sets apart the corrective document of § 25a (bad debts).
+- **Effect in the package:** a Slovak correction is an invoice of its own: dated by its issue (`issued_on` today),
+  its reason in `note`, `correction_id` naming the original.
+- **Version relied on:** consolidated text in force from 2026-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf#page=113
+- **Used in:** `Corrections::issue()`
+
+### LB-SK-VAT-73-1E: deadline of a corrective invoice
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty
+- **Provision:** § 73 ods. 1 písm. e)
+- **Quote:** the invoice is made out within 15 days „od konca kalendárneho mesiaca, v ktorom nastala skutočnosť
+  rozhodná pre vykonanie opravy základu dane podľa § 25 ods. 1.“
+- **Counting:** 15 calendar days after the last day of the month of the refund: a refund on 20 December is due on
+  15 January. The package takes the refund's day as the decisive fact.
+- **Version relied on:** consolidated text in force from 2026-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf#page=115
+- **Used in:** `RefundDeadlines::DEADLINES['SK']`, `RefundDeadlines::dueOn()`
+
+### LB-SK-VAT-74-3C: particulars and date of a corrective invoice
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty
+- **Provision:** § 74 ods. 3 písm. c); date of issue § 74 ods. 1 písm. e)
+- **Quote:** a corrective invoice under § 71 ods. 2 may be simplified and contains „poradové číslo pôvodnej faktúry
+  … a údaje, ktoré sa menia.“
+- **Effect in the package:** the correction names the original (`correction_id`, which Fakturoid prints as its
+  number), carries the changed lines, is dated by its actual issue and keeps the original supply date
+  (`taxable_fulfillment_due` of the invoice); the reason goes in `note`. **Unverified:** whether every simplified
+  corrective invoice must carry its date of issue under all applicable rules; the package sends it anyway.
+- **Version relied on:** consolidated text in force from 2026-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf#page=116
+- **Used in:** `Corrections::issue()` (Slovak `taxable_fulfillment_due`)
+
+### LB-SK-VAT-85O-6C: corrections in the e-invoicing regime from 2027-01-01 (unverified)
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 222/2004 Z. z., as amended by zákon č. 385/2025 Z. z.
+- **Provision:** § 85o ods. 6 písm. c) — **unverified** for the exact text
+- **Summary:** for the mandatory domestic e-invoices of 2027-01-01 to 2030-06-30, the period of a tax-base correction
+  runs, as reported, from the end of the month of the corrective event. The package keeps month end + 15 days for
+  Slovak refunds from 2027-01-01, dated by the refund's day like LB-SK-VAT-85O-6, and 10 days from 2030-07-01
+  (LB-SK-VAT-73-2030; its starting point for corrections is also unverified).
+- **Checked:** 2026-12-08 (the summary only)
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html#paragraf-85o
+- **Used in:** `RefundDeadlines::DEADLINES['SK']`
 
 ## Owner questions
 
 1. Slovakia: should a Slovak VAT payer get a default advance scenario (LB-SK-VAT-19-4)? Until then Slovak
    accounts issue no proformas under a VAT payer's default; the deadline rules above apply once a scenario is set.
-2. Czech corrections (LB-CZ-VAT-42): the 15 days to issue a correction run from the refund. A refund parked until
-   its invoice exists, or a review raised instead of a correction, can pass that deadline. Should the package alert
-   on such refunds, as it does on advance deadlines?
-3. A non-VAT payer (LB-CZ-VAT-NON-PAYER): is cancelling the whole invoice the right answer to a full refund or a
-   cancelled order, and what should a partial refund produce (today a review)?
-4. Slovakia (LB-SK-VAT-25-1): which particulars and deadline does a Slovak corrective invoice have (candidates
-   § 71 and § 73), and does Fakturoid's correction meet them?
-5. LB-CZ-ACC-NO-DELETE: which provision of the accounting act forbids deleting an issued document?
+2. LB-SK-VAT-85O-6C: the exact text of § 85o ods. 6 písm. c), and from 2030-07-01 the starting point of the 10
+   days for corrections (LB-SK-VAT-73-2030).
+
+Owner defaults of 2026-12-08, until the owner decides otherwise: refunds still to be corrected raise deadline alerts
+(business buyers only, as advances); a full refund of an invoice at several rates is corrected by taking back its
+lines; a proforma hold (`PROFORMA_ORDER_CHANGED`) closes when the package cancels the proforma.

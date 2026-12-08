@@ -510,8 +510,18 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `refunds.mode = lines`; dated by the refund's day (LB-CZ-VAT-42-3), with `refunds.reason` as its stated reason
   (LB-CZ-VAT-45-1). It is recorded in aFina's legal documents as a `credit_note` that `corrects` the invoice and
   links the refund, and paid back on the refund's day when the invoice was paid in full. An invoice takes one
-  correction: a second refund is `CORRECTION_EXISTS`, to correct by hand. A non-payer's invoice is cancelled when
-  refunded in full, a partial refund is `PARTIAL_REFUND_NON_VAT` (LB-CZ-VAT-NON-PAYER).
+  correction: a second refund is `CORRECTION_EXISTS`, to correct by hand. A full refund of an invoice at several
+  rates takes back its lines. The refund payment waits while the correction's total is under review, and a payment
+  in doubt retries the delivery. A non-payer's invoice is cancelled when refunded in full; a partial refund is
+  corrected for its amount where Fakturoid takes a non-payer's correction, else `PARTIAL_REFUND_NON_VAT`
+  (LB-CZ-VAT-NON-PAYER). A Slovak correction is dated by its issue and keeps the original supply date
+  (LB-SK-VAT-74-3C). Each refunded order of one refund is handled on its own: one that waits or fails holds back none
+  of the others.
+- **Deadlines.** `fakturoid_refunds` keeps each refund with the deadline of its correction: CZ 15 days from the refund
+  (LB-CZ-VAT-42), SK 15 days from the end of its month (LB-SK-VAT-73-1E; 10 days from 2030-07-01). The hourly
+  `fakturoid:advances` raises `REFUND_CORRECTION_DUE` (`advance.alert_days` before) and `REFUND_CORRECTION_OVERDUE`
+  for a refund still parked or under review, by default for business buyers only (`advance.deadline_alerts`); they
+  close by themselves once it is corrected or its review is closed.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
   after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
@@ -520,10 +530,12 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Cancelled orders.** An order reaching `orders.cancelled_statuses` cancels its unpaid proforma, corrects in full
   the unpaid invoice of a VAT payer (`invoice.cancel_mode = correction`, the reason `orders.cancel_reason`; `review`
   raises `CANCEL_NEEDS_DECISION`) and cancels a non-payer's. A paid document is left to its refund, one with
-  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. Documents are never deleted
+  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. A proforma hold
+  (`PROFORMA_ORDER_CHANGED`) closes when the package cancels the proforma. Documents are never deleted
   (LB-CZ-ACC-NO-DELETE).
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
-  --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way and then
+  --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
+  kept and stated on the correction) and then
   raises `REFUND_NOT_IN_SHOP`: record the refund in the shop by hand. Under the `tax_document` scenario the money
   sits on advance documents, so the command ends in `REFUND_ON_ADVANCE` for a person.
 

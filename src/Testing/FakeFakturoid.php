@@ -98,6 +98,10 @@ final class FakeFakturoid
         'correction_payment_positive' => false,
         // A.22: whether a paid invoice of a non-VAT payer can be cancelled. Off: it can; on: 422 `event`.
         'cancel_paid_refused' => false,
+        // A.18: whether a non-VAT payer may issue a correction. Off: 422 `document_type` (a rule of the UI); on: taken.
+        'correction_non_vat_payer' => false,
+        // A.18: whether a correction honours `vat_price_mode`. Off: it does; on: its prices count without VAT.
+        'correction_ignores_price_mode' => false,
         // Whether fire.json answers the document. Off: 204 without a body; on: 200 with the document.
         'fire_returns_document' => false,
     ];
