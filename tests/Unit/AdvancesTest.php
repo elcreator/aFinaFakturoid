@@ -709,6 +709,54 @@ it('keeps a final invoice parked on an open review for longer than its retries, 
         ->and($finals()[0]['taxable_fulfillment_due'])->toBe('2026-12-06');
 });
 
+it('keeps a parked final invoice waiting when queueing its retry fails', function () {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-06');
+    $review = $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $paymentId);
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+    $failing = new class ($this->s['queue']) implements \Elcreator\aFina\Jobs\TaskQueue {
+        public bool $fail = true;
+
+        public function __construct(private \Elcreator\aFina\Jobs\TaskQueue $inner) {}
+
+        public function enqueue(\Elcreator\aFina\Jobs\JobRequest $request): \Elcreator\aFina\Jobs\JobId
+        {
+            if ($this->fail) {
+                throw new \RuntimeException('queue down');
+            }
+
+            return $this->inner->enqueue($request);
+        }
+
+        public function requestCancel(\Elcreator\aFina\Jobs\JobId $id): void { $this->inner->requestCancel($id); }
+
+        public function status(\Elcreator\aFina\Jobs\JobId $id): \Elcreator\aFina\Jobs\JobStatus { return $this->inner->status($id); }
+    };
+    $deadlines = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $failing, $this->s['settings'], $this->s['clock'], $this->s['issueIntents']);
+    $this->s['reviews']->resolve($review->id, 'admin', 'checked');
+
+    $thrown = null;
+
+    try {
+        $deadlines->run();
+    } catch (\RuntimeException $e) {
+        $thrown = $e->getMessage();
+    }
+
+    $failing->fail = false;
+    $pass = $deadlines->run();
+    fakturoidWork($this->s, 10);
+    $finals = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+
+    expect($thrown)->toBe('queue down')
+        ->and($pass['finals'])->toBe(1)
+        ->and($finals)->toHaveCount(1)
+        ->and($finals[0]['taxable_fulfillment_due'])->toBe('2026-12-06');
+});
+
 it('issues the final invoice on full payment, dated by the last payment', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
     ($this->issue)();

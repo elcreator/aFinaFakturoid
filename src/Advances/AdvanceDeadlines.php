@@ -120,10 +120,19 @@ final class AdvanceDeadlines
                     continue;
                 }
 
-                $this->intents->mergeTerms($intent, ['waiting_reviews' => null, 'waiting_supplied_on' => null]);
+                $suppliedOn = $intent->terms['waiting_supplied_on'] ?? null;
+                $queue = $intent->status !== IssueIntents::ISSUED && is_string($suppliedOn);
 
-                if ($intent->status !== IssueIntents::ISSUED && is_string($intent->terms['waiting_supplied_on'] ?? null)) {
-                    $this->jobs->enqueue(FinalInvoiceJob::request($c, $intent->orderSource, $intent->orderLocalId, $intent->terms['waiting_supplied_on']));
+                // Enqueue before clearing, in one transaction: a failed insert keeps the intent waiting for the next pass.
+                DB::connection()->transaction(function () use ($c, $intent, $suppliedOn, $queue): void {
+                    if ($queue) {
+                        $this->jobs->enqueue(FinalInvoiceJob::request($c, $intent->orderSource, $intent->orderLocalId, $suppliedOn));
+                    }
+
+                    $this->intents->mergeTerms($intent, ['waiting_reviews' => null, 'waiting_supplied_on' => null]);
+                });
+
+                if ($queue) {
                     $out['finals']++;
                 }
             }
