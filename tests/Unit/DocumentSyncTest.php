@@ -9,6 +9,7 @@ use Elcreator\aFinaFakturoid\Inbound\InboundJob;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
+use Elcreator\aFinaFakturoid\Testing\FakeResponse as FR;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -172,6 +173,30 @@ it('refuses a snapshot older than the state, and one of the same version unless 
         ->and($state['status'])->toBe('sent')
         ->and($state['sent_at'])->toBe($new['sent_at'])
         ->and($state['remote_updated_at'])->toBe($new['updated_at']);
+});
+
+it('reads the document again after a job when an event for it came while the job ran', function () {
+    $receipt = ($this->issue)();
+    $invoiceId = $receipt['invoice_id'];
+    $reads = 0;
+    // The first read answers the document as it was, while a payment lands and its webhook queues the document again.
+    $this->fake->route('GET', '/accounts/{slug}/invoices/{id}.json', function ($request) use (&$reads, $invoiceId) {
+        $record = $this->fake->record('invoices', (int) $request->params['id']);
+
+        if (++$reads === 1) {
+            $this->fake->merchant()->pay($invoiceId);
+            $this->s['inboundQueue']->enqueue($this->connection, $invoiceId);
+        }
+
+        return FR::json(200, $record);
+    });
+
+    $this->s['inboundQueue']->enqueue($this->connection, $invoiceId);
+    fakturoidWork($this->s);
+
+    expect($reads)->toBe(2)
+        ->and(($this->state)($invoiceId)['status'])->toBe('paid')
+        ->and(DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->whereIn('status', ['queued', 'running', 'retry'])->count())->toBe(0);
 });
 
 // ---- Payments (rule 3) ---------------------------------------------------------------------------------------

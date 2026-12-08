@@ -331,17 +331,21 @@ it('seeds documents issued before polling began once, so the daily reconcile rea
         ->and($state['payments']['foreign'])->toHaveCount(1);
 });
 
-it('gives the seed up when Fakturoid refuses the status filter, and polls on', function () {
-    ($this->issue)();
-    $this->fake->route('GET', '/accounts/{slug}/invoices.json', fn ($r) => isset($r->query['status'])
-        ? FR::invalid('status', 'is not a filter') : FR::json(200, []));
+it('seeds from the whole index when Fakturoid refuses the status filter, keeping only unsettled documents', function () {
+    $receipt = ($this->issue)();
+    $paid = ($this->issue)('1002');
+    $this->fake->merchant()->pay($paid['invoice_id']);
+    $this->fake->route('GET', '/accounts/{slug}/invoices.json', fn ($r) => isset($r->query['status']) ? FR::invalid('status', 'is not a filter')
+        : FR::json(200, !isset($r->query['updated_since']) && (int) ($r->query['page'] ?? 1) === 1 ? $this->fake->records('invoices') : []));
 
     $result = $this->s['poller']->run($this->connection);
     $cursor = ($this->cursor)();
 
-    expect($result['seed_skipped'])->toBeString()
+    expect($result['seed_unfiltered'])->toBeString()
+        ->and($result['seeded'])->toBe([$receipt['invoice_id']])
+        ->and($this->s['states']->find($this->connection->id(), $receipt['invoice_id'])['status'])->toBe('open')
+        ->and($this->s['states']->find($this->connection->id(), $paid['invoice_id']))->toBeNull()
         ->and($result['cursor_saved'])->toBeTrue()
-        ->and($result['pages'])->toBe(1)
         ->and($cursor['seed'])->toBeNull()
         ->and($cursor['seeded_at'])->toBe('2026-12-08T10:00:00+00:00');
 });

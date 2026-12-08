@@ -22,7 +22,8 @@ use Elcreator\aFinaFakturoid\Support\Clock;
  *
  * 0. Once per connection, the seed: the index of unsettled documents (`status` of SEED_STATUSES) finds what the
  *    package issued before polling began, so the daily reconcile reads those too. The kernel has no listing of a
- *    connection's references (KR-41); the index stands in for it. Resumable, PAGES_PER_RUN pages a run.
+ *    connection's references (KR-41); the index stands in for it, the whole index in one pass when Fakturoid
+ *    refuses or ignores the filter. Resumable, PAGES_PER_RUN pages a run.
  * 1. `events/paid.json?since=` (2 minutes of overlap): invoices the events name and the package issued get the job
  *    `fakturoid.inbound`. `since` holds still while the pages of one pass are read, over several runs if need be,
  *    and moves to the latest event only after the last page.
@@ -335,21 +336,26 @@ final class Poller
 
         for ($i = 0; $i < self::PAGES_PER_RUN && isset(self::SEED_STATUSES[(int) $seed['status']]); $i++) {
             $status = self::SEED_STATUSES[(int) $seed['status']];
+            $unfiltered = (bool) ($seed['unfiltered'] ?? false);
 
             try {
-                $rows = $client->get('invoices.json', ['status' => $status, 'page' => (int) $seed['page']])->data;
+                $rows = $client->get('invoices.json', ($unfiltered ? [] : ['status' => $status]) + ['page' => (int) $seed['page']])->data;
             } catch (ClientError|ValidationFailed $e) {
-                // `status` is not a documented filter (A.8): refused, the seed is given up and the rest of the run goes on.
-                $receipt['seed_skipped'] = $e->errorCode;
-                $seed = ['status' => count(self::SEED_STATUSES), 'page' => 1];
+                if ($unfiltered) {
+                    throw $e;
+                }
 
-                break;
+                // `status` is not a documented filter (A.8): refused, one pass over the whole index takes its place.
+                $receipt['seed_unfiltered'] = $e->errorCode;
+                $seed = ['status' => 0, 'page' => 1, 'unfiltered' => true];
+
+                continue;
             }
 
             $rows = is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
             $targets = $this->targets->many($connection, array_map(static fn (array $r) => (int) ($r['id'] ?? 0), $rows));
             // Rows of another status: the filter was ignored, so this one pass lists every status.
-            $ignored = array_filter($rows, static fn (array $r) => is_string($r['status'] ?? null) && $r['status'] !== $status) !== [];
+            $unfiltered = $unfiltered || array_filter($rows, static fn (array $r) => is_string($r['status'] ?? null) && $r['status'] !== $status) !== [];
 
             foreach ($rows as $row) {
                 $target = $targets[(int) ($row['id'] ?? 0)] ?? null;
@@ -371,12 +377,8 @@ final class Poller
                 $receipt['seeded'][] = $target->invoiceId;
             }
 
-            $seed = count($rows) >= self::PAGE_SIZE ? ['page' => (int) $seed['page'] + 1] + $seed
-                : ['status' => $ignored || ($seed['ignored'] ?? false) ? count(self::SEED_STATUSES) : (int) $seed['status'] + 1, 'page' => 1];
-
-            if ($ignored && isset(self::SEED_STATUSES[(int) $seed['status']])) {
-                $seed['ignored'] = true;
-            }
+            $seed = count($rows) >= self::PAGE_SIZE ? ['page' => (int) $seed['page'] + 1, 'unfiltered' => $unfiltered] + $seed
+                : ['status' => $unfiltered ? count(self::SEED_STATUSES) : (int) $seed['status'] + 1, 'page' => 1];
         }
 
         $cursor['seed'] = isset(self::SEED_STATUSES[(int) $seed['status']]) ? $seed : null;
