@@ -33,7 +33,7 @@ final class MappingDomains
 
     /** Source keys by domain. */
     public const KEYS = [
-        self::VAT_RATE => '~^(?:country:[A-Z]{2}:)?(?:rate:\d{1,2}(?:\.\d{1,2})?|code:[A-Za-z0-9_.\-]{1,64}|shipping|\*)$~',
+        self::VAT_RATE => '~^(?:country:[A-Z]{2}:)?(?:rate:\d{1,3}(?:\.\d{1,4})?|code:[A-Za-z0-9_.\-]{1,64}|shipping|\*)$~',
         self::ITEM => '~^sku:\S(?:.{0,185}\S)?$~u',
         self::PAYMENT_METHOD => '~^(?:kind:[a-z_]{2,32}|\*|[A-Za-z0-9_.:\-]{1,64})$~',
         self::NUMBER_FORMAT => '~^(?:invoice|proforma|correction|currency:[A-Z]{3})$~',

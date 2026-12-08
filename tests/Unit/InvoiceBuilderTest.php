@@ -387,6 +387,17 @@ it('takes a line rate from the code mapping, then the rate mapping, then the sho
         ->and($rate(['taxRate' => '0'], []))->toBe('0');
 });
 
+it('maps every rate the shop may store, including four decimals and 100', function () {
+    $rate = function (string $shop, string $key) {
+        $order = fakturoidOrder(['total' => 0, 'lines' => [fakturoidLine(['unit' => 0, 'taxRate' => $shop, 'taxCode' => null])]]);
+
+        return ($this->build)(FakeFakturoid::ACCOUNT, $order, [], [['fakturoid.vat_rate', $key, ['vat_rate' => '21']]])->payload['lines'][0]['vat_rate'];
+    };
+
+    expect($rate('8.875', 'rate:8.875'))->toBe('21')
+        ->and($rate('100', 'rate:100'))->toBe('21');
+});
+
 it('lets a code mapping win over a broken stored rate, which fails only when it is used', function () {
     $order = fakturoidOrder(['total' => 11200, 'lines' => [fakturoidLine(['taxRate' => '150', 'taxCode' => 'books'])]]);
 
