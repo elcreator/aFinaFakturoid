@@ -38,7 +38,8 @@ use Illuminate\Support\Facades\DB;
  *   whenever the overpaid sum changes.
  *   Nothing is captured here (FK08). A review is raised when its set of payments changes, not on every poll.
  * - **Follow-up documents** of a proforma (its paid final invoice, the tax documents of its payments) that K44 does not
- *   hold yet are handed to `$followups`, which queues FollowupJob for each: no HTTP inside the transaction.
+ *   hold yet are handed to `$followups`, which queues FollowupJob for each: no HTTP inside the transaction. One K44
+ *   holds already but `fakturoid_documents` does not watch (the job stopped between the two) is watched from here.
  */
 final class DocumentSync
 {
@@ -54,6 +55,7 @@ final class DocumentSync
         private readonly Settings $settings,
         /** @var \Closure(InboundTarget, list<int>): void|null */
         private readonly ?\Closure $followups = null,
+        private readonly ?InboundTargets $targets = null,
     ) {
     }
 
@@ -105,8 +107,20 @@ final class DocumentSync
             }
 
             if ($target->role === \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA && $this->followups !== null) {
-                $new = array_values(array_filter(FollowupJob::named($invoice), fn (int $id) => $id !== $target->invoiceId
-                    && $this->queries->findByExternal('fakturoid', $target->connectionId, $target->environment, (string) $id) === null));
+                $new = [];
+
+                foreach (FollowupJob::named($invoice) as $id) {
+                    if ($id === $target->invoiceId) {
+                        continue;
+                    }
+
+                    if ($this->queries->findByExternal('fakturoid', $target->connectionId, $target->environment, (string) $id) === null) {
+                        $new[] = $id;
+                    } elseif ($this->states->find($target->connectionId, $id) === null && ($followup = $this->targets?->find($connection, $id)) !== null) {
+                        $this->states->track($followup);
+                        $receipt['watched'][] = $id;
+                    }
+                }
 
                 if ($new !== []) {
                     ($this->followups)($target, $new);

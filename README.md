@@ -442,7 +442,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   (`final_invoice_paid`, `related_id` = the proforma) as an `invoice`, which becomes the order's invoice so no second
   one is issued, and the tax document of a payment (`tax_document`) as a `tax_invoice`. Each is then watched by the
   poller as the proforma is, so the daily reconcile finds one changed or deleted in Fakturoid without a webhook
-  (`DOCUMENT_CHANGED_AFTER_ISSUE`). Issuing tax documents and the
+  (`DOCUMENT_CHANGED_AFTER_ISSUE`); one recorded in K44 but not yet watched (the job stopped in between) is watched
+  on the proforma's next sync. Issuing tax documents and the
   final settlement invoice of the `tax_document` scenario themselves is a later step.
 
 ## Inbound: webhooks and polling

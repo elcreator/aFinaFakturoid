@@ -758,6 +758,23 @@ it('looks a proforma in doubt up though orders.commerce_source no longer names i
         ->and(($this->posts)())->toBe(1);
 });
 
+it('adopts, watches and holds a proforma in doubt when the shop names the order id under another source, and sends nothing', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    ($this->order)(['source' => 'other-shop', 'paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+    $proforma = ($this->proformas)()[0];
+
+    expect($outcome->receipt)->toMatchArray(['proforma_id' => $proforma['id'], 'held' => ['order_source_changed'], 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED]])
+        ->and($this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder())?->externalId)->toBe((string) $proforma['id'])
+        ->and($this->s['opened']->getArrayCopy())->toContain([$this->s['connection']->id(), $proforma['id']])
+        ->and(($this->posts)())->toBe(1);
+});
+
 it('adopts and records a proforma in doubt whose order can no longer be built, with the error code only', function () {
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
     fakturoidCatch(fn () => ($this->issue)());
@@ -1229,6 +1246,31 @@ it('watches each tax document it recorded, and finds one deleted in Fakturoid on
         ->and($synced)->toBe([])
         ->and($this->s['states']->find($this->s['connection']->id(), $tax)['status'])->toBe('removed')
         ->and(($this->reviews)(ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)[0]->details ?? null)->toMatchArray(['invoice_id' => $tax, 'removed' => true]);
+});
+
+it('watches a follow-up K44 holds but the poller does not, on the next proforma sync, after its job ran out of retries', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date'], 'advance' => ['scenario' => 'final_on_payment']]);
+    // The job records K44, then fails before the poller is told.
+    $this->s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE, new \Elcreator\aFinaFakturoid\Inbound\FollowupJob($this->s['repo'], $this->s['clients'],
+        $this->s['targets'], $this->s['orderRefs'], $this->s['recorder'], static fn () => throw new \RuntimeException('The poller is not reachable.')));
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 12100]);
+    $final = $this->fake->record('invoices', $receipt['proforma_id'])['related_id'];
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s, 1);
+    fakturoidWork($this->s, 1);
+    $recorded = $this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $final);
+    $unwatched = $this->s['states']->find($this->s['connection']->id(), $final);
+    DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE)->update(['status' => 'failed']);
+    fakturoidTravel($this->fake, 120);
+
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
+    fakturoidWork($this->s);
+
+    expect($recorded?->kind)->toBe(LegalDocument::INVOICE)
+        ->and($unwatched)->toBeNull()
+        ->and($this->s['states']->find($this->s['connection']->id(), $final))->toMatchArray(['role' => OrderReferences::ROLE_INVOICE])
+        ->and($this->s['states']->open($this->s['connection']->id(), 50))->toContain($final);
 });
 
 it('records no follow-up document while the package is disabled', function () {

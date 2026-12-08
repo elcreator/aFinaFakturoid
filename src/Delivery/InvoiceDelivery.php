@@ -176,6 +176,13 @@ final class InvoiceDelivery
             }
 
             if ($order->source !== $event->source) {
+                // The shop now names the id under another source: the proforma of the event's source is looked up
+                // from its intent and held, never sent again.
+                if ($pending && ($receipt = $this->proformas->recoverGone($connection, $event->source, $event->source_entity_id, $this->clients->forConnection($connection),
+                    'ORDER_SOURCE_CHANGED')) !== null) {
+                    return DeliveryOutcome::succeeded($receipt);
+                }
+
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
             }
 

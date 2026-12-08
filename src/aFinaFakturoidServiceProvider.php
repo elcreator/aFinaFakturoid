@@ -187,6 +187,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
                     $app->make(TaskQueue::class)->enqueue(FollowupJob::request($proforma, $id));
                 }
             },
+            $app->make(InboundTargets::class),
         ));
         $this->app->singleton(FollowupJob::class, static fn ($app) => new FollowupJob(
             $app->make(ConnectionRepository::class),

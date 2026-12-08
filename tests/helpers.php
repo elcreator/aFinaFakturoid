@@ -699,7 +699,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
             foreach ($ids as $id) {
                 $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::request($proforma, $id));
             }
-        });
+        }, $s['targets']);
     $poller = new \ArrayObject();
     $s['followupJob'] = new \Elcreator\aFinaFakturoid\Inbound\FollowupJob($s['repo'], $s['clients'], $s['targets'], $s['orderRefs'], $s['recorder'],
         static fn (\Elcreator\aFina\Connections\Connection $connection, int $id) => $poller['poller']->openDocumentCreated($connection, $id));
