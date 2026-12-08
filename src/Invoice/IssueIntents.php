@@ -103,10 +103,27 @@ final class IssueIntents
      */
     public function mayExistFor(?string $orderSource, string $orderLocalId, string $documentType): array
     {
-        return $this->db()->table(self::TABLE)->when($orderSource !== null, static fn ($q) => $q->where('order_source', $orderSource))
-            ->where('order_local_id', $orderLocalId)->where('document_type', $documentType)
-            ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'))->orderBy('id')->limit(10)->get()
-            ->map(static fn (object $row) => IssueIntent::fromRow($row))->all();
+        return $this->mayExistQuery($orderLocalId, $documentType)->when($orderSource !== null, static fn ($q) => $q->where('order_source', $orderSource))
+            ->orderBy('id')->get()->map(static fn (object $row) => IssueIntent::fromRow($row))->all();
+    }
+
+    /**
+     * The distinct shops and connections (`[order_source, connection_id]`) with an intent that may exist for the order
+     * id, other than `$exceptSource`; at most `$limit`, so a caller can tell one from several without reading them all.
+     *
+     * @return list<array{0: string, 1: string}>
+     */
+    public function mayExistOwners(string $orderLocalId, string $documentType, ?string $exceptSource, int $limit): array
+    {
+        return $this->mayExistQuery($orderLocalId, $documentType)->when($exceptSource !== null, static fn ($q) => $q->where('order_source', '!=', $exceptSource))
+            ->select(['order_source', 'connection_id'])->distinct()->orderBy('order_source')->orderBy('connection_id')->limit($limit)->get()
+            ->map(static fn (object $row) => [(string) $row->order_source, (string) $row->connection_id])->all();
+    }
+
+    private function mayExistQuery(string $orderLocalId, string $documentType): \Illuminate\Database\Query\Builder
+    {
+        return $this->db()->table(self::TABLE)->where('order_local_id', $orderLocalId)->where('document_type', $documentType)
+            ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'));
     }
 
     /** The document was proven absent in Fakturoid after the send window: nothing of the intent may exist any more. */

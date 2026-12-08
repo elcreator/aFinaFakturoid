@@ -190,8 +190,8 @@ final class ProformaExporter
      */
     public function findRecoverable(string $orderLocalId, ?string $source = null, ?string $connectionId = null): ?IssueIntent
     {
-        $all = $this->intents->mayExistFor(null, $orderLocalId, InvoiceIssuer::PROFORMA);
-        $own = array_values(array_filter($all, static fn (IssueIntent $i) => $source !== null && $i->orderSource === $source));
+        // The order's own source first, all of its intents.
+        $own = $source === null ? [] : $this->intents->mayExistFor($source, $orderLocalId, InvoiceIssuer::PROFORMA);
 
         if ($own !== []) {
             foreach ($own as $intent) {
@@ -203,15 +203,27 @@ final class ProformaExporter
             return null;
         }
 
-        $keys = array_unique(array_map(static fn (IssueIntent $i) => $i->orderSource . "\n" . $i->connectionId, $all));
+        // Then the other owners: two are enough to know it is not one.
+        $owners = $this->intents->mayExistOwners($orderLocalId, InvoiceIssuer::PROFORMA, $source, 2);
 
-        if (count($keys) > 1) {
-            throw new ReviewRequired(ReviewRequired::PROFORMA_AMBIGUOUS, "Proformas of order {$orderLocalId} may exist under " . count($keys)
-                . ' other shops or connections; nothing is issued or posted until a person settles it.', 'order:' . ($source ?? '') . ':' . $orderLocalId,
-                ['order_local_id' => $orderLocalId, 'intents' => count($keys)]);
+        if (count($owners) > 1) {
+            throw new ReviewRequired(ReviewRequired::PROFORMA_AMBIGUOUS, "Proformas of order {$orderLocalId} may exist under several other shops or connections; "
+                . 'nothing is issued or posted until a person settles it.', 'order:' . ($source ?? '') . ':' . $orderLocalId, ['order_local_id' => $orderLocalId]);
         }
 
-        return $all[0] ?? null;
+        if ($owners === []) {
+            return null;
+        }
+
+        [$owner, $ownerConnection] = $owners[0];
+
+        foreach ($this->intents->mayExistFor($owner, $orderLocalId, InvoiceIssuer::PROFORMA) as $intent) {
+            if ($intent->connectionId === $ownerConnection) {
+                return $intent;
+            }
+        }
+
+        return null;
     }
 
     /**

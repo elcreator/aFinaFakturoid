@@ -458,6 +458,26 @@ it('issues the proforma when an invoice create from before the intents never rea
         ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))->toBe([]);
 });
 
+it('finds the order\'s own proforma among many of other shops, and calls many of other shops ambiguous, never none', function () {
+    ($this->issue)(['source' => 'shop-a']);
+    $row = (array) DB::table(IssueIntents::TABLE)->first();
+    unset($row['id']);
+    DB::table(IssueIntents::TABLE)->delete();
+
+    foreach (range(1, 12) as $n) {
+        DB::table(IssueIntents::TABLE)->insert(['order_source' => "shop-{$n}", 'operation_key' => "key-{$n}", 'custom_id' => "evo:default:shop-{$n}:order:1001:proforma"] + $row);
+    }
+
+    $none = fakturoidCatch(fn () => $this->s['proformas']->findRecoverable('1001', 'shop', $this->s['connection']->id()));
+    DB::table(IssueIntents::TABLE)->insert(['order_source' => 'shop', 'operation_key' => 'key-own', 'custom_id' => 'evo:default:shop:order:1001:proforma'] + $row);
+    $own = $this->s['proformas']->findRecoverable('1001', 'shop', $this->s['connection']->id());
+
+    expect($none)->toBeInstanceOf(ReviewRequired::class)
+        ->and($none->errorCode)->toBe(ReviewRequired::PROFORMA_AMBIGUOUS)
+        ->and($own?->orderSource)->toBe('shop')
+        ->and($own?->operationKey)->toBe('key-own');
+});
+
 // ---- Routing ----------------------------------------------------------------------------------------------------
 
 it('leaves an order pinned to another connection to it, and pins the order before the create', function () {
