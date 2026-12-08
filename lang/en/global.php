@@ -118,11 +118,13 @@ return [
     'oauth_code_refused' => 'Fakturoid refused the authorization code. Check the client id, the secret and the redirect URL of the OAuth app, then connect again.',
     'oauth_unreachable' => 'Fakturoid did not answer. Connect again later.',
     'oauth_failed' => 'The connect failed. See the log, then connect again.',
+    'oauth_no_site_url' => 'The site has no absolute manager URL, so there is no redirect URL to give Fakturoid. Open the manager under its public address and try again.',
+    'oauth_configuration' => 'The connection\'s settings are not complete (for example the technical contact email). Test the connection in aFina to see which, then connect.',
     'oauth_state_invalid' => 'The connect link is unknown. Start the connect again.',
     'oauth_state_used' => 'The connect link was used already. Start the connect again.',
     'oauth_state_expired' => 'The connect link expired. Start the connect again.',
 
     // Console.
     'console_no_connection' => 'No Fakturoid connection matches.',
-    'console_redirect_uri' => 'Redirect URL to register in the Fakturoid OAuth app: :uri',
+    'console_redirect_uri' => 'Redirect URL for the Fakturoid OAuth app, from the site URL the console sees: :uri (the aFinaFakturoid module page shows the one for your browser)',
 ];

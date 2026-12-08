@@ -39,6 +39,8 @@ final class Authorization
     public const CODE_REFUSED = 'code_refused';
     public const UNREACHABLE = 'unreachable';
     public const FAILED = 'failed';
+    public const NO_SITE_URL = 'no_site_url';
+    public const CONFIGURATION = 'configuration';
 
     private readonly LoggerInterface $logger;
 
@@ -52,7 +54,7 @@ final class Authorization
         $this->logger = $logger ?? new NullLogger();
     }
 
-    /** @return array{url: ?string, error: ?string} the authorize URL, or NOT_FOUND, DISABLED or MISSING_CLIENT */
+    /** @return array{url: ?string, error: ?string} the authorize URL, or NOT_FOUND, DISABLED, MISSING_CLIENT, NO_SITE_URL or CONFIGURATION */
     public function start(string $connectionId, int $userId): array
     {
         $connection = $this->connection($connectionId);
@@ -72,9 +74,19 @@ final class Authorization
         }
 
         $redirectUri = $this->urls->callback();
-        $state = $this->states->create($connection->id(), $userId, $redirectUri);
 
-        return ['url' => $this->clients->endpoint($connection)->authorizeUrl($clientId, $redirectUri, $state), 'error' => null];
+        if (preg_match('~^https?://[^/]+/~i', $redirectUri) !== 1) {
+            return ['url' => null, 'error' => self::NO_SITE_URL];
+        }
+
+        try {
+            $endpoint = $this->clients->endpoint($connection);
+        } catch (FakturoidException) {
+            // The connection's client cannot be built (contact email, base URL): the check names the setting.
+            return ['url' => null, 'error' => self::CONFIGURATION];
+        }
+
+        return ['url' => $endpoint->authorizeUrl($clientId, $redirectUri, $this->states->create($connection->id(), $userId, $redirectUri)), 'error' => null];
     }
 
     /**

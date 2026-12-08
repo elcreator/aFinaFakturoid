@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaFakturoid\Manager;
 
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Manager\Shell;
 use Elcreator\aFinaFakturoid\Auth\Authorization;
 use Elcreator\aFinaFakturoid\Auth\AuthorizationCodeTokens;
 use Elcreator\aFinaFakturoid\Auth\OAuthStates;
@@ -26,7 +27,7 @@ final class ConnectController
     public const OUTCOMES = [
         Authorization::CONNECTED, Authorization::USER_MISMATCH, Authorization::ACCESS_DENIED, Authorization::NOT_FOUND,
         Authorization::DISABLED, Authorization::MISSING_CLIENT, Authorization::CODE_REFUSED, Authorization::UNREACHABLE,
-        Authorization::FAILED, OAuthStates::INVALID, OAuthStates::USED, OAuthStates::EXPIRED, 'forbidden',
+        Authorization::FAILED, Authorization::NO_SITE_URL, Authorization::CONFIGURATION, OAuthStates::INVALID, OAuthStates::USED, OAuthStates::EXPIRED, 'forbidden',
     ];
 
     public function __construct(
@@ -46,7 +47,7 @@ final class ConnectController
         $outcome = $request->query('oauth');
         $notice = is_string($outcome) && in_array($outcome, self::OUTCOMES, true) ? '<p class="notice">' . self::e(Lang::get('oauth_' . $outcome)) . '</p>' : '';
         $manage = $this->gate->can(ManagerGate::MANAGE);
-        $token = $request->hasSession() ? (string) $request->session()->token() : '';
+        $token = Shell::csrfToken();
         $rows = '';
 
         foreach ($this->connections->all() as $connection) {

@@ -175,8 +175,9 @@ final class FakeFakturoid
 
         if (!str_starts_with($fullPath, self::API_PREFIX . '/')) {
             $response = FakeResponse::error(404, 'not_found', 'FakeFakturoid serves only /api/v3.');
-        } elseif (!self::validUserAgent($headers['user-agent'] ?? '')) {
-            // A.2: a missing User-Agent is refused before anything else.
+        } elseif ($fullPath !== self::API_PREFIX . '/oauth' && !self::validUserAgent($headers['user-agent'] ?? '')) {
+            // A.2: a missing User-Agent is refused before anything else (not on the authorize page, which the owner's
+            // browser opens).
             $response = FakeResponse::error(400, 'user_agent_missing', 'User-Agent "AppName (contact@email)" is required.');
         } else {
             $fault = $this->takeFault($method, $fullPath);

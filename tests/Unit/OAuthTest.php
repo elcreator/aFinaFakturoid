@@ -28,7 +28,7 @@ beforeEach(function () {
     $this->exchanges = fn () => array_values(array_filter($this->fake->calls('POST', 'oauth/token'), fn ($c) => ($c->body['grant_type'] ?? null) === 'authorization_code'));
     // The owner approves on Fakturoid's page: the browser comes back with the callback's query.
     $this->approve = function (string $url): array {
-        $location = $this->fake->handle('GET', $url, ['User-Agent' => 'Browser (owner@example.test)'])->headers['Location'];
+        $location = $this->fake->handle('GET', $url, ['User-Agent' => 'Mozilla/5.0'])->headers['Location'];
         parse_str((string) parse_url($location, PHP_URL_QUERY), $query);
 
         return $query;
@@ -70,6 +70,17 @@ it('starts at Fakturoid\'s authorize page with a one-time state stored only as a
         ->and($row->state_hash)->toBe(hash('sha256', $query['state']))
         ->and(json_encode(DB::table(OAuthStates::TABLE)->get()))->not->toContain($query['state'])
         ->and([$row->connection_id, (int) $row->user_id, $row->expires_at])->toBe([$this->connection->id(), 7, '2026-12-08 10:10:00']);
+});
+
+it('refuses to start without an absolute redirect URL or with an incomplete connection', function () {
+    $relative = new Authorization($this->s['clients'], $this->states, $this->s['manager'], new ManagerUrls('/manager/'));
+    $broken = fakturoidConnection($this->s, ['account_slug' => 'free-shop'], connect: false);
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', 'invoicing', 'live', 'free-shop', $broken->status(),
+        ['contact_email' => 'not-an-email'] + $broken->config(), $broken->configRevision()));
+
+    expect($relative->start($this->connection->id(), 7))->toBe(['url' => null, 'error' => Authorization::NO_SITE_URL])
+        ->and($this->auth->start($broken->id(), 7))->toBe(['url' => null, 'error' => Authorization::CONFIGURATION])
+        ->and(DB::table(OAuthStates::TABLE)->count())->toBe(0);
 });
 
 it('refuses to start without the app, for a disabled or an unknown connection', function () {
@@ -185,7 +196,9 @@ it('keeps the code, the state and the grants out of logs, checks and status reas
 it('serves the module page: connections, Connect buttons with the CSRF field, the redirect URL, escaped', function () {
     $this->s['manager']->update($this->connection->id(), $this->connection->configRevision(), ['label' => '<b>Main</b>'] + $this->connection->config());
 
+    $_SESSION['_token'] = 'csrf-token-of-the-session';
     $page = ($this->controller)()->index(Request::create('/x', 'GET', ['oauth' => 'connected']));
+    unset($_SESSION['_token']);
     $viewOnly = ($this->controller)(8, [ManagerGate::VIEW])->index(Request::create('/x'));
     $nobody = ($this->controller)(0, [])->index(Request::create('/x'));
 
@@ -194,7 +207,7 @@ it('serves the module page: connections, Connect buttons with the CSRF field, th
         ->and($page->getContent())->not->toContain('<b>Main</b>')
         ->and($page->getContent())->toContain($this->urls->callback())
         ->and($page->getContent())->toContain('/connections/' . $this->connection->id() . '/connect')
-        ->and($page->getContent())->toContain('name="_token"')
+        ->and($page->getContent())->toContain('name="_token" value="csrf-token-of-the-session"')
         ->and($page->getContent())->toContain('Fakturoid granted access')
         ->and($viewOnly->getContent())->not->toContain('/connect"')
         ->and($nobody->getStatusCode())->toBe(403);

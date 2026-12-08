@@ -73,7 +73,7 @@ it('runs the check of every connection and shows steps, plan, quota and environm
         ->and($output)->toContain('plan: na_kazdy_den')->toContain('plan: zdarma')
         ->and($output)->toMatch('~quota 2026-12: \d+ of 3000 requests used \(0 %\), about \d+ MVP orders left; poll every \d+ min~')
         ->and($output)->toContain('environment: live, Fakturoid host: app.fakturoid.cz')
-        ->and($output)->toContain('Redirect URL to register in the Fakturoid OAuth app: /manager/modules/' . md5('aFinaFakturoid') . '/oauth/callback');
+        ->and($output)->toContain('Redirect URL for the Fakturoid OAuth app, from the site URL the console sees: /manager/modules/' . md5('aFinaFakturoid') . '/oauth/callback');
     ($this->private)($output);
 });
 
