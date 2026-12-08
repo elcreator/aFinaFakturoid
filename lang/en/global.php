@@ -210,6 +210,8 @@ return [
     'remedy_vs_collision' => 'Open the documents named in the review item in Fakturoid. Cancel the one that should not wait for a payment, or set proforma.variable_symbol to fakturoid for this connection; then resolve the review item and issue the proforma again.',
     'error_vs_mismatch' => 'Fakturoid issued the proforma with another variable symbol than the one sent.',
     'remedy_vs_mismatch' => 'Check the proforma in Fakturoid: the buyer pays with the symbol it shows, which aFina keeps. Correct the symbol in Fakturoid or tell the buyer, then resolve the review item.',
+    'error_proforma_ambiguous' => 'Proformas that may exist in Fakturoid were started for orders of this id under several shops or connections, none of them the order\'s own; it is not known which one is this order\'s, so nothing was issued or posted.',
+    'remedy_proforma_ambiguous' => 'Find the order\'s proforma in Fakturoid by the order id (its custom_id names the shop). Settle the order by hand there, and cancel any proforma that belongs to no order.',
     'error_proforma_order_changed' => 'The order differs from the one its proforma was sent for, or the proforma found in Fakturoid has another total; no payment is posted on it until a person closes the review item.',
     'remedy_proforma_order_changed' => 'Compare the proforma in Fakturoid with the order (the review item names what changed). If it is wrong, cancel it in Fakturoid and settle the order by hand; then resolve the review item.',
     'error_legal_document_missing' => 'The K44 document of the Fakturoid document is gone, so no payment is posted on it.',

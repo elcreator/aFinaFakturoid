@@ -110,7 +110,9 @@ All notable changes to this package are recorded here. The format follows
   (`LEGAL_DOCUMENT_MISSING`); the paid final invoice and payment tax documents Fakturoid issues are recorded in K44
   (job `fakturoid.followup`) and watched by the poller like the proforma (a missed registration is caught up on
   the proforma's next sync). An order the shop now names under another source holds its proforma in doubt
-  (`order_source_changed`) after a lookup, never sending it again. The PDF of a proforma keeps the K44 role of the buyer it was issued to. The orders
+  (`order_source_changed`) after a lookup, never sending it again: by hand, from order events and captures alike,
+  through one lookup (`ProformaExporter::findRecoverable()`); proformas that may exist under several other sources
+  or connections are the review `PROFORMA_AMBIGUOUS`. The PDF of a proforma keeps the K44 role of the buyer it was issued to. The orders
   consumer is registered for every connection. A payload listener can no longer change a proforma's follow-up
   document or any payment method. Table `fakturoid_issue_intents` keeps each create intent with the `custom_id` of
   its first attempt and the hold of a changed order. The connection check reports `advance_scenario_invalid`,

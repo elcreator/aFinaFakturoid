@@ -62,11 +62,17 @@ final class ProformaActions
                 return $this->gone($orderLocalId, $e, $actor, $reason, $connection);
             }
 
-            $pending = $this->intents->mayExistFor($snapshot->source, $snapshot->localId, InvoiceIssuer::PROFORMA)[0] ?? null;
+            $pending = $this->exporter->findRecoverable($snapshot->localId, $snapshot->source);
             // A proforma that may exist decides the connection; routing, which reads the order now, does not.
             $connection = $this->connections->get($pending?->connectionId ?? $this->router->route($snapshot)->connectionId);
             $client = $this->clients->forConnection($connection);
             $this->logger?->info('aFinaFakturoid: proforma issued by hand', ['order' => $orderLocalId, 'connection' => $connection->id(), 'actor' => $actor, 'reason' => $reason]);
+
+            // Started under the source the order moved from: looked up and held, never issued again.
+            if ($pending !== null && $pending->orderSource !== $snapshot->source
+                && ($receipt = $this->exporter->recoverGone($connection, $pending->orderSource, $orderLocalId, $client, ProformaExporter::SOURCE_CHANGED)) !== null) {
+                return $receipt + ['connection_id' => $connection->id()];
+            }
 
             try {
                 $order = $this->orders->read($connection, $orderLocalId);
@@ -91,23 +97,18 @@ final class ProformaActions
     }
 
     /**
-     * An order the shop no longer knows: only a proforma of it that may exist is looked up, from its intent; with none,
-     * or with intents of several shops' orders of that id, the refusal stands.
+     * An order the shop no longer knows: only a proforma of it that may exist is looked up, from its intent. With none
+     * the refusal stands; intents of several shops' orders of that id are PROFORMA_AMBIGUOUS.
      *
      * @return array<string, mixed>
      */
     private function gone(string $orderLocalId, OrderRefused $refusal, string $actor, string $reason, ?Connection &$connection): array
     {
-        $intents = $this->intents->mayExistFor(null, $orderLocalId, InvoiceIssuer::PROFORMA);
-
-        if ($intents === [] || count(array_unique(array_map(static fn ($i) => $i->orderSource, $intents))) > 1) {
-            throw $refusal;
-        }
-
-        $connection = $this->connections->get($intents[0]->connectionId);
+        $intent = $this->exporter->findRecoverable($orderLocalId) ?? throw $refusal;
+        $connection = $this->connections->get($intent->connectionId);
         $this->logger?->info('aFinaFakturoid: proforma issued by hand', ['order' => $orderLocalId, 'connection' => $connection->id(), 'actor' => $actor, 'reason' => $reason]);
 
-        return ($this->exporter->recoverGone($connection, $intents[0]->orderSource, $orderLocalId, $this->clients->forConnection($connection), $refusal->errorCode)
+        return ($this->exporter->recoverGone($connection, $intent->orderSource, $orderLocalId, $this->clients->forConnection($connection), $refusal->errorCode)
             ?? throw $refusal) + ['connection_id' => $connection->id()];
     }
 }

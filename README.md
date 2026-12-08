@@ -409,7 +409,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   adopted when exactly one proforma carries it. A proforma that may exist always comes first: nothing about the order
   as it is now (routing, the trigger, the payment method, a payment or an invoice, the scenario, a failed build, or a
   cancelled or deleted order, a changed route or `orders.commerce_source`) stops its lookup, by hand or from an
-  order event or a capture. An order the shop no longer knows is looked up from what the intent stored. Any
+  order event or a capture. An order the shop no longer knows, or now names under another source, is looked up from
+  what the intent stored and held (`order_source_changed`), never issued again; every entry point finds it by the
+  same rule (the intent of the order's source, else the only one of its id), and intents under several other
+  sources or connections are the review `PROFORMA_AMBIGUOUS`. Any
   difference makes the attempt a lookup only: the proforma is adopted, never sent again. Proven absent after the send
   window, the order is treated as new, every check of a new order (the trigger, the payment method, a payment)
   included.

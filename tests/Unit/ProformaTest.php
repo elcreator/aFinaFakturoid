@@ -775,6 +775,63 @@ it('adopts, watches and holds a proforma in doubt when the shop names the order 
         ->and(($this->posts)())->toBe(1);
 });
 
+it('adopts and holds a proforma in doubt issued by hand after the order moved to another source, and sends no second one', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    ($this->order)(['source' => 'other-shop']);
+    fakturoidTravel($this->fake, 400);
+
+    $receipt = $this->s['proformaActions']->issue('1001', 'Customer asked again', 'console');
+    $proforma = ($this->proformas)()[0];
+
+    expect($receipt)->toMatchArray(['proforma_id' => $proforma['id'], 'held' => ['order_source_changed'], 'connection_id' => $this->s['connection']->id()])
+        ->and($this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder())?->externalId)->toBe((string) $proforma['id'])
+        ->and(($this->proformas)())->toHaveCount(1)
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('holds a referenced proforma when the order moved to another source, from the console, an order event and a capture, and issues nothing more', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    $first = ($this->issue)();
+    ($this->order)(['source' => 'other-shop', 'paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $event = new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'other-shop', 'order', '1001', null,
+        '2026-12-08T09:00:00.000Z', '2026-12-08T09:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+
+    $console = $this->s['proformaActions']->issue('1001', 'Customer asked again', 'console');
+    $direct = $this->s['proformas']->issue($this->s['connection'], ($this->order)(['source' => 'other-shop']), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $fromEvent = $this->s['delivery']->order($this->s['connection']->id(), $event);
+    $parked = ($this->pay)(['amount' => 12100, 'orderSource' => 'other-shop']);
+
+    expect($console)->toMatchArray(['proforma_id' => $first['proforma_id'], 'held' => ['order_source_changed']])
+        ->and($direct)->toMatchArray(['proforma_id' => $first['proforma_id'], 'held' => ['order_source_changed']])
+        ->and($fromEvent->receipt)->toMatchArray(['proforma_id' => $first['proforma_id'], 'held' => ['order_source_changed']])
+        ->and([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, WaitingFor::AWAITING_REVIEW])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED))->toHaveCount(1)
+        ->and(($this->posts)())->toBe(1)
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([])
+        ->and(($this->proformas)())->toHaveCount(1);
+});
+
+it('refuses with PROFORMA_AMBIGUOUS when proformas of the order id may exist under two other sources, and issues nothing', function () {
+    ($this->issue)(['source' => 'shop-a']);
+    // A second intent for the same id under another source, as a second shop would have left it.
+    $row = (array) DB::table(IssueIntents::TABLE)->first();
+    unset($row['id']);
+    DB::table(IssueIntents::TABLE)->insert(['order_source' => 'shop-b', 'operation_key' => 'other-key', 'custom_id' => 'evo:default:shop-b:order:1001:proforma'] + $row);
+    $posts = ($this->posts)();
+    ($this->order)();
+
+    $manual = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked again', 'console'));
+    $event = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+
+    expect($manual)->toBeInstanceOf(ReviewRequired::class)
+        ->and($manual->errorCode)->toBe(ReviewRequired::PROFORMA_AMBIGUOUS)
+        ->and($event->receipt)->toMatchArray(['review' => ReviewRequired::PROFORMA_AMBIGUOUS])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_AMBIGUOUS))->toHaveCount(1)
+        ->and(($this->posts)())->toBe($posts)
+        ->and(($this->proformas)())->toHaveCount(1);
+});
+
 it('adopts and records a proforma in doubt whose order can no longer be built, with the error code only', function () {
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
     fakturoidCatch(fn () => ($this->issue)());

@@ -29,6 +29,7 @@ final class ReviewRequired extends FakturoidException
     public const VS_CHECK_UNAVAILABLE = 'VS_CHECK_UNAVAILABLE';
     public const VS_MISMATCH = 'VS_MISMATCH';
     public const PROFORMA_ORDER_CHANGED = 'PROFORMA_ORDER_CHANGED';
+    public const PROFORMA_AMBIGUOUS = 'PROFORMA_AMBIGUOUS';
     public const LEGAL_DOCUMENT_MISSING = 'LEGAL_DOCUMENT_MISSING';
 
     /** @param array<string, mixed> $details */

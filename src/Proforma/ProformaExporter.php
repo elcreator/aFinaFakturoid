@@ -110,6 +110,9 @@ final class ProformaExporter
     ) {
     }
 
+    /** Why a proforma is held when the shop names its order under another source than the one it was issued for. */
+    public const SOURCE_CHANGED = 'ORDER_SOURCE_CHANGED';
+
     /** The operation key of the order's proforma (`n` = 1: one proforma per order and connection). */
     public static function operationKey(Connection $connection, OrderSnapshot $order): string
     {
@@ -137,6 +140,18 @@ final class ProformaExporter
         $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
         $issued = $this->references->issuedProforma($connection, $order);
 
+        // The shop moved the order to another source: its proforma is looked up and held, never issued again.
+        if ($issued === null && !$intent?->mayExist() && ($moved = $this->findRecoverable($order->localId, $order->source, $connection->id())) !== null
+            && $moved->orderSource !== $order->source) {
+            if ($moved->connectionId !== $connection->id()) {
+                return ['skipped' => 'other_connection', 'connection_id' => $moved->connectionId];
+            }
+
+            if (($receipt = $this->recoverGone($connection, $moved->orderSource, $order->localId, $client, self::SOURCE_CHANGED)) !== null) {
+                return $receipt;
+            }
+        }
+
         if ($issued !== null) {
             // Recorded and watched first: a pin that cannot be written does not leave the proforma unrecorded.
             $receipt = $this->settle($connection, $order, $client, $issued, $intent, $this->differences($connection, $order, $client, $intent, []));
@@ -152,10 +167,51 @@ final class ProformaExporter
         return $this->fresh($connection, $order, $client, $trigger, $actor, $intent);
     }
 
-    /** Whether the order has a proforma of the connection that may exist in Fakturoid (sent, issued or referenced). */
+    /**
+     * Whether the order has a proforma of the connection that may exist in Fakturoid (sent, issued or referenced),
+     * under its source or the one it moved from; an ambiguous one counts, so its refusal is raised where it is issued.
+     */
     public function pending(Connection $connection, string $orderSource, string $orderLocalId): bool
     {
-        return $this->intentOf($connection, $orderSource, $orderLocalId) !== null;
+        try {
+            return $this->intentOf($connection, $orderSource, $orderLocalId) !== null;
+        } catch (ReviewRequired $e) {
+            return $e->errorCode === ReviewRequired::PROFORMA_AMBIGUOUS;
+        }
+    }
+
+    /**
+     * The one rule every entry point finds a proforma that may exist by (sent or issued, so a reference too), across
+     * connections: the intent of `$source` (on `$connectionId` when given; null when it is on another), else the only
+     * intent under another source or of no known source (the shop moved the order, or no longer knows it). Null when
+     * there is none.
+     *
+     * @throws ReviewRequired PROFORMA_AMBIGUOUS: intents under several other sources or connections
+     */
+    public function findRecoverable(string $orderLocalId, ?string $source = null, ?string $connectionId = null): ?IssueIntent
+    {
+        $all = $this->intents->mayExistFor(null, $orderLocalId, InvoiceIssuer::PROFORMA);
+        $own = array_values(array_filter($all, static fn (IssueIntent $i) => $source !== null && $i->orderSource === $source));
+
+        if ($own !== []) {
+            foreach ($own as $intent) {
+                if ($connectionId === null || $intent->connectionId === $connectionId) {
+                    return $intent;
+                }
+            }
+
+            return null;
+        }
+
+        $keys = array_unique(array_map(static fn (IssueIntent $i) => $i->orderSource . "\n" . $i->connectionId, $all));
+
+        if (count($keys) > 1) {
+            throw new ReviewRequired(ReviewRequired::PROFORMA_AMBIGUOUS, "Proformas of order {$orderLocalId} may exist under " . count($keys)
+                . ' other shops or connections; nothing is issued or posted until a person settles it.', 'order:' . ($source ?? '') . ':' . $orderLocalId,
+                ['order_local_id' => $orderLocalId, 'intents' => count($keys)]);
+        }
+
+        return $all[0] ?? null;
     }
 
     /**
@@ -171,6 +227,11 @@ final class ProformaExporter
         $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
         $state = [strtolower($reason)];
         $issued = $this->references->issuedProforma($connection, $order);
+
+        if ($issued === null && !$intent?->mayExist() && ($moved = $this->intentOf($connection, $order->source, $order->localId)) !== null
+            && $moved->orderSource !== $order->source) {
+            return $this->recoverGone($connection, $moved->orderSource, $order->localId, $client, $reason);
+        }
 
         if ($issued !== null) {
             return $this->settle($connection, $order, $client, $issued, $intent, $this->differences($connection, $order, $client, $intent, $state));
@@ -221,6 +282,10 @@ final class ProformaExporter
         $gone = null;
 
         try {
+            if ($intent !== null && $intent->orderSource !== $capture->commerceSource) {
+                throw new OrderRefused(self::SOURCE_CHANGED, "Order {$capture->orderLocalId} moved from {$intent->orderSource} to {$capture->commerceSource}.");
+            }
+
             $order = $orders->snapshot($capture->orderLocalId);
 
             if ($order->source !== $capture->commerceSource) {
@@ -722,15 +787,12 @@ final class ProformaExporter
     }
 
     /** The intent of the order's proforma of the connection that may exist. */
+    /** findRecoverable() for the connection: null when the intent found is another connection's. */
     private function intentOf(Connection $connection, string $orderSource, string $orderLocalId): ?IssueIntent
     {
-        foreach ($this->intents->mayExistFor($orderSource, $orderLocalId, InvoiceIssuer::PROFORMA) as $intent) {
-            if ($intent->connectionId === $connection->id()) {
-                return $intent;
-            }
-        }
+        $intent = $this->findRecoverable($orderLocalId, $orderSource, $connection->id());
 
-        return null;
+        return $intent?->connectionId === $connection->id() ? $intent : null;
     }
 
     /** @return list<string> why the order reader refuses the order now, if it does */
