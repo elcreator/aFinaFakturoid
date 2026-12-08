@@ -20,6 +20,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
+use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFinaFakturoid\Routing\RouteDecision;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectMatch;
@@ -89,8 +90,9 @@ final class InvoiceExporter
                 $this->mayIssue($connection, $order, $capture);
             }
 
+            // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
+            $this->ensurePinned($connection, $order, $route);
             [$invoice, $drift] = $this->issue($connection, $order, $client, $trigger, $capture, $triggerAt);
-            $this->router->pin($order, $route);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         }
 
@@ -131,19 +133,25 @@ final class InvoiceExporter
     }
 
     /**
-     * An invoice of the order exists here, so the order is pinned here: a stop after issue() and before pin() left it
-     * unpinned, and it is pinned now. A pin to another connection is a review, never moved.
+     * The order is pinned to this connection before its invoice is created, and an invoice found here ensures the pin
+     * (one written by an older version only after the create may be missing). A pin to another connection is a
+     * review, never moved, and nothing is issued.
      *
      * @throws ReviewRequired ROUTE_PIN_CONFLICT
      */
     private function ensurePinned(Connection $connection, OrderSnapshot $order, RouteDecision $route): void
     {
         if (!$route->pinned) {
-            $route = $this->router->pin($order, new RouteDecision($connection->id(), $route->isFor($connection) ? $route->rule : 'invoice'));
+            try {
+                $route = $this->router->pin($order, new RouteDecision($connection->id(), $route->isFor($connection) ? $route->rule : 'invoice'));
+            } catch (ReferenceException) {
+                // Another connection pinned the order since it was routed.
+                $route = $this->router->route($order);
+            }
         }
 
         if (!$route->isFor($connection)) {
-            throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} has an invoice in this Fakturoid connection but is pinned to connection {$route->connectionId}; nothing was moved.",
+            throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} is pinned to Fakturoid connection {$route->connectionId}, not this one; nothing was issued here and the pin was not moved.",
                 SubjectResolver::orderKey($order), ['order_local_id' => $order->localId, 'connection_id' => $connection->id(), 'pinned_connection_id' => $route->connectionId]);
         }
     }

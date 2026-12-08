@@ -48,6 +48,49 @@ it('claims the captures of one Finance payment under a named lock held for the c
         ->and(fakturoidCatch(fn () => \Elcreator\aFinaFakturoid\Support\Locks::hold(DB::connection(), 'x')))->toBeInstanceOf(\LogicException::class);
 });
 
+it('shares a Finance payment between connections: two allocations in two connections claim what is left once', function () {
+    $finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000f9';
+    $second = fakturoidConnection($this->s, ['account_slug' => 'second-shop'], null, 'live', 'second-shop', false);
+
+    $a = $this->s['intents']->claim($this->s['connection'], 501, 5000, 5000, $finance, 'CZK', '2026-12-08', 'fact-x:1001', 'key-a');
+    $b = $this->s['intents']->claim($second, 601, 5000, 5000, $finance, 'CZK', '2026-12-08', 'fact-x:1002', 'key-b');
+
+    expect($a->amountMinor)->toBe(5000)
+        ->and($b)->toBeNull()
+        ->and((int) DB::table(PaymentIntents::TABLE)->whereIn('status', ['pending', 'posted'])->sum('amount_minor'))->toBe(5000);
+});
+
+it('retries a refused intent at what is left of its payment under the lock, or voids it when nothing is', function () {
+    $finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000f8';
+    $claim = fn (string $fact, int $amount) => $this->s['intents']->claim($this->s['connection'], 501, $amount, 5000, $finance, 'CZK', '2026-12-08', $fact, 'key-' . $fact);
+
+    $this->s['intents']->fail($claim('a', 5000));
+    $b = $claim('b', 3000);
+    $retried = $claim('a', 5000);
+    $this->s['intents']->fail($retried);
+    DB::table(PaymentIntents::TABLE)->where('fact_ref', 'b')->update(['amount_minor' => 5000]);
+    $voided = $claim('a', 5000);
+
+    expect($b->amountMinor)->toBe(3000)
+        ->and([$retried->status, $retried->amountMinor])->toBe(['pending', 2000])
+        ->and($voided->status)->toBe(PaymentIntents::VOID);
+});
+
+it('sends a refused payment retried at another amount under an operation key carrying that amount', function () {
+    $receipt = ($this->issue)();
+    $finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000f7';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(6050, $finance)];
+    $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');
+    $this->s['intents']->fail($this->s['intents']->claim($this->s['connection'], $receipt['invoice_id'], 6050, 6050, $finance, 'CZK', '2026-12-08', 'fact-1', $key));
+    $this->s['intents']->claim($this->s['connection'], 777, 2000, 6050, $finance, 'CZK', '2026-12-08', 'fact-other', 'key-other');
+
+    $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050, 'entityId' => $finance]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(fn ($p) => (string) $p['amount'], ($this->invoice)()['payments']))->toBe(['40.5'])
+        ->and(DB::table('afina_operations')->where('scope', 'fakturoid.payment.write')->pluck('idempotency_key')->all())->toBe([$key . '/amount-4050']);
+});
+
 it('records the intent before sending: after a crash between the two, the next delivery sends exactly one payment', function () {
     $receipt = ($this->issue)();
     $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');

@@ -98,7 +98,7 @@ final class PaymentPoster
         $amount = $intent->amountMinor;
         // Refunded in full since: an attempt that is about to be sent (never sent, or proven absent) is not.
         $refundedAway = $remaining !== null && $capture->financePaymentId !== null
-            && min($capture->money->amount_minor, max(0, $remaining - $this->intents->claimed($connection->id(), $capture->financePaymentId, $key))) === 0;
+            && min($capture->money->amount_minor, max(0, $remaining - $this->intents->claimed($capture->financePaymentId, $key))) === 0;
         $voided = false;
 
         // The inbound side met the payment first and bound it to this intent.
@@ -108,7 +108,8 @@ final class PaymentPoster
 
         $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)];
         $request = new OperationRequest(
-            idempotencyKey: $key,
+            // The amount is in the key: an attempt retried at another amount is another request to the kernel.
+            idempotencyKey: InvoiceIssuer::key($key . '/amount-' . $amount),
             class: OperationClass::FINANCIAL_WRITE,
             body: ['document_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'amount_minor' => $amount, 'currency' => $currency, 'paid_on' => $paidOn],
             scope: self::SCOPE,

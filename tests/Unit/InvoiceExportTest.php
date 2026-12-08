@@ -138,6 +138,46 @@ it('creates nothing and raises IN_DOUBT_AMBIGUOUS when two invoices carry the cu
         ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
 });
 
+it('pins the route before the create call: a lost create leaves the order pinned here', function () {
+    $order = ($this->order)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+
+    $lost = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($this->s['router']->route($order))->toMatchObject(['connectionId' => $this->s['connection']->id(), 'pinned' => true]);
+});
+
+it('issues nothing when another connection takes the pin between routing and issuing, and raises a review', function () {
+    $order = ($this->order)();
+    $other = '0192a4f0-7c1e-7d3a-9b1e-0000000000ee';
+    $taken = false;
+    // Another connection's delivery pins the order right after this one routed it.
+    DB::listen(function ($query) use (&$taken, $order, $other) {
+        if (!$taken && str_contains($query->sql, 'afina_external_refs') && in_array('order_route', $query->bindings, true)) {
+            $taken = true;
+            $this->s['router']->pin($order, new \Elcreator\aFinaFakturoid\Routing\RouteDecision($other, 'rule'));
+        }
+    });
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['review'] ?? null)->toBe('ROUTE_PIN_CONFLICT')
+        ->and(($this->invoices)())->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/demo-shop/invoices.json'))->toBe([])
+        ->and($this->s['router']->route($order)->connectionId)->toBe($other);
+});
+
+it('leaves an order pinned to another connection to that connection, issuing nothing', function () {
+    $order = ($this->order)();
+    $this->s['router']->pin($order, new \Elcreator\aFinaFakturoid\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt)->toMatchArray(['skipped' => 'other_connection'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
 it('pins the route of an order whose invoice exists but whose pin was never written', function () {
     $order = ($this->order)();
     ($this->deliver)();

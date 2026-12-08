@@ -69,14 +69,27 @@ final class PaymentIntents
         string $paidOn, string $factRef, string $operationKey): ?PaymentIntent
     {
         return $this->db()->transaction(function (ConnectionInterface $db) use ($connection, $documentId, $amountMinor, $remaining, $financePaymentId, $currency, $paidOn, $factRef, $operationKey): ?PaymentIntent {
-            if ($this->find($connection->id(), $operationKey) !== null) {
-                return $this->open($connection, $documentId, $amountMinor, $currency, $paidOn, $factRef, $operationKey);
+            $existing = $this->find($connection->id(), $operationKey);
+
+            if ($existing !== null && ($existing->status !== self::FAILED || $existing->paymentId !== null)) {
+                return $existing;
             }
 
             if ($remaining !== null && $financePaymentId !== null) {
                 // Without it two first captures of a payment both see no claims (no row to lock yet).
                 Locks::hold($db, self::lockName($financePaymentId));
-                $amountMinor = min($amountMinor, max(0, $remaining - $this->claimed($connection->id(), $financePaymentId, $operationKey, true)));
+                $amountMinor = min($existing->amountMinor ?? $amountMinor, max(0, $remaining - $this->claimed($financePaymentId, $operationKey, true)));
+            }
+
+            // A refused attempt sent nothing: it is retried at what is left now, or voided when nothing is.
+            if ($existing !== null) {
+                $db->table(self::TABLE)->where('id', $existing->id)->update(['status' => $amountMinor > 0 ? self::PENDING : self::VOID,
+                    'amount_minor' => $amountMinor > 0 ? $amountMinor : $existing->amountMinor, 'updated_at' => Carbon::now()]);
+
+                return $this->find($connection->id(), $operationKey);
+            }
+
+            if ($remaining !== null && $financePaymentId !== null) {
 
                 if ($amountMinor === 0) {
                     return null;
@@ -95,10 +108,10 @@ final class PaymentIntents
         return 'afinafakturoid:finance-payment:' . $financePaymentId;
     }
 
-    /** What the other captures' intents of a Finance payment hold, pending or posted. */
-    public function claimed(string $connectionId, string $financePaymentId, string $exceptKey, bool $lock = false): int
+    /** What the other captures' intents of a Finance payment hold, pending or posted, in every connection. */
+    public function claimed(string $financePaymentId, string $exceptKey, bool $lock = false): int
     {
-        return (int) $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('finance_payment_id', $financePaymentId)
+        return (int) $this->db()->table(self::TABLE)->where('finance_payment_id', $financePaymentId)
             ->where('operation_key', '!=', $exceptKey)->when($lock, static fn ($q) => $q->lockForUpdate())
             ->whereIn('status', [self::PENDING, self::POSTED])->sum('amount_minor');
     }
