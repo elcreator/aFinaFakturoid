@@ -112,7 +112,8 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
      * Built from the package settings and the connection's own settings only: nothing is decrypted or sent. When
      * they make no client (no valid contact email, a custom base URL refused on a live connection), the profile
      * still answers, with Fakturoid's own endpoints and no User-Agent, so the connection's card and form keep
-     * working; the check names the setting, and a token call without the User-Agent is refused by Fakturoid.
+     * working; the check names the setting, and a connect sends its token call without the contact User-Agent
+     * Fakturoid requires (the fake refuses it), so nothing is stored.
      */
     public function oauthProfile(Connection $connection): ?OAuthProfile
     {

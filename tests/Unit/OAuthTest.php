@@ -208,13 +208,31 @@ it('needs a manager with afina_manage in the manager, and never connects through
     $agent = fakturoidCatch(fn () => (new ConnectionAdmin(Container::getInstance(), new Access(7, Access::MCP)))->oauthStart(['connection' => $this->connection->id()], FAKTUROID_TEST_REDIRECT));
     \FakturoidTestCore::$permissions = [Permissions::VIEW, Permissions::MANAGE];
     $manager = (new ConnectionAdmin(Container::getInstance(), Access::current(Access::MANAGER)))->oauthStart(['connection' => $this->connection->id()], FAKTUROID_TEST_REDIRECT);
+    \FakturoidTestCore::$permissions = [Permissions::VIEW];
+    $viewerBack = fakturoidCatch(fn () => (new ConnectionAdmin(Container::getInstance(), Access::current(Access::MANAGER)))->oauthCallback(($this->approve)($manager['url']), FAKTUROID_TEST_REDIRECT));
 
     expect($viewer)->toBeInstanceOf(AdminFailure::class)
         ->and($viewer->error)->toBe('forbidden')
+        ->and($viewerBack)->toBeInstanceOf(AdminFailure::class)
+        ->and($viewerBack->error)->toBe('forbidden')
+        ->and(($this->exchanges)())->toBe([])
         ->and($agent)->toBeInstanceOf(AdminFailure::class)
         ->and($agent->error)->toBe('refused')
         ->and($manager['outcome'])->toBe(OAuthConnect::REDIRECT)
         ->and(strtok($manager['url'], '?'))->toBe('https://app.fakturoid.cz/api/v3/oauth');
+});
+
+it('stores nothing when a connection whose settings make no client is connected: the token call has no contact User-Agent', function () {
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', 'invoicing', 'live', $this->connection->accountKey(), $this->connection->status(),
+        ['contact_email' => 'not-an-email'] + $this->connection->config(), $this->connection->configRevision()));
+
+    $result = ($this->connected)();
+    $token = $this->fake->calls('POST', 'oauth/token');
+
+    expect($result->outcome)->toBe(OAuthConnect::CODE_REFUSED)
+        ->and(array_map(fn ($c) => $c->status, $token))->toBe([400])
+        ->and($this->s['repo']->credentials($this->connection->id()))->not->toHaveKeys(['refresh_token', 'access_token', 'grant_client'])
+        ->and($this->s['repo']->get($this->connection->id())->status())->toBe('pending_auth');
 });
 
 it('never gets a code back to a localhost redirect URL, which Fakturoid does not allow', function () {
