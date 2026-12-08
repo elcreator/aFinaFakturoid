@@ -117,7 +117,8 @@ final class SubjectResolver
     /**
      * The buyer's local identity: [local type, local id, custom_id]. A guest is known by a hash of the shop's guest
      * token, so the token itself never reaches Fakturoid. The custom_id names the order source: two sources may use
-     * the same customer id for different people.
+     * the same customer id for different people. It is bounded here, once, so create, lookup, the operation and its
+     * recovery all use the value Fakturoid stores.
      *
      * @return array{0: string, 1: string, 2: string}
      */
@@ -126,13 +127,13 @@ final class SubjectResolver
         $site = (string) $this->settings->get(null, 'site', 'default');
 
         if ($order->customerId !== null && $order->customerId !== '') {
-            return ['customer', $order->customerId, "evo:{$site}:{$order->source}:customer:{$order->customerId}"];
+            return ['customer', $order->customerId, self::bounded("evo:{$site}:{$order->source}:customer:{$order->customerId}")];
         }
 
         if ($order->guestIdentity !== null && $order->guestIdentity !== '') {
             $hash = substr(hash('sha256', $order->guestIdentity), 0, 16);
 
-            return ['guest', $hash, "evo:{$site}:{$order->source}:guest:{$hash}"];
+            return ['guest', $hash, self::bounded("evo:{$site}:{$order->source}:guest:{$hash}")];
         }
 
         throw new OrderRefused(OrderRefused::SUBJECT_IDENTITY_MISSING, 'The order has neither a customer id nor a guest identity.');
@@ -147,7 +148,7 @@ final class SubjectResolver
     {
         $customer = $order->customer;
         $address = $order->billingAddress;
-        $company = self::text($customer?->company) ?? self::text($address?->company);
+        $company = self::companyName($order);
         $person = self::text($customer?->name) ?? self::text($address?->name);
         $email = self::text($customer?->email);
         $name = $company ?? $person ?? $email ?? throw new OrderRefused(OrderRefused::SUBJECT_DATA_MISSING, 'The order has no buyer name, company or email.');
@@ -345,13 +346,34 @@ final class SubjectResolver
         throw new OrderRefused(OrderRefused::COUNTRY_UNKNOWN, 'The billing country of the order is not an ISO code and subjects.country_map does not map it.');
     }
 
+    /**
+     * A custom_id of at most MAX bytes: as it is when it fits, else its readable start and the SHA-256 of the whole
+     * value, so two long ids with the same start stay apart.
+     */
+    private static function bounded(string $customId): string
+    {
+        if (strlen($customId) <= self::MAX) {
+            return $customId;
+        }
+
+        $hash = hash('sha256', $customId);
+
+        return mb_strcut($customId, 0, self::MAX - strlen($hash) - 1, 'UTF-8') . ':' . $hash;
+    }
+
+    /** A company buyer by type, company id, or a company name on the customer or the billing address. */
     private static function isCompany(OrderSnapshot $order): bool
     {
         $customer = $order->customer;
 
-        return $customer !== null && ($customer->type === OrderCustomer::COMPANY
-            || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)
-            || self::text($customer->company) !== null);
+        return self::companyName($order) !== null || ($customer !== null && ($customer->type === OrderCustomer::COMPANY
+            || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)));
+    }
+
+    /** The company name the contact is created under: the customer's, else the billing address's. */
+    private static function companyName(OrderSnapshot $order): ?string
+    {
+        return self::text($order->customer?->company) ?? self::text($order->billingAddress?->company);
     }
 
     private static function text(?string $value): ?string

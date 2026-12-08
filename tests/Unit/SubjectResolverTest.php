@@ -195,6 +195,51 @@ it('uses the catch-all subject for private buyers in catch_all mode, and the nor
         ->and($missing->errorCode)->toBe('CONFIG_CATCH_ALL_SUBJECT');
 });
 
+it('treats an order whose company is only on the billing address as a company in catch_all mode', function () {
+    ($this->setUp)(['subjects' => ['mode' => 'catch_all', 'catch_all_subject_id' => 100777]]);
+
+    $match = ($this->resolve)(['billing' => fakturoidAddress(['company' => 'Billing Trade s.r.o.'])]);
+    $subject = $this->fake->record('subjects', $match->subjectId, $this->slug);
+
+    expect($match->via)->toBe(SubjectMatch::CREATED)
+        ->and($subject['name'] ?? null)->toBe('Billing Trade s.r.o.')
+        ->and($subject['full_name'] ?? null)->toBe('Jana Example');
+});
+
+it('bounds a long custom_id once, the same value for create, lookup and recovery, and keeps long ids apart', function () {
+    ($this->setUp)(['site' => str_repeat('s', 250)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/subjects.json');
+
+    $lost = fakturoidCatch(fn () => ($this->resolve)());
+    $adopted = ($this->resolve)();
+    $other = ($this->resolve)(['customerId' => '43', 'customer' => fakturoidCustomer(['name' => 'Petr Other', 'email' => 'petr@example.test'])]);
+    $stored = array_column(($this->created)(), 'custom_id');
+
+    expect($lost)->toBeInstanceOf(InDoubt::class)
+        ->and($adopted->via)->toBe(SubjectMatch::CUSTOM_ID)
+        ->and(strlen($adopted->customId))->toBeLessThanOrEqual(255)
+        ->and($adopted->customId)->toStartWith('evo:sss')
+        ->and($other->via)->toBe(SubjectMatch::CREATED)
+        ->and($other->customId)->not->toBe($adopted->customId)
+        ->and($stored)->toBe([$adopted->customId, $other->customId]);
+});
+
+it('keeps a custom_id of 255 characters or less as it is', function () {
+    ($this->setUp)(['site' => str_repeat('s', 255 - strlen('evo::shop:customer:42'))]);
+
+    expect(($this->resolve)()->customId)->toBe('evo:' . str_repeat('s', 234) . ':shop:customer:42');
+});
+
+it('cuts a long multibyte custom_id on a character boundary', function () {
+    ($this->setUp)(['site' => str_repeat('š', 200)]);
+
+    $customId = ($this->resolve)()->customId;
+
+    expect(strlen($customId))->toBeLessThanOrEqual(255)
+        ->and(mb_check_encoding($customId, 'UTF-8'))->toBeTrue()
+        ->and($customId)->toMatch('~:[0-9a-f]{64}$~');
+});
+
 it('builds a stale-reference review for FK05 when Fakturoid lost a linked subject', function () {
     $match = ($this->resolve)();
     $this->fake->removeSubject($match->subjectId);
