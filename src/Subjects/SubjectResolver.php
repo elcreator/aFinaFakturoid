@@ -116,7 +116,8 @@ final class SubjectResolver
 
     /**
      * The buyer's local identity: [local type, local id, custom_id]. A guest is known by a hash of the shop's guest
-     * token, so the token itself never reaches Fakturoid.
+     * token, so the token itself never reaches Fakturoid. The custom_id names the order source: two sources may use
+     * the same customer id for different people.
      *
      * @return array{0: string, 1: string, 2: string}
      */
@@ -125,13 +126,13 @@ final class SubjectResolver
         $site = (string) $this->settings->get(null, 'site', 'default');
 
         if ($order->customerId !== null && $order->customerId !== '') {
-            return ['customer', $order->customerId, "evo:{$site}:customer:{$order->customerId}"];
+            return ['customer', $order->customerId, "evo:{$site}:{$order->source}:customer:{$order->customerId}"];
         }
 
         if ($order->guestIdentity !== null && $order->guestIdentity !== '') {
             $hash = substr(hash('sha256', $order->guestIdentity), 0, 16);
 
-            return ['guest', $hash, "evo:{$site}:guest:{$hash}"];
+            return ['guest', $hash, "evo:{$site}:{$order->source}:guest:{$hash}"];
         }
 
         throw new OrderRefused(OrderRefused::SUBJECT_IDENTITY_MISSING, 'The order has neither a customer id nor a guest identity.');

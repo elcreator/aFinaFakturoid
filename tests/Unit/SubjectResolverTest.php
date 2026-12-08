@@ -46,19 +46,32 @@ it('creates the subject of a new private buyer, links it, and uses the link next
     $subject = $this->fake->record('subjects', $first->subjectId);
 
     expect($first->via)->toBe(SubjectMatch::CREATED)
-        ->and($first->customId)->toBe('evo:default:customer:42')
-        ->and($subject)->toMatchArray(['custom_id' => 'evo:default:customer:42', 'type' => 'customer', 'name' => 'Jana Example', 'email' => 'jana@example.test',
+        ->and($first->customId)->toBe('evo:default:shop:customer:42')
+        ->and($subject)->toMatchArray(['custom_id' => 'evo:default:shop:customer:42', 'type' => 'customer', 'name' => 'Jana Example', 'email' => 'jana@example.test',
             'street' => 'Ukázková 1', 'city' => 'Praha', 'zip' => '11000', 'country' => 'CZ', 'registration_no' => null, 'vat_no' => null, 'setting_update_from_ares' => 'inherit'])
         ->and($second->subjectId)->toBe($first->subjectId)
         ->and($second->via)->toBe(SubjectMatch::REFERENCE)
         ->and($this->fake->calls())->toHaveCount($calls);
 });
 
+it('keeps the same customer id of two order sources apart: own custom_id, own create, own contact', function () {
+    $shop = ($this->resolve)(['customerId' => '42']);
+    $other = ($this->resolve)(['customerId' => '42', 'source' => 'b2b', 'customer' => fakturoidCustomer(['name' => 'Petr Other', 'email' => 'petr@example.test'])]);
+    $keys = \Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->pluck('idempotency_key')->all();
+
+    expect($shop->customId)->toBe('evo:default:shop:customer:42')
+        ->and($other->customId)->toBe('evo:default:b2b:customer:42')
+        ->and($other->via)->toBe(SubjectMatch::CREATED)
+        ->and($other->subjectId)->not->toBe($shop->subjectId)
+        ->and(array_unique($keys))->toHaveCount(2)
+        ->and(($this->created)())->toHaveCount(2);
+});
+
 it('adopts one subject by custom_id and sends a review for several', function () {
-    $id = ($this->subject)(['custom_id' => 'evo:default:customer:42', 'name' => 'Jana Example']);
+    $id = ($this->subject)(['custom_id' => 'evo:default:shop:customer:42', 'name' => 'Jana Example']);
     $adopted = ($this->resolve)();
-    ($this->subject)(['custom_id' => 'evo:default:customer:77']);
-    ($this->subject)(['custom_id' => 'evo:default:customer:77']);
+    ($this->subject)(['custom_id' => 'evo:default:shop:customer:77']);
+    ($this->subject)(['custom_id' => 'evo:default:shop:customer:77']);
     $error = fakturoidCatch(fn () => ($this->resolve)(['customerId' => '77']));
 
     expect($adopted->subjectId)->toBe($id)
@@ -122,7 +135,7 @@ it('finds a private buyer by email, case-insensitive and exact, and sends a revi
 });
 
 it('sends a review when the adopted subject has other company ids, naming the fields but not the values', function () {
-    ($this->subject)(['custom_id' => 'evo:default:customer:42', 'name' => 'Example Trade', 'registration_no' => '12345679', 'vat_no' => 'CZ45678901']);
+    ($this->subject)(['custom_id' => 'evo:default:shop:customer:42', 'name' => 'Example Trade', 'registration_no' => '12345679', 'vat_no' => 'CZ45678901']);
 
     $error = fakturoidCatch(fn () => ($this->resolve)(['customer' => ($this->company)()]));
 
@@ -137,7 +150,7 @@ it('keeps a guest by a hash of the guest token, which never reaches Fakturoid', 
     $match = ($this->resolve)(['customerId' => null, 'guestIdentity' => 'guest_0123456789abcdef0123456789abcdef']);
     $expected = substr(hash('sha256', 'guest_0123456789abcdef0123456789abcdef'), 0, 16);
 
-    expect($match->customId)->toBe("evo:default:guest:{$expected}")
+    expect($match->customId)->toBe("evo:default:shop:guest:{$expected}")
         ->and(json_encode($this->fake->toArray()['journal']))->not->toContain('guest_0123456789abcdef');
 });
 

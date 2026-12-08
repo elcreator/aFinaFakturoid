@@ -184,7 +184,8 @@ to a `live` connection and the other way round.
 The buyer becomes a Fakturoid contact (subject), found in this order:
 
 1. the contact already linked to the customer (or guest) in aFina, without asking Fakturoid;
-2. a contact whose `custom_id` is `evo:<site>:customer:<id>` (a guest: `evo:<site>:guest:<hash>`);
+2. a contact whose `custom_id` is `evo:<site>:<order source>:customer:<id>` (a guest:
+   `evo:<site>:<order source>:guest:<hash>`), so two order sources never share a contact by customer id;
 3. for a company with an IČO: a contact with exactly that `registration_no`;
 4. otherwise by exactly the same email (persons, and companies without an IČO);
 5. a new contact.

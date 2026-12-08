@@ -470,7 +470,7 @@ function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
     $currency = $o['currency'] ?? 'CZK';
 
     return new \Elcreator\aFina\Commerce\OrderSnapshot(
-        FAKTUROID_TEST_SOURCE,
+        $o['source'] ?? FAKTUROID_TEST_SOURCE,
         (string) ($o['localId'] ?? '1001'),
         null,
         1,
