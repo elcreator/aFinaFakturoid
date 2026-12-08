@@ -46,6 +46,9 @@ final class InvoiceBuilder
     /** Fields the payload hook may not change. */
     private const PROTECTED = ['custom_id', 'subject_id', 'currency', 'document_type', 'round_total'];
 
+    /** The resolved tax treatment of the document, which the payload hook may not change, add or remove. */
+    private const TAX_FIELDS = ['vat_price_mode', 'oss', 'transferred_tax_liability', 'supply_code'];
+
     /** Fields the package never sends on an invoice. */
     private const FORBIDDEN = ['number', 'variable_symbol'];
 
@@ -120,7 +123,8 @@ final class InvoiceBuilder
         if ($orderDiscount !== null && $orderDiscount->amount_minor !== 0) {
             $gross = abs(self::money($orderDiscount, $order->currency, 'the order discount')->amount_minor);
             $rate = $facts->vatPayer ? self::singleRate($rates) : null;
-            $amount = $mode === self::WITHOUT_VAT ? Amounts::netOf($gross, (string) $rate) : $gross;
+            // Only where VAT is added on top of net prices; under reverse charge the discount is taken as charged.
+            $amount = $mode === self::WITHOUT_VAT && !$scenario->reverseCharge ? Amounts::netOf($gross, (string) $rate) : $gross;
             $lines[] = self::line($discount, '1', new Money(-$amount, $order->currency), $rate);
         }
 
@@ -359,9 +363,46 @@ final class InvoiceBuilder
             throw $fail('left no lines');
         }
 
-        foreach ($lines as $line) {
-            if ($facts->vatPayer && (!is_array($line) || MappingDomains::rate($line['vat_rate'] ?? null) === null)) {
-                throw $fail('left a line without a VAT rate');
+        foreach (self::TAX_FIELDS as $field) {
+            if (array_key_exists($field, $after) !== array_key_exists($field, $payload) || ($after[$field] ?? null) !== ($payload[$field] ?? null)) {
+                throw $fail("changed {$field}");
+            }
+        }
+
+        $before = $payload['lines'];
+
+        if (count($lines) < count($before)) {
+            throw $fail('removed lines');
+        }
+
+        // A line the hook adds may only use a rate the document already has; 0 also under reverse charge.
+        $resolved = array_values(array_unique(array_filter(array_map(static fn (array $l) => $l['vat_rate'] ?? null, $before), 'is_string')));
+
+        if (($payload['transferred_tax_liability'] ?? false) === true) {
+            $resolved[] = '0';
+        }
+
+        foreach ($lines as $i => $line) {
+            if (!is_array($line)) {
+                throw $fail('left a line that is not an object');
+            }
+
+            $has = array_key_exists('vat_rate', $line);
+
+            if (isset($before[$i])) {
+                if ($has !== array_key_exists('vat_rate', $before[$i]) || ($line['vat_rate'] ?? null) !== ($before[$i]['vat_rate'] ?? null)) {
+                    throw $fail('changed the VAT rate of a line');
+                }
+
+                continue;
+            }
+
+            if (!$facts->vatPayer && $has) {
+                throw $fail('added a line with a VAT rate to an invoice without VAT');
+            }
+
+            if ($facts->vatPayer && (!$has || !in_array(MappingDomains::rate($line['vat_rate']), $resolved, true))) {
+                throw $fail('added a line without a VAT rate of the invoice');
             }
         }
 

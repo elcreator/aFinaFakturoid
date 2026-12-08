@@ -289,5 +289,6 @@ app('events')->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $
 ```
 
 The result is checked again: `custom_id`, `subject_id`, `currency`, `document_type` and `round_total` unchanged, no `number` or
-`variable_symbol`, a rate on every line of a VAT payer, and the same total. Otherwise the order is refused
+`variable_symbol`, the tax treatment unchanged (`vat_price_mode`, `oss`, `transferred_tax_liability`, `supply_code`,
+each line's rate; an added line only at a rate the invoice already has, or 0 under reverse charge), and the same total. Otherwise the order is refused
 (`PAYLOAD_HOOK_INVALID`).

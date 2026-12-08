@@ -169,6 +169,16 @@ it('builds an invoice that adds up to the order total and carries an explicit VA
         'lines' => [['Water filter', '1', '100.00', '19']],
         'header' => ['oss' => 'goods', 'transferred_tax_liability' => false, 'client_country' => 'DE'],
     ]],
+    'reverse charge with an order discount taken as charged' => [fn () => [
+        'slug' => FakeFakturoid::ACCOUNT,
+        'order' => fakturoidOrder(['total' => 7900, 'customer' => fakturoidCustomer(['company' => 'Ukážka s.r.o.', 'vatId' => 'SK2020123402']),
+            'billing' => fakturoidAddress(['country' => 'SK']), 'totals' => new OrderTotals(discountGross: fakturoidMoney(12100)),
+            'lines' => [fakturoidLine(['quantity' => '2'])]]),
+        'mappings' => [['fakturoid.tax_scenario', 'country:SK', ['oss' => 'disabled', 'transferred_tax_liability' => true]]],
+        'mode' => 'without_vat',
+        'lines' => [['Water filter', '2', '100.00', '21'], ['Discount', '1', '-121.00', '21']],
+        'header' => ['transferred_tax_liability' => true],
+    ]],
     'reverse charge: net prices, no VAT in the total' => [fn () => [
         'slug' => FakeFakturoid::ACCOUNT,
         'order' => fakturoidOrder(['total' => 10000, 'customer' => fakturoidCustomer(['company' => 'Ukážka s.r.o.', 'vatId' => 'SK2020123402']),
@@ -497,7 +507,22 @@ it('lets a listener add fields and checks its result again', function (Closure $
     }, 'variable_symbol'],
     'drops a VAT rate' => [function (InvoicePayloadEvent $e) {
         unset($e->payload['lines'][0]['vat_rate']);
-    }, 'without a VAT rate'],
+    }, 'changed the VAT rate of a line'],
+    'changes a VAT rate' => [function (InvoicePayloadEvent $e) {
+        $e->payload['lines'][0]['vat_rate'] = '12';
+    }, 'changed the VAT rate of a line'],
+    'removes the price mode' => [function (InvoicePayloadEvent $e) {
+        unset($e->payload['vat_price_mode']);
+    }, 'changed vat_price_mode'],
+    'turns OSS on' => [function (InvoicePayloadEvent $e) {
+        $e->payload['oss'] = 'goods';
+    }, 'changed oss'],
+    'turns reverse charge on' => [function (InvoicePayloadEvent $e) {
+        $e->payload['transferred_tax_liability'] = true;
+    }, 'changed transferred_tax_liability'],
+    'adds a line at another rate' => [function (InvoicePayloadEvent $e) {
+        $e->payload['lines'][] = ['name' => 'Gift wrap', 'quantity' => '1', 'unit_price' => '0.00', 'vat_rate' => '0'];
+    }, 'added a line without a VAT rate of the invoice'],
     'breaks the total' => [function (InvoicePayloadEvent $e) {
         $e->payload['lines'][0]['unit_price'] = '90.00';
     }, 'no longer add up'],
@@ -505,6 +530,38 @@ it('lets a listener add fields and checks its result again', function (Closure $
         throw new RuntimeException('jana@example.test');
     }, 'RuntimeException'],
 ]);
+
+it('rejects a VAT rate a listener changes on a gross invoice, though the gross total stays the same', function () {
+    $this->events = new Dispatcher(new Container());
+    $this->events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $e) {
+        $e->payload['lines'][0]['vat_rate'] = '0';
+    });
+    $order = fakturoidOrder(['total' => 12100, 'lines' => [fakturoidLine(['pricesIncludeTax' => true, 'unit' => 12100])]]);
+
+    $error = fakturoidCatch(fn () => ($this->build)(FakeFakturoid::ACCOUNT, $order));
+
+    expect($error->errorCode)->toBe('PAYLOAD_HOOK_INVALID')
+        ->and($error->getMessage())->toContain('changed the VAT rate of a line');
+});
+
+it('rejects reverse charge a listener removes, and lets it add a line at a rate the invoice has', function () {
+    $this->events = new Dispatcher(new Container());
+    $order = fakturoidOrder(['total' => 10000, 'customer' => fakturoidCustomer(['vatId' => 'SK2020123402']), 'billing' => fakturoidAddress(['country' => 'SK']),
+        'lines' => [fakturoidLine(['net' => 10000])]]);
+    $mappings = [['fakturoid.tax_scenario', 'country:SK', ['oss' => 'disabled', 'transferred_tax_liability' => true]]];
+    $this->events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $e) {
+        $e->payload['lines'][] = ['name' => 'Gift wrap', 'quantity' => '1', 'unit_price' => '0.00', 'vat_rate' => '0'];
+    });
+
+    $draft = ($this->build)(FakeFakturoid::ACCOUNT, $order, [], $mappings);
+    $this->events = new Dispatcher(new Container());
+    $this->events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $e) {
+        unset($e->payload['transferred_tax_liability']);
+    });
+
+    expect(array_column($draft->payload['lines'], 'name'))->toBe(['Water filter', 'Gift wrap'])
+        ->and(fakturoidCatch(fn () => ($this->build)(FakeFakturoid::ACCOUNT, $order))->getMessage())->toContain('changed transferred_tax_liability');
+});
 
 it('keeps a listener exception message out of the refusal', function () {
     $this->events = new Dispatcher(new Container());
