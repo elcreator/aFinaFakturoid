@@ -89,7 +89,7 @@ it('puts account paths under /accounts/{slug} and leaves /user.json without a sl
     expect(array_column(array_map(fn ($c) => $c->toArray(), $this->fake->calls('GET')), 'path'))->toBe([
         '/api/v3/user.json', '/api/v3/accounts/demo-shop/bank_accounts.json', '/api/v3/accounts/demo-shop/number_formats/invoices.json', '/api/v3/user.json',
     ])
-        ->and(array_column($users['accounts'], 'slug'))->toBe(['demo-shop', 'free-shop'])
+        ->and(array_column($users['accounts'], 'slug'))->toBe(['demo-shop', 'free-shop', 'sk-shop'])
         ->and($error)->toBeInstanceOf(ConfigurationError::class)
         ->and($error->errorCode)->toBe(ConfigurationError::ACCOUNT_SLUG)
         ->and($this->c['client']->url('invoices/7.json'))->toBe('https://app.fakturoid.cz/api/v3/accounts/demo-shop/invoices/7.json');

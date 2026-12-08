@@ -88,6 +88,51 @@
       "number_formats": [
         {"id": 611, "format": "#yyyy#-#dddd#", "preview": "2026-0001", "default": true}
       ]
+    },
+    "sk-shop": {
+      "subject_limit": null,
+      "inventory": [
+        {"id": 701, "name": "Water filter", "sku": "FLT-100", "article_number": null, "unit_name": "ks", "track_quantity": true, "quantity": "12.0", "native_retail_price": "20.0", "vat_rate": "standard"},
+        {"id": 702, "name": "Filter cartridge, blue", "sku": "FLT-100-BLUE", "article_number": null, "unit_name": "ks", "track_quantity": true, "quantity": "40.0", "native_retail_price": "8.0", "vat_rate": "standard"}
+      ],
+      "account": {
+        "subdomain": "sk-shop",
+        "plan": "Na maximum",
+        "plan_price": 0,
+        "plan_paid_users": 1,
+        "invoice_email": "faktury@example.test",
+        "phone": null,
+        "web": "https://sk.example.test",
+        "name": "Ukážka s.r.o.",
+        "full_name": "Ukážka s.r.o.",
+        "registration_no": "27182819",
+        "vat_no": "SK2020123402",
+        "local_vat_no": "2020123402",
+        "vat_mode": "identified_person",
+        "vat_price_mode": "without_vat",
+        "vat_rate": 23,
+        "street": "Vzorová 3",
+        "city": "Bratislava",
+        "zip": "81101",
+        "country": "SK",
+        "currency": "EUR",
+        "unit_name": "ks",
+        "due": 14,
+        "invoice_language": "sk",
+        "invoice_payment_method": "bank",
+        "invoice_proforma": true,
+        "send_thank_you_email": false,
+        "api_calls_limit": 20000,
+        "created_at": "2026-03-01T09:00:00.000+01:00",
+        "updated_at": "2026-12-01T09:00:00.000+01:00"
+      },
+      "bank_accounts": [
+        {"id": 521, "name": "Hlavný EUR", "currency": "EUR", "number": "4234567890/1100", "iban": "SK0011000000004234567890", "pairing": true, "payment_adjustment": false, "default": true}
+      ],
+      "number_formats": [
+        {"id": 621, "format": "#yyyy##dddd#", "preview": "20260001", "default": true},
+        {"id": 622, "format": "E#yyyy#-#ddd#", "preview": "E2026-001", "default": false}
+      ]
     }
   }
 }

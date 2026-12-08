@@ -106,7 +106,7 @@ it('lists the accounts of the credentials in user.json and serves account, bank 
     $formats = ($this->call)('GET', $this->acct . '/number_formats/invoices.json')->data();
     $unknown = ($this->call)('GET', '/accounts/nobody/account.json');
 
-    expect(array_column($user['accounts'], 'slug'))->toBe(['demo-shop', 'free-shop'])
+    expect(array_column($user['accounts'], 'slug'))->toBe(['demo-shop', 'free-shop', 'sk-shop'])
         ->and($user['email'])->toEndWith('@example.test')
         ->and($account->data())->toMatchArray(['subdomain' => 'demo-shop', 'vat_mode' => 'vat_payer', 'currency' => 'CZK', 'api_calls_limit' => 3000])
         ->and($account->headers['X-RateLimit-Policy'])->toBe('default;q=400;w=60')
@@ -175,6 +175,45 @@ it('refuses the sixth subject on the free plan with 403', function () {
         ->and($sixth->data()['error'])->toBe('subject_limit_reached')
         ->and(count($this->fake->records('subjects', FakeFakturoid::FREE_ACCOUNT)))->toBe(5)
         ->and($paid->status)->toBe(201);
+});
+
+it('serves one subject with the fields it was created with, and 404 once it is removed', function () {
+    $id = fakturoidSubject($this->fake, ['name' => 'Príklad s.r.o.', 'phone' => '+421 900 000 000', 'language' => 'sk', 'local_vat_no' => '2022123400'], FakeFakturoid::SK_ACCOUNT);
+    $path = '/accounts/' . FakeFakturoid::SK_ACCOUNT . "/subjects/{$id}.json";
+
+    $found = ($this->call)('GET', $path);
+    $this->fake->removeSubject($id, FakeFakturoid::SK_ACCOUNT);
+    $gone = ($this->call)('GET', $path);
+
+    expect($found->status)->toBe(200)
+        ->and($found->data())->toMatchArray(['id' => $id, 'phone' => '+421 900 000 000', 'language' => 'sk', 'local_vat_no' => '2022123400', 'country' => 'SK'])
+        ->and($gone->status)->toBe(404);
+});
+
+it('serves inventory items by exact SKU on Na maximum, and 403 upgrade_required on a plan without inventory', function () {
+    $sk = '/accounts/' . FakeFakturoid::SK_ACCOUNT;
+
+    $bySku = ($this->call)('GET', $sk . '/inventory_items.json?sku=FLT-100');
+    $all = ($this->call)('GET', $sk . '/inventory_items.json');
+    $one = ($this->call)('GET', $sk . '/inventory_items/702.json');
+    $missing = ($this->call)('GET', $sk . '/inventory_items/799.json');
+    $noPlan = ($this->call)('GET', $this->acct . '/inventory_items.json?sku=FLT-100');
+    $this->fake->setInventory(FakeFakturoid::ACCOUNT, [['id' => 703, 'name' => 'Pump', 'sku' => 'PMP-1']]);
+    $later = ($this->call)('GET', $this->acct . '/inventory_items/703.json');
+
+    expect(array_column($bySku->data(), 'id'))->toBe([701])
+        ->and($all->data())->toHaveCount(2)
+        ->and($one->data()['sku'])->toBe('FLT-100-BLUE')
+        ->and($missing->status)->toBe(404)
+        ->and($noPlan->status)->toBe(403)
+        ->and($noPlan->data()['error'])->toBe('upgrade_required')
+        ->and($later->status)->toBe(200);
+});
+
+it('seeds a Slovak identified-person account', function () {
+    $account = ($this->call)('GET', '/accounts/' . FakeFakturoid::SK_ACCOUNT . '/account.json')->data();
+
+    expect($account)->toMatchArray(['country' => 'SK', 'currency' => 'EUR', 'vat_mode' => 'identified_person', 'registration_no' => '27182819', 'vat_no' => 'SK2020123402']);
 });
 
 it('numbers a document as it is created: no drafts', function () {

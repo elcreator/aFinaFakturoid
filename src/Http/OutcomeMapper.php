@@ -14,6 +14,7 @@ use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Exceptions\Transient;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 
 /**
  * A package error → the kernel's DeliveryOutcome (spec §20.1, aFina docs/integration.md §4):
@@ -25,6 +26,7 @@ use Elcreator\aFinaFakturoid\Exceptions\Transient;
  *   is the service treated as unavailable: an inactive wait, exactly what the kernel makes of a
  *   ServiceUnavailableException. One bad answer never pauses the consumer;
  * - InDoubt: a retry; the next attempt goes through the OperationRunner, which looks the document up first;
+ * - WaitingFor: a park until one of its subjects has news (or the kernel's recheck, or `wakeParked`), with its remedy;
  * - everything else (validation, policy, not found, client and configuration errors): permanent with a remedy.
  */
 final class OutcomeMapper
@@ -47,6 +49,7 @@ final class OutcomeMapper
                 ? DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::SERVICE_UNAVAILABLE . ': Fakturoid does not answer even a cheap read. ' . $reason)
                 : DeliveryOutcome::retry($reason),
             $error instanceof InDoubt => DeliveryOutcome::retry($reason),
+            $error instanceof WaitingFor => DeliveryOutcome::park($error->errorCode, $reason, $error->wakeOn, null, $error->remedy()),
             default => DeliveryOutcome::permanent($reason, $error->remedy() ?? '', strtolower($error->errorCode)),
         };
     }

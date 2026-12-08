@@ -8,6 +8,9 @@ use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Auth\Authorization;
 use Elcreator\aFinaFakturoid\Auth\OAuthStates;
@@ -15,7 +18,17 @@ use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnectionSource;
 use Elcreator\aFinaFakturoid\Console\AccountsCommand;
 use Elcreator\aFinaFakturoid\Console\DoctorCommand;
+use Elcreator\aFinaFakturoid\Console\MappingsCheckCommand;
+use Elcreator\aFinaFakturoid\Console\MappingsExportCommand;
+use Elcreator\aFinaFakturoid\Console\MappingsImportCommand;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Items\LineItems;
+use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
+use Elcreator\aFinaFakturoid\Mappings\FakturoidMappingValidator;
+use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Routing\Router;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Manager\ManagerGate;
 use Elcreator\aFinaFakturoid\Manager\ManagerUrls;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
@@ -58,6 +71,19 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(OAuthStates::class, static fn ($app) => new OAuthStates($app->make(QuotaBudget::class)->clock()));
+        $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
+        $this->app->singleton(FakturoidMappings::class, static fn ($app) => new FakturoidMappings($app->make(MappingRepository::class), $app->make(Settings::class)));
+        $this->app->singleton(FakturoidMappingValidator::class, static fn ($app) => new FakturoidMappingValidator($app->make(FakturoidClients::class)));
+        $this->app->singleton(MappingTransfer::class, static fn ($app) => new MappingTransfer($app->make(MappingRepository::class), $app->make(FakturoidMappingValidator::class)));
+        $this->app->singleton(Router::class, static fn ($app) => new Router($app->make(FakturoidConnections::class), $app->make(ExternalReferenceRepository::class), $app->make(Settings::class)));
+        $this->app->singleton(SubjectResolver::class, static fn ($app) => new SubjectResolver(
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(OperationRunner::class),
+            $app->make(FakturoidMappings::class),
+            $app->make(Settings::class),
+            $app->make(QuotaBudget::class)->clock(),
+        ));
+        $this->app->singleton(LineItems::class, static fn ($app) => new LineItems($app->make(FakturoidMappings::class), $app->make(Settings::class)));
         $this->app->singleton(ManagerUrls::class, static fn () => new ManagerUrls());
         $this->app->singleton(ManagerGate::class, static fn () => new ManagerGate());
         $this->app->singleton(Authorization::class, static fn ($app) => new Authorization(
@@ -79,7 +105,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([AccountsCommand::class, DoctorCommand::class]);
+        $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class]);
 
         // The Connect page and the OAuth callback; registerRoutingModule() wraps them in `mgr` and the module ACL.
         if (method_exists($this->app, 'registerRoutingModule')) {

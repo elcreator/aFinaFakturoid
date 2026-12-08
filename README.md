@@ -5,7 +5,8 @@ to the shop only through aFina: orders through the kernel's order ports, money t
 mappings, operations and webhooks through the kernel.
 
 > **Status: early development.** The package skeleton, the Fakturoid HTTP client, a fake Fakturoid for tests and the
-> Fakturoid connection (OAuth connect, account snapshot, health check, monthly quota) exist. Nothing here is ready for
+> Fakturoid connection (OAuth connect, account snapshot, health check, monthly quota), order routing, customer
+> matching, mappings and the review queue exist; invoices do not yet. Nothing here is ready for
 > production use yet.
 
 Documentation lives in [docs/](docs/).
@@ -155,3 +156,80 @@ most once an hour) whenever that is higher.
 
 The manager shows all this with the connection: its status and codes, and in the last check the plan, the features,
 the requests used, the limit and the orders left. `fakturoid:doctor` prints the same on the console.
+
+## Routing
+
+Each Fakturoid connection gets every order of its environment; exactly one of them handles it. `test` orders never go
+to a `live` connection and the other way round.
+
+- Without rules, the only Fakturoid connection of the environment takes the order. Two or more without a rule are
+  `ROUTING_AMBIGUOUS`, a permanent failure: add a rule.
+- `routing.rules`, first match wins, match on `currency`, `lang`, `domain` and `country` (the billing country), a
+  value or a list, case-insensitive. `connection` is a connection id, account slug or config key:
+
+  ```php
+  'routing' => ['rules' => [
+      ['match' => ['currency' => 'EUR', 'country' => ['SK']], 'connection' => 'my-sk-account'],
+  ]],
+  ```
+
+- Orders no rule matches go to the one connection no rule names.
+- A connection that cannot take orders right now (not connected yet, needs a new connect, paused) keeps its orders
+  waiting (`ROUTING_NO_CONNECTION`); they are never sent to another account. Disabled connections do not count.
+- Once the first document of an order is issued, the order is pinned to its connection for good, whatever the
+  rules say later.
+
+## Customers (subjects)
+
+The buyer becomes a Fakturoid contact (subject), found in this order:
+
+1. the contact already linked to the customer (or guest) in aFina, without asking Fakturoid;
+2. a contact whose `custom_id` is `evo:<site>:customer:<id>` (a guest: `evo:<site>:guest:<hash>`);
+3. for a company with an IČO: a contact with exactly that `registration_no`;
+4. otherwise by exactly the same email (persons, and companies without an IČO);
+5. a new contact.
+
+Two or more fitting contacts, or a contact whose company ids differ from the order, go to the **review queue**
+instead of being guessed; the package never changes an existing contact. On Zdarma (5 contacts) the sixth buyer is a
+review item `PLAN_SUBJECT_LIMIT` too: upgrade, delete contacts, or set `subjects.mode` to `catch_all` with
+`subjects.catch_all_subject_id`, one contact for all private buyers (companies keep their own).
+
+Company ids come from the order as the shop stored them and are never derived from each other:
+
+| Order (aFina) | Czech buyer | Slovak buyer |
+|---|---|---|
+| `companyId` | `registration_no` (IČO) | `registration_no` (IČO) |
+| `vatId` | `vat_no` (DIČ, `CZ…`) | `vat_no` (IČ DPH, `SK…`) |
+| `taxId` | `vat_no` when there is no `vatId` | `local_vat_no` (DIČ, 10 digits, no prefix) |
+
+A buyer is Slovak by the billing country; without one, by an `SK` VAT id, else by the account's country. A billing
+country stored as free text is mapped with `subjects.country_map` (`'Slovensko' => 'SK'`).
+
+## Mappings
+
+Per connection, in aFina's mappings:
+
+| Domain | Key | Value |
+|---|---|---|
+| `fakturoid.vat_rate` | `rate:<percent>`, `code:<tax code>`, `shipping`, `*` | `{"vat_rate": "21"}`, one of `tax.allowed_rates` of the account's country |
+| `fakturoid.item` | `sku:<sku>` | `{"inventory_item_id": 123}` (Na maximum) |
+| `fakturoid.payment_method` | the shop's method code, `kind:<kind>`, `*` | `{"payment_method": "bank"}`: bank, cash, cod, card, paypal, or custom with `custom_payment_method` |
+| `fakturoid.number_format` | `invoice`, `proforma`, `correction`, `currency:<ISO>` | `{"number_format_id": 5}` |
+| `fakturoid.bank_account` | `currency:<ISO>`, `*` | `{"bank_account_id": 7}` |
+| `fakturoid.language` | the order's language, `*` | `{"language": "sk"}` |
+| `fakturoid.tax_scenario` | `country:<ISO>`, `*` | `{"oss": "disabled", "transferred_tax_liability": false}`, optional `supply_code` |
+
+Without a payment method mapping, bank transfer, card, cash on delivery and cash map to bank, card, cod and cash.
+
+aFina does not yet check mapping values of a package connection when they are saved, so check them here:
+
+- `php artisan fakturoid:mappings:check <connection>`: every mapping, against the Fakturoid account too (number
+  formats, bank accounts and their currency, inventory items); exit code 1 when one is broken. `--no-remote` checks
+  locally only.
+- `php artisan fakturoid:mappings:export <connection> [--domain=…] > mappings.json`: JSON, no secrets.
+- `php artisan fakturoid:mappings:import <connection> mappings.json [--dry-run] [--no-remote]`: checks every row
+  first; one invalid row and nothing is written. Mappings managed by config are left alone and reported.
+
+Lines link to inventory by `items.mode`: `adhoc` (default), `sku` (Fakturoid loads the item by the variant SKU or
+SKU) or `mapped` (`fakturoid.item`). With `items.require_inventory`, a line without an item is `UNMAPPED_PRODUCT`.
+Below Na maximum lines stay ad hoc.
