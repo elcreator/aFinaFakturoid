@@ -79,7 +79,23 @@ it('refuses bad domains, keys and values with a translated message', function (s
     'language' => ['fakturoid.language', '*', ['language' => 'xx'], 'mapping_language'],
     'scenario without bool' => ['fakturoid.tax_scenario', '*', ['oss' => 'goods', 'transferred_tax_liability' => 'no'], 'mapping_tax_scenario'],
     'supply code' => ['fakturoid.tax_scenario', '*', ['oss' => 'disabled', 'transferred_tax_liability' => true, 'supply_code' => '§ 92a'], 'mapping_supply_code'],
+    'oss and reverse charge' => ['fakturoid.tax_scenario', 'country:DE', ['oss' => 'goods', 'transferred_tax_liability' => true], 'mapping_tax_scenario_both'],
+    'destination key without its rates' => ['fakturoid.vat_rate', 'country:DE:rate:21', ['vat_rate' => '19'], 'mapping_vat_rate_not_allowed'],
+    'destination prefix of a lower-case country' => ['fakturoid.vat_rate', 'country:de:*', ['vat_rate' => '19'], 'mapping_key_invalid'],
 ]);
+
+it('checks a destination VAT rate key (OSS) against the rates of that country, not the account\'s', function () {
+    $rules = new MappingDomains(['CZ' => ['0', '10', '12', '21'], 'DE' => ['0', '7', '19']], 'CZ');
+
+    expect($rules->check('fakturoid.vat_rate', 'country:DE:rate:21', ['vat_rate' => '19'])->ok)->toBeTrue()
+        ->and($rules->check('fakturoid.vat_rate', 'country:DE:code:reduced', ['vat_rate' => '7'])->ok)->toBeTrue()
+        ->and($rules->check('fakturoid.vat_rate', 'country:DE:shipping', ['vat_rate' => '19'])->ok)->toBeTrue()
+        ->and($rules->check('fakturoid.vat_rate', 'country:DE:*', ['vat_rate' => '21'])->replace)->toMatchArray(['country' => 'DE', 'rates' => '0, 7, 19'])
+        ->and($rules->check('fakturoid.vat_rate', 'rate:19', ['vat_rate' => '19'])->replace)->toMatchArray(['country' => 'CZ'])
+        ->and($rules->allowedRates('AT'))->toBe([])
+        ->and(MappingDomains::destination('country:DE:rate:21'))->toBe('DE')
+        ->and(MappingDomains::destination('rate:21'))->toBeNull();
+});
 
 it('checks VAT rates against the account country: Slovak rates on a Slovak account, Czech ones refused there', function () {
     $sk = ($this->rules)($this->sk);
@@ -135,7 +151,10 @@ it('picks the payment method by method code, then kind, then wildcard, then the 
         ->and($mappings->paymentMethod($this->cz, $order(new PaymentMethod('paypal-checkout', PaymentMethod::WALLET))))->toBe(['payment_method' => 'paypal'])
         ->and($mappings->paymentMethod($this->cz, $order(new PaymentMethod('stripe-card', PaymentMethod::CARD))))->toBe(['payment_method' => 'card'])
         ->and($mappings->paymentMethod($this->cz, $order(new PaymentMethod('wire', PaymentMethod::BANK_TRANSFER))))->toBe(['payment_method' => 'custom', 'custom_payment_method' => 'Other'])
-        ->and($mappings->paymentMethod($this->cz, $order(null)))->toBe(['payment_method' => 'custom', 'custom_payment_method' => 'Other']);
+        ->and($mappings->paymentMethod($this->cz, $order(null)))->toBe(['payment_method' => 'custom', 'custom_payment_method' => 'Other'])
+        // The capture's method code comes first; a code that is no valid key is ignored.
+        ->and($mappings->paymentMethod($this->cz, $order(new PaymentMethod('stripe-card', PaymentMethod::CARD)), 'paypal-checkout'))->toBe(['payment_method' => 'paypal'])
+        ->and($mappings->paymentMethod($this->cz, $order(new PaymentMethod('stripe-card', PaymentMethod::CARD)), 'kind:wallet'))->toBe(['payment_method' => 'card']);
 });
 
 it('prefers a mapping of the order source over the connection-wide one, key by key, then the wildcard, then the default', function () {

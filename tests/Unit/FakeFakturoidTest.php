@@ -220,7 +220,7 @@ it('numbers a document as it is created: no drafts', function () {
     $subject = fakturoidSubject($this->fake);
 
     $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject));
-    $second = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'evo:default:order:814']));
+    $second = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'evo:default:shop:order:814']));
     $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1']));
     $detail = ($this->call)('GET', $this->acct . '/invoices/' . $invoice->data()['id'] . '.json');
 

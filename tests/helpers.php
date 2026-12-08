@@ -315,7 +315,7 @@ function fakturoidInvoiceBody(int $subjectId, array $override = []): array
 {
     return $override + [
         'subject_id' => $subjectId,
-        'custom_id' => 'evo:default:order:813',
+        'custom_id' => 'evo:default:shop:order:813',
         'lines' => [['name' => 'Water filter', 'quantity' => 1, 'unit_price' => 100, 'vat_rate' => 21]],
     ];
 }
@@ -462,20 +462,28 @@ function fakturoidAddress(array $o = []): \Elcreator\aFina\Commerce\PostalAddres
     );
 }
 
-/** One order line; `sku`, `variantSku`, `name` override. */
+/**
+ * One order line: 1 × 100.00 CZK at 21 %, prices without VAT. Keys: lineKey, sku, productSku, variantSku, name,
+ * currency, quantity, unit (minor), taxRate, taxCode, pricesIncludeTax, discount, net, gross (minor; null: absent).
+ */
 function fakturoidLine(array $o = []): \Elcreator\aFina\Commerce\OrderLine
 {
-    $money = new \Elcreator\aFina\Events\Money(10000, $o['currency'] ?? 'CZK');
+    $currency = $o['currency'] ?? 'CZK';
+    $money = static fn (?int $minor) => $minor === null ? null : new \Elcreator\aFina\Events\Money($minor, $currency);
+    $unit = $money($o['unit'] ?? 10000);
 
     return new \Elcreator\aFina\Commerce\OrderLine(
-        $o['lineKey'] ?? 'l1', 1, 0, $o['sku'] ?? 'FLT-100', $o['productSku'] ?? ($o['sku'] ?? 'FLT-100'), $o['name'] ?? 'Water filter', '1',
-        $money, $money, true, true, '21', null, null, false, null, $o['variantSku'] ?? null,
+        $o['lineKey'] ?? 'l1', 1, 0, $o['sku'] ?? 'FLT-100', $o['productSku'] ?? ($o['sku'] ?? 'FLT-100'), $o['name'] ?? 'Water filter', $o['quantity'] ?? '1',
+        $unit, $unit, true, true, array_key_exists('taxRate', $o) ? $o['taxRate'] : '21', $o['taxCode'] ?? null, null,
+        array_key_exists('pricesIncludeTax', $o) ? $o['pricesIncludeTax'] : false, $money($o['discount'] ?? null), $o['variantSku'] ?? null,
+        $money($o['net'] ?? null), $money($o['gross'] ?? null),
     );
 }
 
 /**
  * An order snapshot of the suite's source. Keys: localId, environment, customerId, guestIdentity, currency, lang,
- * domain, customer (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod.
+ * domain, customer (OrderCustomer|null), billing (PostalAddress|null), lines, paymentMethod, total (minor), totals
+ * (OrderTotals|null), deliveryRequired, shipping (array), createdAt.
  */
 function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
 {
@@ -490,20 +498,20 @@ function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         array_key_exists('customerId', $o) ? $o['customerId'] : '42',
         $o['guestIdentity'] ?? null,
         [],
-        [],
+        $o['shipping'] ?? [],
         1,
         1,
-        '2026-12-08T09:00:00Z',
+        $o['createdAt'] ?? '2026-12-08T09:00:00Z',
         '2026-12-08T09:00:00Z',
         $currency,
-        new \Elcreator\aFina\Events\Money(10000, $currency),
+        new \Elcreator\aFina\Events\Money($o['total'] ?? 10000, $currency),
         $o['lines'] ?? [fakturoidLine(['currency' => $currency])],
         false,
         $o['reference'] ?? 'DEMO-1001',
-        null,
+        $o['totals'] ?? null,
         array_key_exists('customer', $o) ? $o['customer'] : fakturoidCustomer(),
         array_key_exists('billing', $o) ? $o['billing'] : fakturoidAddress(),
-        true,
+        array_key_exists('deliveryRequired', $o) ? $o['deliveryRequired'] : true,
         null,
         null,
         $o['lang'] ?? null,

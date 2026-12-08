@@ -15,6 +15,7 @@ final class ReviewRequired extends FakturoidException
     public const SUBJECT_ID_MISMATCH = 'SUBJECT_ID_MISMATCH';
     public const SUBJECT_REFERENCE_STALE = 'SUBJECT_REFERENCE_STALE';
     public const PLAN_SUBJECT_LIMIT = 'PLAN_SUBJECT_LIMIT';
+    public const TOTAL_MISMATCH = 'TOTAL_MISMATCH';
 
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)

@@ -272,7 +272,7 @@ it('refuses a custom base URL on live unless allowed, and takes it on test', fun
 });
 
 it('logs method, path, status, duration and the window per request, and nothing else', function () {
-    $this->c['client']->get('account.json', ['custom_id' => 'evo:default:order:813']);
+    $this->c['client']->get('account.json', ['custom_id' => 'evo:default:shop:order:813']);
     $this->fake->inject(Fault::serverError(503), 'GET', 'accounts/*/account.json');
     fakturoidCatch(fn () => $this->c['client']->get('account.json'));
 

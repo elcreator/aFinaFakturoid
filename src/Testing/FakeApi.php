@@ -335,7 +335,9 @@ final class FakeApi
         $sequence = ($this->fake->state()->accounts[$slug]['numbers'][$type] ?? 0) + 1;
         $this->fake->state()->accounts[$slug]['numbers'][$type] = $sequence;
         $number = ($type === 'proforma' ? 'P' : '') . substr($today, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT);
-        [$subtotal, $total] = self::totals($lines);
+        $mode = (string) ($input['vat_price_mode'] ?? $account['vat_price_mode'] ?? 'without_vat');
+        $reverseCharge = ($input['transferred_tax_liability'] ?? false) === true;
+        [$subtotal, $total] = self::totals($lines, $mode, ($account['vat_mode'] ?? 'vat_payer') === 'vat_payer' && !$reverseCharge);
         $due = (int) ($input['due'] ?? $account['due']);
 
         $invoice = [
@@ -357,6 +359,15 @@ final class FakeApi
             'currency' => $currency,
             'exchange_rate' => $currency === $account['currency'] ? '1.0' : (string) $rate,
             'language' => $input['language'] ?? $account['invoice_language'],
+            'vat_price_mode' => $mode,
+            'oss' => $input['oss'] ?? 'disabled',
+            'transferred_tax_liability' => $reverseCharge,
+            'supply_code' => $input['supply_code'] ?? null,
+            'round_total' => (bool) ($input['round_total'] ?? false),
+            'number_format_id' => $input['number_format_id'] ?? null,
+            'custom_payment_method' => $input['custom_payment_method'] ?? null,
+            'note' => $input['note'] ?? null,
+            ...self::client($input, $state['subjects'][(string) $input['subject_id']], $this->fake->switchOn('client_empty_overrides')),
             'lines' => $lines,
             'subtotal' => $subtotal,
             'total' => $total,
@@ -463,19 +474,50 @@ final class FakeApi
         return $out;
     }
 
-    /** @return array{0: float, 1: float} subtotal and total with VAT, prices without VAT */
-    private static function totals(array $lines): array
+    /**
+     * Subtotal and total, VAT per line (whether Fakturoid rounds per line or per rate summary is unverified):
+     * `without_vat` adds the VAT to the prices, `from_total_with_vat` takes them as gross; an account that charges no
+     * VAT, or reverse charge, adds none (unverified).
+     *
+     * @return array{0: float, 1: float}
+     */
+    private static function totals(array $lines, string $mode = 'without_vat', bool $vat = true): array
     {
         $subtotal = 0.0;
         $total = 0.0;
 
         foreach ($lines as $line) {
-            $net = round($line['quantity'] * $line['unit_price'], 2);
-            $subtotal += $net;
-            $total += round($net * (1 + $line['vat_rate'] / 100), 2);
+            $amount = round($line['quantity'] * $line['unit_price'], 2);
+            $rate = $vat ? $line['vat_rate'] / 100 : 0.0;
+
+            if ($mode === 'from_total_with_vat') {
+                $subtotal += round($amount / (1 + $rate), 2);
+                $total += $amount;
+            } else {
+                $subtotal += $amount;
+                $total += round($amount * (1 + $rate), 2);
+            }
         }
 
         return [round($subtotal, 2), round($total, 2)];
+    }
+
+    /**
+     * The buyer as the invoice prints it: `client_*` as sent, else copied from the subject (unverified which wins);
+     * an empty string clears the subject's value only with `$emptyOverrides` (switch `client_empty_overrides`).
+     *
+     * @return array<string, mixed>
+     */
+    private static function client(array $input, array $subject, bool $emptyOverrides = true): array
+    {
+        $out = [];
+
+        foreach (['name', 'street', 'city', 'zip', 'country', 'registration_no', 'vat_no', 'local_vat_no'] as $field) {
+            $sent = $input['client_' . $field] ?? null;
+            $out['client_' . $field] = $sent === null || ($sent === '' && !$emptyOverrides) ? ($subject[$field] ?? null) : $sent;
+        }
+
+        return $out;
     }
 
     /** A.11 switch: a second record with the same custom_id is refused only when `custom_id_unique` is on. */

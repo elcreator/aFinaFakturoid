@@ -54,6 +54,9 @@ final class FakeFakturoid
         'custom_id_unique' => false,
         // A.17: whether the API fills exchange_rate itself. On: a missing rate is filled from FX_RATES; off: 422.
         'exchange_rate_autofill' => false,
+        // Whether an empty client_* field on an invoice clears the subject's value. On: "" prints nothing; off: the
+        // subject's value is used, as for a field not sent.
+        'client_empty_overrides' => true,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */

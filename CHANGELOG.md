@@ -52,6 +52,16 @@ All notable changes to this package are recorded here. The format follows
   `removeSubject()` and `setInventory()`; `route()` with a served method and pattern replaces its handler.
 - Defaults: `proforma.variable_symbol` is `fakturoid`; an unset `advance.scenario` means `tax_document` for a VAT
   payer and `final_on_payment` otherwise.
+- The invoice payload (`Invoice\InvoiceBuilder`, `Tax\TaxResolver`), built without sending: VAT rates from the
+  shop and the `fakturoid.vat_rate` mapping (code, rate, shop, wildcard; never Fakturoid's 0 % default), the price
+  mode, sellers without VAT (`non_vat_payer`, `identified_person`), line and order discounts, shipping as a line,
+  totals reconciled exactly with a visible rounding line or the review item `TOTAL_MISMATCH`, a fixed exchange rate,
+  OSS and reverse charge from `fakturoid.tax_scenario`, `client_*` from the order, and the hook
+  `aFinaFakturoid.InvoicePayload` checked again after it runs.
+- Mappings: `fakturoid.vat_rate` keys with an OSS destination (`country:DE:rate:21`) checked against that country's
+  rates; a tax scenario may not be OSS and reverse charge at once.
+- `FakeFakturoid` computes invoice totals by `vat_price_mode`, the account's VAT mode and reverse charge, and keeps
+  the tax, `client_*`, note and number format fields of an invoice.
 
 ### Changed
 

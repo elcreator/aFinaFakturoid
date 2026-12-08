@@ -1,0 +1,38 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Support;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+
+/**
+ * The `custom_id` values the package writes to Fakturoid ("identifier in your application", A.11). Each names the
+ * order source, since two sources may use the same local id for different records, and each is bounded once here,
+ * so create, lookup, operations and their recovery all use the value Fakturoid stores.
+ */
+final class CustomIds
+{
+    public const MAX = 255;
+
+    /** `evo:<site>:<source>:order:<localId>`, the custom_id of an order's invoice. */
+    public static function order(string $site, OrderSnapshot $order): string
+    {
+        return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}");
+    }
+
+    /**
+     * A custom_id of at most MAX bytes: as it is when it fits, else its readable start and the SHA-256 of the whole
+     * value, so two long ids with the same start stay apart.
+     */
+    public static function bounded(string $customId): string
+    {
+        if (strlen($customId) <= self::MAX) {
+            return $customId;
+        }
+
+        $hash = hash('sha256', $customId);
+
+        return mb_strcut($customId, 0, self::MAX - strlen($hash) - 1, 'UTF-8') . ':' . $hash;
+    }
+}

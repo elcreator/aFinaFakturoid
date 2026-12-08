@@ -35,13 +35,13 @@ final class FakturoidMappings
      * Key by key, most specific first and `*` last, the mapping of the order source before the connection-wide one
      * (empty source): a source's `*` does not hide a connection-wide mapping of a more specific key.
      *
-     * @param list<string> $keys most specific first; `*` is tried after them
+     * @param list<string> $keys most specific first; `*` is tried after them unless `$wildcard` is false
      * @return array<string, mixed>|null the checked (normalized) value, null when nothing is mapped
      * @throws OrderRefused MAPPING_INVALID
      */
-    public function value(Connection $connection, string $domain, array $keys, string $source = ''): ?array
+    public function value(Connection $connection, string $domain, array $keys, string $source = '', bool $wildcard = true): ?array
     {
-        foreach ([...$keys, MappingQuery::WILDCARD] as $key) {
+        foreach ($wildcard ? [...$keys, MappingQuery::WILDCARD] : $keys as $key) {
             $found = $this->find($connection, $domain, $key, $source);
 
             if ($found !== null) {
@@ -85,15 +85,23 @@ final class FakturoidMappings
     }
 
     /**
-     * Fakturoid's payment method of an order (K45): the method code, then `kind:<kind>`, then `*`, then the default
-     * of the kind. Null when the order names no method and nothing is mapped: Fakturoid's account default applies.
+     * Fakturoid's payment method of an order (K45): the capture's method code when given, then the order's method
+     * code, then `kind:<kind>`, then `*`, then the default of the kind. Null when the order names no method and
+     * nothing is mapped: Fakturoid's account default applies.
      *
+     * @param string|null $methodCode the `method_code` of the capture that paid the order
      * @return array{payment_method: string, custom_payment_method?: string}|null
      */
-    public function paymentMethod(Connection $connection, OrderSnapshot $order): ?array
+    public function paymentMethod(Connection $connection, OrderSnapshot $order, ?string $methodCode = null): ?array
     {
         $method = property_exists($order, 'paymentMethod') ? $order->paymentMethod : null;
         $keys = $method === null ? [] : array_values(array_filter([$method->code, $method->kind === null ? null : 'kind:' . $method->kind]));
+        $methodCode = $methodCode === null ? '' : trim($methodCode);
+
+        if ($methodCode !== '' && preg_match(MappingDomains::KEYS[MappingDomains::PAYMENT_METHOD], $methodCode) === 1 && !str_starts_with($methodCode, 'kind:') && $methodCode !== MappingQuery::WILDCARD) {
+            $keys = array_values(array_unique([$methodCode, ...$keys]));
+        }
+
         $value = $this->value($connection, MappingDomains::PAYMENT_METHOD, $keys, $order->source);
 
         if ($value !== null) {
