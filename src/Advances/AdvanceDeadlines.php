@@ -81,7 +81,9 @@ final class AdvanceDeadlines
                     $out[$alert]++;
                 }
 
-                if ($row->scenario === AdvanceScenario::TAX_DOCUMENT && $row->tax_document_id === null && $row->capture_status === Advances::CAPTURED) {
+                // Never after the deadline unless a person allowed it (LB-CZ-VAT-28-8, LB-SK-VAT-73-1B): the job checks it again.
+                if ($row->scenario === AdvanceScenario::TAX_DOCUMENT && $row->tax_document_id === null && $row->capture_status === Advances::CAPTURED
+                    && !Advances::late($c, $this->settings, $this->clock->now(), $row)) {
                     $this->jobs->enqueue(TaxDocumentJob::request($c, (int) $row->proforma_id, (int) $row->payment_id));
                     $out['taxdocs']++;
                 }
@@ -134,13 +136,74 @@ final class AdvanceDeadlines
                 return null;
             }
 
-            $this->reviews->raise($connection->id(), $connection->environment(), $alert === 'overdue' ? self::OVERDUE : self::DUE, 'fakturoid_payment:' . $row->payment_id, [
-                'order_local_id' => (string) $row->order_local_id, 'proforma_id' => (int) $row->proforma_id, 'payment_id' => (int) $row->payment_id,
-                'amount_minor' => (int) $row->amount_minor, 'received_on' => substr((string) $row->received_on, 0, 10), 'due_on' => $due,
-            ]);
-            $this->advances->update($db, (int) $current->id, ['alerted' => $alert] + ($alert === 'overdue' ? ['status' => Advances::OVERDUE] : []));
+            self::alert($db, $this->advances, $this->reviews, $connection, $current, $alert);
 
             return $alert;
+        });
+    }
+
+    /**
+     * Raises the row's DUE or OVERDUE review and records it, inside the caller's transaction under the proforma's lock.
+     * OVERDUE names the operator's action that issues the tax document late, once.
+     */
+    public static function alert(ConnectionInterface $db, Advances $advances, ReviewQueue $reviews, Connection $connection, object $row, string $alert): void
+    {
+        $reviews->raise($connection->id(), $connection->environment(), $alert === 'overdue' ? self::OVERDUE : self::DUE, 'fakturoid_payment:' . $row->payment_id, [
+            'order_local_id' => (string) $row->order_local_id, 'proforma_id' => (int) $row->proforma_id, 'payment_id' => (int) $row->payment_id,
+            'amount_minor' => (int) $row->amount_minor, 'received_on' => substr((string) $row->received_on, 0, 10), 'due_on' => substr((string) $row->due_on, 0, 10),
+        ] + ($alert === 'overdue' ? ['action' => 'fakturoid:advances --issue-late=' . $row->payment_id . ' --reason=...'] : []));
+        $advances->update($db, (int) $row->id, ['alerted' => $alert] + ($alert === 'overdue' ? ['status' => Advances::OVERDUE] : []));
+    }
+
+    /**
+     * The operator's action on an overdue tax document: allows its late issue once, closes the OVERDUE review with
+     * the reason and queues the job. Answers the row's payment, or why nothing was done.
+     *
+     * @return array{payment_id?: int, connection_id?: string, error?: string}
+     */
+    public function issueLate(int $paymentId, ?string $connectionId, string $actor, string $reason): array
+    {
+        $rows = $this->advances->byPayment($paymentId, $connectionId);
+
+        if (count($rows) !== 1) {
+            return ['error' => $rows === [] ? 'unknown_payment' : 'several_connections'];
+        }
+
+        $row = $rows[0];
+
+        try {
+            $connection = $this->connections->get((string) $row->connection_id);
+        } catch (ConnectionException) {
+            return ['error' => 'connection_gone'];
+        }
+
+        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $row, $paymentId, $actor, $reason): array {
+            Locks::hold($db, DocumentSync::LOCK . $row->connection_id . ':' . $row->proforma_id);
+            $current = $this->advances->find($connection->id(), $paymentId, $db);
+
+            if ($current === null || $current->scenario !== AdvanceScenario::TAX_DOCUMENT || $current->tax_document_id !== null
+                || !in_array($current->status, [Advances::AWAITING, Advances::OVERDUE], true)) {
+                return ['error' => 'not_awaiting'];
+            }
+
+            if ($current->capture_status !== Advances::CAPTURED) {
+                return ['error' => 'money_not_in_shop'];
+            }
+
+            if ($current->late_issue_at !== null) {
+                return ['error' => 'already_allowed'];
+            }
+
+            $this->advances->update($db, (int) $current->id, ['late_issue_at' => Carbon::instance(\DateTime::createFromInterface($this->clock->now()))->format('Y-m-d H:i:s')]);
+            $open = $this->reviews->findOpen($connection->id(), self::OVERDUE, 'fakturoid_payment:' . $paymentId);
+
+            if ($open !== null) {
+                $this->reviews->resolve($open->id, $actor, $reason);
+            }
+
+            $this->jobs->enqueue(TaxDocumentJob::request($connection, (int) $current->proforma_id, $paymentId));
+
+            return ['payment_id' => $paymentId, 'connection_id' => $connection->id()];
         });
     }
 }

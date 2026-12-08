@@ -99,10 +99,11 @@ final class Advances
     }
 
     /**
-     * Whether a document's listed payments hold something its rows do not: a payment without a row, or a tax document
-     * the row does not name yet. The poller's index read then queues the job that reads the proforma afresh.
+     * Whether a document's listed payments differ from its rows: a payment without a row, a tax document the row does
+     * not name yet, another amount or day than the row's, or a captured row whose payment is not listed any more. The
+     * poller's index read then queues the job that reads the proforma afresh.
      *
-     * @param list<array{id: int, tax_document_id?: ?int}> $payments
+     * @param list<array{id: int, tax_document_id?: ?int, amount_minor?: ?int, paid_on?: ?string}> $payments
      */
     public function needsSync(string $connectionId, int $proformaId, array $payments): bool
     {
@@ -115,7 +116,17 @@ final class Advances
         foreach ($payments as $payment) {
             $row = $rows[$payment['id']] ?? null;
 
-            if ($row === null || ($payment['tax_document_id'] ?? null) !== ($row->tax_document_id === null ? null : (int) $row->tax_document_id)) {
+            if ($row === null || ($payment['tax_document_id'] ?? null) !== ($row->tax_document_id === null ? null : (int) $row->tax_document_id)
+                || ($payment['amount_minor'] ?? null) !== (int) $row->amount_minor
+                || ($payment['paid_on'] ?? null) !== ($row->received_on === null ? null : substr((string) $row->received_on, 0, 10))) {
+                return true;
+            }
+
+            unset($rows[$payment['id']]);
+        }
+
+        foreach ($rows as $row) {
+            if ($row->capture_status === self::CAPTURED) {
                 return true;
             }
         }
@@ -165,6 +176,29 @@ final class Advances
         }
 
         return ['days' => (int) $rule['days'], 'or_month_end' => ($rule['or_month_end'] ?? false) === true];
+    }
+
+    /**
+     * Whether the row's deadline has passed with alerts on it (Advances::alerts()) and no person allowed the late
+     * issue: then the package never issues its tax document by itself (`fakturoid:advances --issue-late`).
+     */
+    public static function late(Connection $connection, Settings $settings, \DateTimeInterface $now, object $row): bool
+    {
+        if ($row->due_on === null || $row->late_issue_at !== null || !self::alerts($connection, $settings, $row)) {
+            return false;
+        }
+
+        $today = \DateTimeImmutable::createFromInterface($now)->setTimezone(new \DateTimeZone((string) $settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')))->format('Y-m-d');
+
+        return $today > substr((string) $row->due_on, 0, 10);
+    }
+
+    /** @return list<object> the rows of a Fakturoid payment id, of one connection when given */
+    public function byPayment(int $paymentId, ?string $connectionId = null): array
+    {
+        $query = $this->db()->table(self::TABLE)->where('payment_id', $paymentId);
+
+        return ($connectionId === null ? $query : $query->where('connection_id', $connectionId))->orderBy('id')->get()->all();
     }
 
     /** @param array{days: int, or_month_end: bool}|null $rule */

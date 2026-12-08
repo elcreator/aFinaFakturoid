@@ -475,15 +475,24 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Deadlines.** `fakturoid:advances` runs every hour: `ADVANCE_DOCUMENT_DUE` `advance.alert_days` before the
   deadline and `ADVANCE_DOCUMENT_OVERDUE` after it, each once. By default only for a business buyer (an IČO, DIČ or
   VAT id, or marked a company), as the duty covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72);
-  `advance.deadline_alerts = all` alerts for every buyer. A consumer's tax document is still issued. Nothing is issued or back-dated automatically for a
-  passed deadline. The same pass retries tax documents and held payments.
+  `advance.deadline_alerts = all` alerts for every buyer. A consumer's tax document is still issued. The same pass
+  retries tax documents and held payments.
+- **Nothing after the deadline.** Where alerts apply, a tax document is never issued or back-dated automatically once
+  its deadline has passed: the job checks the deadline when it starts and again under the proforma's lock right
+  before the POST, so a job queued in time that runs late sends nothing. The row is `overdue` with
+  `ADVANCE_DOCUMENT_OVERDUE`, which names the operator's action: `fakturoid:advances --issue-late=<payment id>
+  --reason="…"` (`--connection=<id>` when the payment id is known in several) issues it once and closes the review.
+  Rows without a deadline (other countries, or a consumer while alerts are for businesses) are not affected.
 - **Final invoice.** The `tax_document` proforma is settled by a `final_invoice` with all its `tax_document_ids`,
   recorded as the order's invoice: on supply (`advance.final_trigger=on_status`, the order reaching
   `invoice.supply_statuses`, dated by that day), by hand (`fakturoid:final-invoice <order> --reason=…
   --supplied-on=YYYY-MM-DD`, the date is required) or `on_full_payment` (dated by the last payment). It waits
   (`AWAITING_ADVANCE_DOCUMENTS`) while a payment is not recorded or has no tax document, adopts a final invoice that
   already settles the tax documents, and raises `FINAL_INVOICE_ADVANCES_MISMATCH` when Fakturoid deducts other
-  ones.
+  ones, a final invoice found after a lost answer included. It also waits (`AWAITING_REVIEW`) while a payment's
+  amount, currency or day in Fakturoid differs from what the shop captured (raising `PAYMENT_CHANGED`), or while a
+  `PAYMENT_CHANGED` or `PAYMENT_REMOVED` of the proforma is open: correct the payment in Fakturoid, or issue the
+  final invoice by hand outside the package.
 
 ## Inbound: webhooks and polling
 

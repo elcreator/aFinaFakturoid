@@ -28,6 +28,7 @@ use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
 use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
 use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
@@ -35,7 +36,10 @@ use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The job `fakturoid.taxdoc` (spec §11.5, A.20): the tax document of one payment of a proforma issued under the
@@ -49,6 +53,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * after the send window). 422 is read back too; still without a document it is the review ADVANCE_DOCUMENT_REFUSED.
  * The document is then recorded by the proforma's next sync (queued here): the row, the wake of deliveries waiting
  * for it and K44 (FollowupJob). Nothing is ever back-dated.
+ *
+ * Never after the deadline (Advances::late(), LB-CZ-VAT-28-8, LB-SK-VAT-73-1B): checked when the job starts and again
+ * under the proforma's lock right before the POST, so a job queued in time that runs late sends nothing. The row is
+ * then overdue with ADVANCE_DOCUMENT_OVERDUE, and only `fakturoid:advances --issue-late` lets the tax document out, once.
  */
 final class TaxDocumentJob implements JobHandlerInterface
 {
@@ -119,6 +127,10 @@ final class TaxDocumentJob implements JobHandlerInterface
             return $skip('money_not_in_shop');
         }
 
+        if ($this->late($connection, $proformaId, $paymentId)) {
+            return $skip('deadline_passed');
+        }
+
         $intent = $this->proformas->findRecoverable($target->orderLocalId, $target->orderSource, $connection->id());
 
         if ($intent !== null && $intent->held() && $this->reviews->find((int) $intent->holdReviewId)?->isOpen()) {
@@ -128,6 +140,13 @@ final class TaxDocumentJob implements JobHandlerInterface
         try {
             $client = $this->clients->forConnection($connection);
             $documentId = $this->create($connection, $client, $proformaId, $paymentId);
+
+            if ($documentId === 'late') {
+                // Raised again outside the operation, whose own writes may not outlive the refusal.
+                $this->late($connection, $proformaId, $paymentId);
+
+                return $skip('deadline_passed');
+            }
         } catch (NotFound) {
             return $skip('gone');
         } catch (RateLimited $e) {
@@ -159,12 +178,14 @@ final class TaxDocumentJob implements JobHandlerInterface
     }
 
     /**
-     * @return int|string|null the tax document's id; `gone` (no such payment); `pending` (in doubt); null when Fakturoid refused it
+     * @return int|string|null the tax document's id; `gone` (no such payment); `pending` (in doubt); `late` (the deadline
+     *     passed meanwhile: nothing sent); null when Fakturoid refused it
      * @throws FakturoidException
      */
     private function create(Connection $connection, FakturoidClient $client, int $proformaId, int $paymentId): int|string|null
     {
         $refused = false;
+        $late = false;
         $result = $this->runner->run(
             new OperationRequest(
                 idempotencyKey: self::operationKey($connection, $proformaId, $paymentId),
@@ -177,7 +198,7 @@ final class TaxDocumentJob implements JobHandlerInterface
                 target: 'invoice:' . $proformaId,
                 recovery: RecoveryStrategy::QUERY,
             ),
-            function (OperationContext $context) use ($client, $proformaId, $paymentId, &$refused): array {
+            function (OperationContext $context) use ($connection, $client, $proformaId, $paymentId, &$refused, &$late): array {
                 try {
                     $found = self::documentOf($client, $proformaId, $paymentId);
                 } catch (FakturoidException $e) {
@@ -186,6 +207,12 @@ final class TaxDocumentJob implements JobHandlerInterface
 
                 if ($found !== null) {
                     return ['tax_document_id' => $found, 'existing' => true];
+                }
+
+                if ($this->late($connection, $proformaId, $paymentId)) {
+                    $late = true;
+
+                    throw new OperationNotSentException('The deadline of the tax document has passed; a person decides.');
                 }
 
                 try {
@@ -229,6 +256,10 @@ final class TaxDocumentJob implements JobHandlerInterface
             return null;
         }
 
+        if ($late) {
+            return 'late';
+        }
+
         if (!$result->succeeded()) {
             return 'pending';
         }
@@ -236,6 +267,28 @@ final class TaxDocumentJob implements JobHandlerInterface
         $id = $result->result['tax_document_id'] ?? null;
 
         return is_int($id) && $id > 0 ? $id : ($id === -1 ? 'gone' : null);
+    }
+
+    /**
+     * Whether the row's deadline has passed without a person's leave, read under the proforma's lock; the row is then
+     * overdue with ADVANCE_DOCUMENT_OVERDUE (raised once).
+     */
+    private function late(Connection $connection, int $proformaId, int $paymentId): bool
+    {
+        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $proformaId, $paymentId): bool {
+            Locks::hold($db, DocumentSync::LOCK . $connection->id() . ':' . $proformaId);
+            $row = $this->advances->find($connection->id(), $paymentId, $db);
+
+            if ($row === null || !Advances::late($connection, $this->settings, $this->clock->now(), $row)) {
+                return false;
+            }
+
+            if ($row->alerted !== 'overdue') {
+                AdvanceDeadlines::alert($db, $this->advances, $this->reviews, $connection, $row, 'overdue');
+            }
+
+            return true;
+        });
     }
 
     /**

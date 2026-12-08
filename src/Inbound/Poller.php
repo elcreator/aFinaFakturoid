@@ -18,6 +18,8 @@ use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Dates;
+use Elcreator\aFinaFakturoid\Support\Decimal;
 
 /**
  * Polls one connection (spec §16.2), on every plan: webhooks may be missing, unapproved or lost.
@@ -286,15 +288,17 @@ final class Poller
                     continue;
                 }
 
-                // A row no newer than the state is skipped by apply(); it is not counted, so the reconcile still reads it.
-                if (is_array($row['payments'] ?? null) && !isset($this->sync->apply($connection, $target, $row)['skipped'])) {
-                    $receipt['synced'][] = $target->invoiceId;
-
-                    // A proforma's payment or tax document its advances do not hold: captured only from a fresh detail read (FK08).
-                    if ($target->role === OrderReferences::ROLE_PROFORMA && $this->advances?->needsSync($connection->id(), $target->invoiceId, self::listed($row['payments']))) {
+                // A proforma's payments that differ from its advances: only a fresh detail read records them (FK08), and
+                // the index row is not applied, so the proforma is not marked synced before that read has run.
+                if (is_array($row['payments'] ?? null) && $target->role === OrderReferences::ROLE_PROFORMA
+                    && $this->advances?->needsSync($connection->id(), $target->invoiceId, self::listed($row['payments'], (string) ($row['currency'] ?? '')))) {
+                    if (!in_array($target->invoiceId, $receipt['queued'], true)) {
                         $this->queue->enqueue($connection, $target->invoiceId);
                         $receipt['queued'][] = $target->invoiceId;
                     }
+                // A row no newer than the state is skipped by apply(); it is not counted, so the reconcile still reads it.
+                } elseif (is_array($row['payments'] ?? null) && !isset($this->sync->apply($connection, $target, $row)['skipped'])) {
+                    $receipt['synced'][] = $target->invoiceId;
                 } elseif (is_array($row['payments'] ?? null) || in_array($target->invoiceId, $receipt['queued'], true)) {
                     continue;
                 } elseif (($this->states->find($connection->id(), $target->invoiceId)['remote_updated_at'] ?? null) !== ($row['updated_at'] ?? null)) {
@@ -419,14 +423,15 @@ final class Poller
         return $receipt + ['cursor_saved' => $saved];
     }
 
-    /** @return list<array{id: int, tax_document_id: ?int}> */
-    private static function listed(array $payments): array
+    /** @return list<array{id: int, tax_document_id: ?int, amount_minor: ?int, paid_on: ?string}> */
+    private static function listed(array $payments, string $currency): array
     {
         $out = [];
 
         foreach ($payments as $payment) {
             if (is_array($payment) && (int) ($payment['id'] ?? 0) > 0) {
-                $out[] = ['id' => (int) $payment['id'], 'tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null];
+                $out[] = ['id' => (int) $payment['id'], 'tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null,
+                    'amount_minor' => $currency === '' ? null : Decimal::minor($payment['amount'] ?? null, strtoupper($currency)), 'paid_on' => Dates::orNull($payment['paid_on'] ?? null)];
             }
         }
 

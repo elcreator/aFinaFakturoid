@@ -33,7 +33,7 @@ use Illuminate\Database\ConnectionInterface;
  *
  * - **Triggers** (`advance.final_trigger`): `on_status`, an order update to `invoice.supply_statuses` (the date of
  *   taxable supply is the event's day); `manual`, `fakturoid:final-invoice` with `--supplied-on` (required, never
- *   today by default; LB-CZ-VAT-DUZP); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
+ *   today by default; LB-CZ-VAT-21); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
  * - **Recovery first.** A sent create is only ever looked up by its custom_id (`…:final`) before anything else is
  *   sent; one found is recorded.
  * - **Checks.** The proforma's hold gate (an open hold waits on its review); a fresh read of the proforma: every
@@ -174,7 +174,9 @@ final class FinalInvoices
     }
 
     /**
-     * The proforma's tax documents from a fresh read, once every payment has one and its money is in the shop.
+     * The proforma's tax documents from a fresh read, once every payment has one and its money is in the shop as it is
+     * in Fakturoid now: a payment whose amount, currency or day differs from its captured row, or an open
+     * PAYMENT_CHANGED or PAYMENT_REMOVED of the proforma, parks the final invoice on that review.
      *
      * @return non-empty-list<int>
      * @throws WaitingFor|ReviewRequired
@@ -192,18 +194,43 @@ final class FinalInvoices
         $ids = [];
         $paid = 0;
         $missing = [];
+        $blocking = [];
 
         foreach (is_array($data['payments'] ?? null) ? $data['payments'] : [] as $payment) {
             $id = is_array($payment) ? (int) ($payment['id'] ?? 0) : 0;
             $row = $rows[$id] ?? null;
             $document = (int) ($payment['tax_document_id'] ?? 0);
-            $paid += Decimal::minor($payment['amount'] ?? null, $currency) ?? 0;
+            $amount = Decimal::minor($payment['amount'] ?? null, $currency);
+            $paid += $amount ?? 0;
+
+            if ($row !== null && $row->capture_status === Advances::CAPTURED && ($amount !== (int) $row->amount_minor || $currency !== strtoupper((string) $row->currency)
+                || Dates::orNull($payment['paid_on'] ?? null) !== substr((string) $row->received_on, 0, 10))) {
+                // The shop holds other money than Fakturoid shows now: a person settles it before anything is deducted.
+                $blocking[] = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $id, [
+                    'order_local_id' => $order->localId, 'proforma_id' => $proforma->id, 'payment_id' => $id, 'amount_minor' => $amount,
+                    'paid_on' => Dates::orNull($payment['paid_on'] ?? null), 'captured_minor' => (int) $row->amount_minor])->id;
+            }
 
             if ($id <= 0 || $row === null || $row->capture_status !== Advances::CAPTURED || $document <= 0) {
                 $missing[] = $id;
             } else {
                 $ids[] = $document;
             }
+        }
+
+        foreach ($rows as $row) {
+            foreach ([ReviewRequired::PAYMENT_CHANGED, ReviewRequired::PAYMENT_REMOVED] as $code) {
+                $item = $this->reviews->findOpen($connection->id(), $code, 'fakturoid_payment:' . $row->payment_id);
+
+                if ($item !== null) {
+                    $blocking[] = $item->id;
+                }
+            }
+        }
+
+        if ($blocking !== []) {
+            throw new WaitingFor(WaitingFor::AWAITING_REVIEW, "A payment on the proforma of order {$order->localId} changed or was removed in Fakturoid; the final invoice waits until a person settles it.",
+                array_map(static fn (int $id) => ReviewQueue::subject($id), array_values(array_unique($blocking))));
         }
 
         $total = Decimal::minor($data['total'] ?? null, $currency);

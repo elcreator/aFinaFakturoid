@@ -192,7 +192,7 @@ final class InvoiceDelivery
                 ? $this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER)
                 : null;
 
-            // The supply of an order with a tax-document proforma is its final invoice (FK08, §11.4), dated by the event (LB-CZ-VAT-DUZP).
+            // The supply of an order with a tax-document proforma is its final invoice (FK08, §11.4), dated by the event (LB-CZ-VAT-21).
             if ($proforma !== null && !isset($proforma['skipped']) && $this->finals !== null && FinalInvoices::trigger($connection, $this->settings) === FinalInvoices::ON_STATUS
                 && $this->finals->applies($connection, $order) && $this->orders->supplied($connection, $order)) {
                 return DeliveryOutcome::succeeded($proforma + ['final' => $this->finals->settle($connection, $order, $this->clients->forConnection($connection),

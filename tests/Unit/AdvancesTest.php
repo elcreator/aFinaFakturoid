@@ -168,6 +168,26 @@ it('never lets a captured bank payment be adopted by a gateway capture of the sa
         ->and(DB::table('fakturoid_payment_intents')->whereNotNull('payment_id')->count())->toBe(0);
 });
 
+it('lets the poller\'s index queue a fresh read for a changed or removed payment, without marking the proforma synced', function (string $case, string $code) {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidWork($this->s);
+    fakturoidTravel($this->fake, 600);
+    $case === 'changed'
+        ? $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 120.00])
+        : $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    $receipt = $this->s['poller']->run($this->s['connection']);
+    $before = ($this->reviews)($code);
+    fakturoidWork($this->s);
+
+    expect($receipt['queued'])->toContain($this->proformaId)
+        ->and($receipt['synced'])->not->toContain($this->proformaId)
+        ->and($before)->toBe([])
+        ->and(($this->reviews)($code))->toHaveCount(1);
+})->with([['changed', ReviewRequired::PAYMENT_CHANGED], ['removed', ReviewRequired::PAYMENT_REMOVED]]);
+
 it('lets the poller\'s index only queue the fresh read that captures', function () {
     ($this->issue)();
     ($this->bank)(121.00);
@@ -359,6 +379,59 @@ it('raises no deadline alert for a consumer buyer by default, still issuing the 
         ->and($due['taxdocs'])->toBe(1);
 })->with([['business', 0], ['all', 2]]);
 
+it('never issues a tax document after its deadline, even from a job queued in time, until the operator allows it once', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)(['customer' => fakturoidCustomer(['companyId' => '12345678'])]);
+    // The job's first attempt is turned away before anything is written, so it is still queued after the deadline.
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::rateLimited(), 'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json');
+    $paymentId = ($this->bank)(21.00, '2026-12-08');
+    ($this->sync)();
+    $deadlines = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    $posts = fn () => count($this->fake->calls('POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json'));
+    $queued = DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::TYPE)->whereIn('status', ['queued', 'retry'])->count();
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+    $this->fake->clearJournal();
+    fakturoidWork($this->s, 10);
+    $pass = $deadlines->run();
+    fakturoidWork($this->s, 10);
+    $late = ['posts' => $posts(), 'row' => ($this->rows)()[0], 'overdue' => ($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE)];
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), $input, $deadlines);
+    $refused = $command(['--issue-late' => (string) $paymentId]);
+    $allowed = $command(['--issue-late' => (string) $paymentId, '--reason' => 'accountant approved the late document']);
+    fakturoidWork($this->s, 10);
+    $again = $command(['--issue-late' => (string) $paymentId, '--reason' => 'twice']);
+    fakturoidWork($this->s, 10);
+    $deadlines->run();
+    fakturoidWork($this->s, 10);
+
+    expect($queued)->toBeGreaterThan(0)
+        ->and($late['posts'])->toBe(0)
+        ->and($pass['taxdocs'])->toBe(0)
+        ->and($late['row'])->toMatchArray(['status' => 'overdue', 'alerted' => 'overdue', 'tax_document_id' => null])
+        ->and($late['overdue'])->toHaveCount(1)
+        ->and($late['overdue'][0]->details['action'])->toContain('--issue-late=' . $paymentId)
+        ->and($refused[0])->toBe(1)
+        ->and($allowed[0])->toBe(0)
+        ->and($again[0])->toBe(1)
+        ->and($posts())->toBe(1)
+        ->and(($this->rows)()[0]->status)->toBe('documented')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toBe([]);
+});
+
+it('issues a late tax document by itself where no deadline applies: a consumer buyer with alerts for businesses only', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::rateLimited(), 'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json');
+    ($this->bank)(21.00, '2026-12-08');
+    ($this->sync)();
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+    fakturoidWork($this->s, 10);
+
+    expect(($this->rows)()[0]->status)->toBe('documented')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toBe([]);
+});
+
 it('reads the proforma of a held capture again every hour, so a closed review takes effect', function () {
     ($this->issue)();
     $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000c0de')];
@@ -420,6 +493,33 @@ it('parks the supply on the order, issuing nothing, while a payment has no tax d
         ->and(json_encode($parked->wakeOn))->toContain('1001')
         ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toBe([]);
 });
+
+it('parks the final invoice on a review while a payment differs from what was captured, or is changed or removed', function (string $case) {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    match ($case) {
+        'amount' => $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 120.00]),
+        'date' => $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']),
+        'changed_review' => DB::table('fakturoid_advances')->update(['amount_minor' => 12000]),
+        'removed_review' => $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PAYMENT_REMOVED, 'fakturoid_payment:' . $paymentId),
+    };
+    if ($case === 'changed_review') {
+        // The recorder's review of a change, open; the row then matches Fakturoid again.
+        $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $paymentId);
+        DB::table('fakturoid_advances')->update(['amount_minor' => 12100]);
+    }
+    ($this->order)(['status' => 4]);
+    $parked = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $review = ($this->reviews)($case === 'removed_review' ? ReviewRequired::PAYMENT_REMOVED : ReviewRequired::PAYMENT_CHANGED);
+
+    expect($parked->code)->toBe(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW)
+        ->and($review)->toHaveCount(1)
+        ->and(json_encode($parked->wakeOn))->toContain('"entityId":"' . $review[0]->id . '"')
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toBe([]);
+})->with(['amount', 'date', 'changed_review', 'removed_review']);
 
 it('issues the final invoice by hand only with a date of supply, never dated today', function () {
     ($this->issue)();

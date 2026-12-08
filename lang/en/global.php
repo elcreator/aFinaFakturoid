@@ -248,6 +248,9 @@ return [
     'console_final_skipped' => 'No final invoice was issued (:reason).',
     'console_final_issued' => 'Issued Fakturoid final invoice :number (id :id) for the tax documents :documents.',
     'console_advances_done' => 'Advances: :due due alert(s), :overdue overdue alert(s), :taxdocs tax document(s) queued, :reread proforma(s) read again.',
+    'console_advances_late_options' => 'Give the Fakturoid payment id and the reason: --issue-late=<payment id> --reason="…".',
+    'console_advances_late_refused' => 'The tax document was not queued (:reason).',
+    'console_advances_late_queued' => 'The tax document of payment :payment is queued; it is issued once although its deadline has passed.',
 
     'line_shipping' => 'Shipping',
     'line_discount' => 'Discount',

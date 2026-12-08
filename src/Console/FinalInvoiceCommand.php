@@ -19,7 +19,7 @@ use Illuminate\Console\Command;
 /**
  * Issues the final invoice of one order by hand (spec §11.4, `advance.final_trigger = manual`, or any time): the
  * order's tax-document proforma settled by its tax documents, on the connection of the proforma. The date of taxable
- * supply is required; it is never taken from today (LB-CZ-VAT-DUZP). Safe to run again: an issued final invoice is found by its
+ * supply is required; it is never taken from today (LB-CZ-VAT-21). Safe to run again: an issued final invoice is found by its
  * reference, its custom_id or the tax documents it settles.
  */
 class FinalInvoiceCommand extends Command

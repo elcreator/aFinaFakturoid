@@ -38,9 +38,10 @@ package that are not listed here will be covered by a later backfill.
 - **Version relied on:** consolidated text in force in 2026
 - **Checked:** 2026-12-08
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235
-- **Used in:** `Advances::DEADLINES['CZ']`, `Advances::dueOn()`, `Advances::deadline()`,
-  `advance.document_deadlines` (config), `AdvanceDeadlines` (DUE and OVERDUE alerts), README "Tax documents",
-  `docs/fakturoid-api-notes.md` (deadline of a tax document)
+- **Used in:** `Advances::DEADLINES['CZ']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
+  `advance.document_deadlines` (config), `AdvanceDeadlines` (DUE and OVERDUE alerts, no retry after the deadline),
+  `TaxDocumentJob` (never issues after the deadline), `fakturoid:advances --issue-late`, README "Tax documents" and
+  "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
 
 ### LB-CZ-VAT-20A-2: VAT on a payment received before the supply
 
@@ -83,31 +84,43 @@ package that are not listed here will be covered by a later backfill.
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235
 - **Used in:** nothing. The built-in Czech rule is the domestic one (LB-CZ-VAT-28-8).
 
-### LB-CZ-VAT-DUZP: date of taxable supply of the final invoice (unverified)
+### LB-CZ-VAT-21: date of taxable supply of the final invoice
 
 - **Jurisdiction:** CZ
 - **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty (ZDPH)
-- **Provision:** candidate § 21 (unverified; the ID names no paragraph, so it stays when this is verified)
-- **Summary:** the taxable supply happens on the day the goods are delivered or the service is provided, not on the
-  day an invoice is issued. The final invoice that settles the tax documents therefore carries the day of supply
-  given by its trigger and is refused when that day is unknown. It is never taken from today.
-- **Version relied on:** as in force on 2026-12-08 (not checked)
-- **Checked:** not yet
+- **Provision:** § 21 odst. 1, 3, 7 and 8
+- **Quote and summary:**
+  - Goods, § 21 odst. 1: the supply is made „dnem dodání tohoto zboží“.
+  - Services, § 21 odst. 3: „dnem jejího poskytnutí“ or „dnem vystavení daňového dokladu“, whichever is
+    earlier. A document for a received payment does not count here.
+  - Partial supplies, § 21 odst. 7: „dnem uvedeným ve smlouvě“.
+  - Supplies lasting over 12 months, § 21 odst. 8: in some cases the last day of each calendar year after the one in
+    which the supply began, with exceptions. It does not set every subscription's date at year end.
+- **Effect in the package:** the final invoice that settles the tax documents carries the day of supply its trigger
+  gives (the supply event's day, the operator's `--supplied-on`, or the last payment's day) and is refused when that
+  day is unknown. It is never taken from today. A payment is not a supply: its own tax document follows
+  LB-CZ-VAT-20A-2.
+- **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
+- **Checked:** 2026-12-08
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235
 - **Used in:** `FinalInvoices::settle()` (`TAXABLE_DATE_UNKNOWN`), `fakturoid:final-invoice --supplied-on`,
   `InvoiceDelivery` (`on_status`, the event's day), `ProformaExporter::finalDraft()`
 
-### LB-CZ-VAT-RATES: Czech VAT rates (unverified)
+### LB-CZ-VAT-RATES: Czech VAT rates
 
 - **Jurisdiction:** CZ
-- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty (ZDPH), as amended by zákon č. 349/2023 Sb.
-- **Provision:** candidate § 47 (unverified)
-- **Summary:** the basic rate is 21 % and the single reduced rate is 12 % from 2024-01-01. 0 % stands for exempt
-  or reverse-charge lines.
-- **Version relied on:** in force from 2024-01-01 (not checked)
-- **Checked:** not yet
-- **Source:** https://e-sbirka.gov.cz/sb/2004/235
-- **Used in:** `tax.allowed_rates.CZ` (config)
+- **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty (ZDPH)
+- **Provision:** § 47 odst. 1
+- **Quote:** „základní sazba daně ve výši 21 %“ and „snížená sazba daně ve výši 12 %“
+- **Change relied on:** zákon č. 349/2023 Sb., část 36, čl. LX, body 5–6, in force from 2024-01-01, turned the
+  15 % reduced rate into 12 % and abolished the second reduced rate of 10 %. A historical transaction may still fall
+  under earlier rules by the transitional provisions; a site that needs 10 % for such a document sets it itself.
+- **Effect in the package:** `tax.allowed_rates.CZ` is exactly `0`, `12` and `21`. `0` stands for exempt or
+  reverse-charge lines.
+- **Version relied on:** consolidated text in force in 2026
+- **Checked:** 2026-12-08
+- **Source:** https://e-sbirka.gov.cz/sb/2004/235; https://www.zakonyprolidi.cz/cs/2023-349#cast36
+- **Used in:** `tax.allowed_rates.CZ` (config), `ConfigTest`
 
 ## Slovakia
 
@@ -142,9 +155,12 @@ package that are not listed here will be covered by a later backfill.
 - **Version relied on:** consolidated text in force from 2026-01-01 (§ 73 as rewritten by zákon č. 102/2024 Z. z.)
 - **Checked:** 2026-12-08
 - **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf
-- **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`,
-  `advance.document_deadlines` (config), `AdvanceDeadlines`, README "Tax documents",
-  `docs/fakturoid-api-notes.md` (deadline of a tax document)
+- **From 2027-01-01:** the consolidated text in force from 2027-01-01 adds § 85o ods. 6 for mandatory domestic
+  e-invoices: generally 15 days from the supply or from receipt of an advance, with a separate rule for summary
+  invoices in ods. 7. It is not applied yet; see the owner questions.
+- **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
+  `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
+  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
 
 ### LB-SK-VAT-19-4: VAT on a payment received before the supply (information)
 
@@ -182,24 +198,39 @@ package that are not listed here will be covered by a later backfill.
 - **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf
 - **Used in:** nothing. The built-in Slovak rule is the domestic one (LB-SK-VAT-73-1B).
 
-### LB-SK-VAT-RATES: Slovak VAT rates (unverified)
+### LB-SK-VAT-RATES: Slovak VAT rates
 
 - **Jurisdiction:** SK
-- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty, as amended by zákon č. 278/2024 Z. z.
-- **Provision:** candidate § 27 (unverified)
-- **Summary:** the basic rate is 23 % and the reduced rates are 19 % and 5 % from 2025-01-01. 0 % stands for
-  exempt or reverse-charge lines.
-- **Version relied on:** in force from 2025-01-01 (not checked)
-- **Checked:** not yet
-- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf
+- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty
+- **Provision:** § 27 ods. 1 (basic rate 23 %), ods. 2 (reduced rate 19 %), ods. 3 (reduced rate 5 %)
+- **Change relied on:** the 23 % basic rate comes from zákon č. 278/2024 Z. z., čl. VII, in force from 2025-01-01.
+  The consolidated text in force from 2027-01-01 keeps the same rates.
+- **Effect in the package:** `tax.allowed_rates.SK` is `0`, `5`, `19` and `23`. `0` stands for exempt or
+  reverse-charge lines.
+- **Version relied on:** consolidated texts in force from 2026-01-01 and from 2027-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf;
+  https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html
 - **Used in:** `tax.allowed_rates.SK` (config)
+
+### LB-SK-VAT-19-2: date of supply of a service (information)
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty
+- **Provision:** § 19 ods. 2; repeated and partial supplies § 19 ods. 3
+- **Quote and summary:** „Daňová povinnosť vzniká dňom dodania služby“. A partial or repeated supply is generally
+  treated as delivered „najneskôr posledným dňom obdobia“ to which its payment relates, with exceptions for periods
+  over 12 months. An advance triggers VAT on receipt separately (LB-SK-VAT-19-4).
+- **Version relied on:** consolidated text in force in 2026
+- **Checked:** 2026-12-08
+- **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf
+- **Used in:** nothing yet. A Slovak final invoice takes its date of supply from the same triggers as a Czech one.
 
 ## Owner questions
 
-1. LB-CZ-VAT-DUZP: confirm the provision for the date of taxable supply of the final invoice.
-2. LB-CZ-VAT-RATES: confirm § 47 ZDPH. `tax.allowed_rates.CZ` still lists `10`, which the 2024 change removed.
-   Should it stay, for documents dated before 2024, or go?
-3. LB-SK-VAT-RATES: confirm § 27 of zákon č. 222/2004 Z. z. and the rates from 2025-01-01.
-4. Slovakia: should a Slovak VAT payer get a default advance scenario (LB-SK-VAT-19-4)? Until then Slovak
+1. LB-SK-VAT-73-1B: from 2027-01-01, § 85o ods. 6 gives mandatory domestic e-invoices 15 days from receipt of an
+   advance, apparently without the month-end alternative. Should the built-in Slovak rule become plain 15 days from
+   that date (a dated rule), or does § 73 ods. 1 písm. b) still apply to these tax documents?
+2. Slovakia: should a Slovak VAT payer get a default advance scenario (LB-SK-VAT-19-4)? Until then Slovak
    accounts issue no proformas under a VAT payer's default; the deadline rule above applies once a scenario is set.
-5. LB-SK-VAT-73-1B: who switches the rule to 10 days on 2030-07-01? A dated rule in code, or an owner card then?
+3. LB-SK-VAT-73-1B: who switches the rule to 10 days on 2030-07-01? A dated rule in code, or an owner card then?

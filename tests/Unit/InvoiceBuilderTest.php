@@ -251,7 +251,7 @@ it('refuses what it cannot decide, with a code and a remedy, sending nothing', f
         'slug' => FakeFakturoid::ACCOUNT,
         'order' => fakturoidOrder(['lines' => [fakturoidLine(['taxRate' => '20'])]]),
         'code' => 'INVALID_VAT_RATE',
-        'message' => '0, 10, 12, 21',
+        'message' => '0, 12, 21',
     ]],
     'a Czech rate on a Slovak VAT payer' => [fn () => [
         'slug' => FakeFakturoid::SK_ACCOUNT,
@@ -367,7 +367,9 @@ it('refuses what it cannot decide, with a code and a remedy, sending nothing', f
 
 it('takes a line rate from the code mapping, then the rate mapping, then the shop, then the wildcard', function () {
     $rate = function (array $line, array $mappings) {
-        $draft = ($this->build)(FakeFakturoid::ACCOUNT, fakturoidOrder(['total' => 0, 'lines' => [fakturoidLine(['unit' => 0] + $line)]]), [], $mappings);
+        // 10 % (abolished in 2024, LB-CZ-VAT-RATES) is allowed here by the site, only to keep the wildcard's value distinct.
+        $draft = ($this->build)(FakeFakturoid::ACCOUNT, fakturoidOrder(['total' => 0, 'lines' => [fakturoidLine(['unit' => 0] + $line)]]),
+            ['tax' => ['allowed_rates' => ['CZ' => ['0', '10', '12', '21']]]], $mappings);
 
         return $draft->payload['lines'][0]['vat_rate'];
     };

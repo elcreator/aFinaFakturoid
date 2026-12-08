@@ -291,9 +291,10 @@ it('adds the FK08 tracking of advances, a deadline that may be unknown, harmless
     $row = DB::table('fakturoid_advances')->first();
     $tracking()->down();
 
-    expect($columns)->toContain('origin', 'scenario', 'ledger_kind', 'capture_status', 'hold_reason', 'hold_review_id', 'held_fingerprint', 'accepted_fingerprint', 'business_buyer', 'alerted')
+    expect($columns)->toContain('origin', 'scenario', 'ledger_kind', 'capture_status', 'hold_reason', 'hold_review_id', 'held_fingerprint', 'accepted_fingerprint', 'business_buyer', 'alerted', 'late_issue_at')
         ->and($row->origin)->toBe('bank')
         ->and($row->business_buyer)->toBeNull()
+        ->and($row->late_issue_at)->toBeNull()
         ->and($row->due_on)->toBeNull()
         ->and(Schema::hasColumn('fakturoid_advances', 'origin'))->toBeFalse()
         ->and(Schema::hasColumn('fakturoid_advances', 'business_buyer'))->toBeFalse();

@@ -141,6 +141,14 @@ All notable changes to this package are recorded here. The format follows
   of each rule is in `docs/legal-basis.md`. `advance.document_days`, added earlier in this release, is removed
   and ignored: set `advance.document_deadlines`, e.g. `['CZ' => ['days' => 10]]`, instead.
 - Dates read from Fakturoid and given to commands are checked as real calendar days (`2026-02-30` is refused).
+- No tax document is issued automatically after its deadline: the job checks it again right before the POST, the row
+  is overdue with `ADVANCE_DOCUMENT_OVERDUE`, and `fakturoid:advances --issue-late=<payment id> --reason=…` issues it
+  once (column `late_issue_at`).
+- The final invoice waits on a review while a payment differs from its capture or a `PAYMENT_CHANGED` /
+  `PAYMENT_REMOVED` is open; a final invoice found after a lost answer is compared with the tax documents sent.
+- The poller's index queues a fresh read of a proforma whose payment amount or day changed or whose captured payment
+  is gone, and does not mark it synced before that read.
+- `tax.allowed_rates.CZ` is `0`, `12` and `21`: the 10 % rate was abolished on 2024-01-01 (LB-CZ-VAT-RATES).
 - A captured bank payment is never bound to a payment intent or adopted by a gateway capture.
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
   `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and

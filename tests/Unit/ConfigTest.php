@@ -18,7 +18,7 @@ it('ships the §21 defaults', function () {
         ->and($config['orders'])->toBe(['cancelled_statuses' => [], 'commerce_source' => null])
         ->and($config['subjects'])->toBe(['mode' => 'per_customer', 'catch_all_subject_id' => null, 'update' => 'never', 'ares' => 'inherit', 'country_map' => []])
         ->and($config['items'])->toBe(['mode' => 'adhoc', 'require_inventory' => false, 'unit_name' => 'ks', 'discount_line_name' => ['en' => 'Discount']])
-        ->and($config['tax'])->toBe(['allowed_rates' => ['CZ' => ['0', '10', '12', '21'], 'SK' => ['0', '5', '19', '23']], 'prices_include_tax_default' => null])
+        ->and($config['tax'])->toBe(['allowed_rates' => ['CZ' => ['0', '12', '21'], 'SK' => ['0', '5', '19', '23']], 'prices_include_tax_default' => null])
         ->and($config['rounding'])->toBe(['tolerance_minor' => 1, 'tolerance_max_minor' => 5, 'line_name' => ['en' => 'Rounding']])
         ->and($config['currency'])->toBe(['rate_source' => 'none', 'fixed' => []])
         ->and($config['invoice'])->toBe(['trigger' => 'on_payment', 'taxable_date' => 'payment_date', 'supply_statuses' => [], 'due_days' => 14,
