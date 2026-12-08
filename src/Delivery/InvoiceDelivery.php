@@ -60,6 +60,10 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'fakturoid_capture']);
             }
 
+            if ($captures === []) {
+                return DeliveryOutcome::succeeded(['skipped' => 'no_order']);
+            }
+
             $receipts = [];
 
             foreach ($captures as $capture) {

@@ -325,12 +325,29 @@ it('refuses without an order port, and without the payment fields the allowlist 
     $missing = fakturoidCatch(fn () => $noPort->read($this->s['connection'], '1001'));
     $event = fakturoidCaptured();
     $narrow = new \Elcreator\aFina\Events\IntegrationEvent($event->event_id, $event->event_type, 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
-        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, array_diff_key($event->payload, ['allocations' => 1]));
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, array_diff_key($event->payload, ['provider' => 1]));
 
     $outcome = $this->s['delivery']->payment($this->s['connection']->id(), $narrow);
 
     expect($missing->errorCode)->toBe('ORDER_SOURCE_MISSING')
         ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'minimisation_policy_missing']);
+});
+
+it('refuses a capture in another currency than the order at once instead of waiting for coverage', function () {
+    ($this->order)();
+
+    $outcome = ($this->deliver)(['currency' => 'EUR', 'amount' => 484]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([\Elcreator\aFina\Delivery\DeliveryOutcome::PERMANENT, 'currency_mismatch'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('acknowledges a payment of no order, whose empty allocations the view may drop', function () {
+    $event = fakturoidCaptured();
+    $bare = new \Elcreator\aFina\Events\IntegrationEvent($event->event_id, $event->event_type, 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, array_diff_key($event->payload, ['allocations' => 1]));
+
+    expect($this->s['delivery']->payment($this->s['connection']->id(), $bare)->receipt)->toBe(['skipped' => 'no_order']);
 });
 
 it('acknowledges allocations of another order source without reading the order', function () {

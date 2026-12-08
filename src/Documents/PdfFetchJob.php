@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Documents;
 
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Documents\DocumentQueries;
@@ -69,18 +70,24 @@ final class PdfFetchJob implements JobHandlerInterface
 
             return JobOutcome::permanent($e->getMessage());
         } catch (FakturoidException $e) {
-            return $runtime->attempt() >= $request->retryPolicy->maxAttempts
-                ? JobOutcome::permanent($e->getMessage())
+            return $this->giveUp($request, $runtime) ? $this->notReady($connection, $number, $invoiceId, $document->id, $subjectKey, $runtime, $e->getMessage())
                 : JobOutcome::retry($e->getMessage());
         }
 
-        if ($runtime->attempt() >= $request->retryPolicy->maxAttempts) {
-            $this->reviews->settle(new ReviewRequired(ReviewRequired::PDF_NOT_READY, "Fakturoid has not rendered the PDF of invoice {$number} after {$runtime->attempt()} attempts; the K44 document has no file.",
-                $subjectKey, ['invoice_id' => $invoiceId, 'document_id' => $document->id]), $connection);
+        return $this->giveUp($request, $runtime) ? $this->notReady($connection, $number, $invoiceId, $document->id, $subjectKey, $runtime, 'The PDF is still not rendered.')
+            : JobOutcome::retry('Fakturoid is still rendering the PDF.');
+    }
 
-            return JobOutcome::permanent('The PDF is still not rendered.');
-        }
+    private function giveUp(JobRequest $request, JobRuntime $runtime): bool
+    {
+        return $runtime->attempt() >= $request->retryPolicy->maxAttempts;
+    }
 
-        return JobOutcome::retry('Fakturoid is still rendering the PDF.');
+    private function notReady(Connection $connection, string $number, int $invoiceId, string $documentId, string $subjectKey, JobRuntime $runtime, string $reason): JobOutcome
+    {
+        $this->reviews->settle(new ReviewRequired(ReviewRequired::PDF_NOT_READY, "Fakturoid has not served the PDF of invoice {$number} after {$runtime->attempt()} attempts; the K44 document has no file.",
+            $subjectKey, ['invoice_id' => $invoiceId, 'document_id' => $documentId]), $connection);
+
+        return JobOutcome::permanent($reason);
     }
 }

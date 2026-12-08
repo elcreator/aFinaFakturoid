@@ -138,3 +138,16 @@ it('records the exchange rate printed on a foreign-currency invoice, dated by it
     expect($totals->total->currency)->toBe('EUR')
         ->and($totals->exchangeRate)->toBe(['rate' => '25.10', 'source' => 'fakturoid_invoice', 'date' => '2026-12-08']);
 });
+
+it('raises PDF_NOT_READY when the last attempt fails with an error, and retries such an error before', function () {
+    $this->fake->inject(Fault::pdfNotReady(), 'GET', 'accounts/*/invoices/*/download.pdf', 4);
+    ($this->issue)();
+    $this->fake->inject(Fault::serverError(503), 'GET', 'accounts/*/invoices/*/download.pdf', 50);
+
+    $early = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(1));
+    $last = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(DocumentRecorder::JOB_ATTEMPTS));
+
+    expect($early->kind ?? null)->toBe('retry')
+        ->and($last->kind ?? null)->toBe('permanent')
+        ->and($this->s['reviews']->findOpen($this->s['connection']->id(), 'PDF_NOT_READY', 'order:shop:1001'))->not->toBeNull();
+});

@@ -102,3 +102,21 @@ it('wakes a parked deposit when the final payment\'s invoice is recorded, and po
         ->and(array_map(fn ($p) => [$p['paid_on'], $p['amount']], $invoice['payments']))->toBe([['2026-12-08', 100.0], ['2026-12-05', 21.0]])
         ->and($invoice['status'])->toBe('paid');
 });
+
+it('takes captures that carry a gateway connection id, and acknowledges a payment of no order', function () {
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $gateway = '0192a4f0-7c1e-7d3a-9b1e-0000000000ff';
+
+    $this->s['publisher']->publish(PaymentEvents::captured('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa', '2026-12-08T09:30:00.000Z', new Money(12100, 'CZK'), 'final', 'card',
+        'ch_1', 'live', [new PaymentAllocation('shop', '1001', 12100)], [], 'card', 'fact-1', [], false, ['captured_at' => '2026-12-08T09:30:00.000Z'], $gateway));
+    $this->s['publisher']->publish(PaymentEvents::captured('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000cccc', '2026-12-08T09:31:00.000Z', new Money(500, 'CZK'), 'final', 'card',
+        'ch_2', 'live', [], [], 'card', 'fact-2', [], false, [], $gateway));
+    (new DeliveryWorker($this->s['subscriptions'], new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+
+    expect(DB::table('afina_deliveries')->pluck('status')->all())->toBe(['succeeded', 'succeeded'])
+        ->and(DB::table('afina_deliveries')->pluck('remote_receipt')->map(fn ($r) => json_decode((string) $r, true))->filter(fn ($r) => isset($r['skipped']))->values()->all())
+        ->toBe([['skipped' => 'no_order']])
+        ->and($this->fake->records('invoices'))->toHaveCount(1);
+});

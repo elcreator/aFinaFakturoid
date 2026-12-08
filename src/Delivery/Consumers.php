@@ -24,7 +24,8 @@ use Illuminate\Contracts\Config\Repository;
 final class Consumers
 {
     public const PAYMENTS_ALLOW = [
-        '/allocations/*/commerce_source', '/allocations/*/order_local_id', '/allocations/*/amount_minor', '/amount_minor', '/currency',
+        // Whole, so an empty list (a payment of no order) stays in the view; its members name no person.
+        '/allocations', '/amount_minor', '/currency',
         '/ledger_kind', '/method_code', '/provider', '/provider_ref', '/fact_id', '/captured_at', '/payment_id', '/environment',
     ];
     public const ORDERS_ALLOW = ['/status', '/payment_status', '/environment', '/deleted'];

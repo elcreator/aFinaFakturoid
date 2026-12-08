@@ -301,7 +301,8 @@ each line's rate; an added line only at a rate the invoice already has, or 0 und
 
 Each Fakturoid connection that is not disabled has a consumer of aFina's payment events,
 `afinafakturoid/<connection>/payments.v1`, and under the `on_status` trigger one of order events,
-`…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id. The
+`…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id
+(`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order is acknowledged and skipped. The
 order itself is always read through aFina's order port, never from the event.
 
 - **Trigger** (`invoice.trigger`): `on_payment` (default) issues the invoice when a capture by another provider than
@@ -322,10 +323,11 @@ order itself is always read through aFina's order port, never from the event.
 - **Loops.** The package ignores its own events and captures whose provider is Fakturoid (those come from
   Fakturoid's side), and issues no invoice for an order that has a Fakturoid proforma (review `PROFORMA_OPEN`).
 - **Legal record.** The invoice is recorded in aFina's legal documents with what Fakturoid issued: number, number
-  format, dates in `fakturoid.timezone`, Fakturoid's totals, the order and every payment as links. Its PDF is stored
-  as issued, before any payment, as the legal original; for a Slovak account and a company buyer it is kept as a
-  visual copy, since Peppol may make the UBL the original. Fakturoid renders the PDF a moment after issuing; until
-  then the job `fakturoid.pdf` asks again, and raises the review `PDF_NOT_READY` if it never comes.
+  format, dates in `fakturoid.timezone`, Fakturoid's totals, the order and every payment as links. Its PDF is
+  fetched right after issuing, before any payment is posted, and kept as the legal original; for a Slovak account
+  and a company buyer it is kept as a visual copy, since Peppol may make the UBL the original. While Fakturoid is
+  still rendering it, the job `fakturoid.pdf` asks again later (by then a payment may be on the invoice) and raises
+  the review `PDF_NOT_READY` if it never comes.
 - A refused order (deleted, cancelled per `orders.cancelled_statuses`, unknown, another environment) fails its
   delivery with a remedy. When Fakturoid's total differs from the order's (its VAT rounding), the delivery's receipt
   shows `drift_minor`; the issued invoice is never changed.

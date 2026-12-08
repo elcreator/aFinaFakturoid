@@ -46,10 +46,15 @@ final readonly class Capture
      */
     public static function fromEvent(IntegrationEvent $event): array
     {
-        foreach (['provider', 'currency', 'amount_minor', 'allocations'] as $member) {
+        // Members every capture has; an empty `allocations` (a payment of no order) may be dropped from the view.
+        foreach (['provider', 'currency', 'amount_minor', 'ledger_kind'] as $member) {
             if (!array_key_exists($member, $event->payload)) {
                 throw new OrderRefused(OrderRefused::MINIMISATION_POLICY_MISSING, "The consumer's view of the payment lacks {$member}; its minimisation policy is narrower than the package needs.");
             }
+        }
+
+        if (!array_key_exists('allocations', $event->payload)) {
+            return [];
         }
 
         $fact = PaymentFact::fromEvent($event, lenient: true);

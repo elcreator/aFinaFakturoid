@@ -69,7 +69,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | A lost payment | Found on the invoice's `payments[]` by amount and `paid_on`, created no earlier than 60 s before the operation was recorded, bound to no other intent of the invoice | Payments carry no reference of ours; `created_at` on a payment is assumed (the fake sends it) |
 | 403 on a paid invoice | A payment of the same amount and date on the invoice is adopted; otherwise the review `ALREADY_PAID` | A.20; the body value `already_paid` is assumed (see 403 values above) |
 | `mark_document_as_paid` | Never sent: Fakturoid is assumed to mark the invoice paid when the payments cover it | A.20 implies it |
-| PDF as issued | Fetched once, right after the invoice is created and before any payment is posted; later only by the job `fakturoid.pdf` | Whether a payment changes the PDF is not documented (switch `pdf_marks_paid`) |
+| PDF as issued | Fetched once, right after the invoice is created and before any payment is posted; after a 204, or for a document recorded earlier, only by the job `fakturoid.pdf`, which may run after a payment and then keeps whatever Fakturoid serves as the original | Whether a payment changes the PDF is not documented (switch `pdf_marks_paid`) |
 | `exchange_rate` in the answer | Recorded in K44 as printed, source `fakturoid_invoice`, dated by `taxable_fulfillment_due` (else `issued_on`) | A fixed rate has no date of its own; K44 requires one |
 
 ## Assumptions of the connection (FK02)
