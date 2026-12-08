@@ -70,7 +70,7 @@ final class InvoiceIssuer
      */
     public function issue(Connection $connection, OrderSnapshot $order, InvoiceDraft $draft, FakturoidClient $client, ?\Closure $guard = null): IssuedInvoice
     {
-        $key = self::key('afinafakturoid/' . $connection->id() . '/invoice.create/order-' . $order->source . '-' . $order->localId);
+        $key = self::invoiceKey($connection, $order);
         $intent = $this->intents->open($connection, $order, self::INVOICE, $key, (string) $draft->payload['custom_id']);
 
         return $this->create($connection, $order, $draft->payload, $client, $intent, ['total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency], $guard);
@@ -188,9 +188,21 @@ final class InvoiceIssuer
     }
 
     /** Lowercase ASCII up to 191 bytes; a longer key keeps its readable start and a hash (spec §18.1). */
+    /** The operation key of the order's invoice (the same since FK05, so creates recorded before the intents match). */
+    public static function invoiceKey(Connection $connection, OrderSnapshot $order): string
+    {
+        return self::key('afinafakturoid/' . $connection->id() . '/invoice.create/order-' . $order->source . '-' . $order->localId);
+    }
+
     public static function key(string $key): string
     {
         return strlen($key) <= 191 ? $key : substr($key, 0, 191 - 35) . '/h-' . substr(hash('sha256', $key), 0, 32);
+    }
+
+    /** @return list<array<string, mixed>> documents of the type in Fakturoid carrying the custom_id */
+    public function documents(FakturoidClient $client, string $customId, string $type): array
+    {
+        return $this->lookup($client, $customId, $type);
     }
 
     /** @return list<array<string, mixed>> documents of the type carrying the custom_id (an invoice: also one without a type) */

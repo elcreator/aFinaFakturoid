@@ -426,6 +426,38 @@ it('refuses the proforma under the order lock when an invoice was sent between t
         ->and(($this->posts)())->toBe(0);
 });
 
+it('refuses the proforma when an invoice created before the intents (FK05) left no intent row, found in Fakturoid, and sends nothing', function () {
+    $order = ($this->order)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
+    // As FK05 left it: the create in doubt, no intent row.
+    DB::table(IssueIntents::TABLE)->delete();
+    $posts = ($this->posts)();
+
+    $manual = fakturoidCatch(fn () => ($this->issue)());
+    $console = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'console'));
+
+    expect([$manual?->errorCode, $console?->errorCode])->toBe([OrderRefused::ORDER_INVOICED, OrderRefused::ORDER_INVOICED])
+        ->and(($this->posts)())->toBe($posts)
+        ->and(($this->proformas)())->toBe([])
+        ->and(DB::table(IssueIntents::TABLE)->whereNotNull('sent_at')->count())->toBe(0);
+});
+
+it('issues the proforma when an invoice create from before the intents never reached Fakturoid, and then refuses that invoice', function () {
+    $order = ($this->order)();
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
+    DB::table(IssueIntents::TABLE)->delete();
+
+    $proforma = ($this->issue)();
+    fakturoidTravel($this->fake, 400);
+    $invoice = fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
+
+    expect($proforma['proforma_id'])->toBeInt()
+        ->and($invoice?->errorCode)->toBe(ReviewRequired::PROFORMA_OPEN)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))->toBe([]);
+});
+
 // ---- Routing ----------------------------------------------------------------------------------------------------
 
 it('leaves an order pinned to another connection to it, and pins the order before the create', function () {

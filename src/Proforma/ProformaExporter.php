@@ -610,7 +610,14 @@ final class ProformaExporter
                         throw self::collision($order, $symbol, [], count($held));
                     }
                 },
-                static function () use ($client, $order, $intent, $symbol): void {
+                function () use ($connection, $client, $order, $intent, $symbol): void {
+                    // An invoice create from before the intents (FK05) left no row to check: the invoice is looked for
+                    // in Fakturoid by its custom_id (KR-44: the kernel's operations cannot be read by key).
+                    if ($this->intents->find($connection->id(), InvoiceIssuer::invoiceKey($connection, $order)) === null
+                        && $this->issuer->documents($client, CustomIds::order((string) $this->settings->get(null, 'site', 'default'), $order), InvoiceIssuer::INVOICE) !== []) {
+                        throw self::invoiced($order);
+                    }
+
                     if ($symbol !== null && ($hits = VariableSymbol::collisions($client, $symbol, $intent->customId)) !== []) {
                         throw self::collision($order, $symbol, $hits, 0);
                     }
@@ -786,7 +793,6 @@ final class ProformaExporter
             || $this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::INVOICE, $db);
     }
 
-    /** The intent of the order's proforma of the connection that may exist. */
     /** findRecoverable() for the connection: null when the intent found is another connection's. */
     private function intentOf(Connection $connection, string $orderSource, string $orderLocalId): ?IssueIntent
     {
