@@ -16,7 +16,7 @@ final class Redactor
     public const MASK = SecretMask::MASK;
 
     /** Keys masked at any depth, compared case-insensitively. */
-    public const KEYS = ['authorization', 'access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'password'];
+    public const KEYS = ['authorization', 'access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'webhook_token_next', 'password'];
 
     private const EMAIL = '~[\w.+\-]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+~i';
 

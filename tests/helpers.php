@@ -657,3 +657,56 @@ function fakturoidFinancePayment(int $captured, string $id, string $provider = '
     return new \Elcreator\aFina\Finance\Payments\PaymentRecord($id, '', $provider, 'live', FAKTUROID_TEST_SOURCE, 'order', $orderId, $captured, $currency,
         $refunded > 0 ? 'partially_refunded' : 'captured', $captured, $refunded, null);
 }
+
+// ---- Inbound (FK06) ------------------------------------------------------------------------------------------
+
+/**
+ * fakturoidExport() plus the inbound side: targets, queue, states, sync, jobs (registered), poller, webhooks and the
+ * kernel's webhook intake (synchronous handoff) with the package's verifier and processor, and a job worker.
+ */
+function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], string $slug = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT): array
+{
+    $s = fakturoidExport($fake, $package, $slug);
+    $s['targets'] = new \Elcreator\aFinaFakturoid\Inbound\InboundTargets($s['references']);
+    $s['inboundQueue'] = new \Elcreator\aFinaFakturoid\Inbound\InboundQueue($s['queue']);
+    $s['states'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentStates();
+    $s['sync'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentSync($s['registry'], $s['queries'], $s['intents'], $s['reviews'], $s['states'], $s['clock'], $s['settings']);
+    $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync']);
+    $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
+    $s['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock']);
+    $s['pollJob'] = new \Elcreator\aFinaFakturoid\Inbound\PollJob($s['repo'], $s['poller']);
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE, $s['inboundJob']);
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE, $s['pollJob']);
+    $s['webhooks'] = new \Elcreator\aFinaFakturoid\Inbound\Webhooks($s['repo'], $s['clients'], $s['clock']);
+    $s['verifier'] = new \Elcreator\aFinaFakturoid\Inbound\WebhookVerifier($s['repo']);
+    $s['processor'] = new \Elcreator\aFinaFakturoid\Inbound\WebhookProcessor($s['targets'], $s['inboundQueue']);
+    $s['webhookRegistry'] = new \Elcreator\aFina\Webhooks\WebhookRegistry();
+    $s['webhookRegistry']->register('fakturoid', $s['verifier'], $s['processor']);
+    $s['receipts'] = new \Elcreator\aFina\Webhooks\WebhookReceipts();
+    $s['intake'] = new \Elcreator\aFina\Webhooks\ConnectorWebhookIntake($s['repo'], $s['webhookRegistry'], $s['receipts'],
+        new \Elcreator\aFina\Webhooks\SynchronousWebhookHandoff($s['webhookRegistry'], $s['receipts']));
+    $s['worker'] = new \Elcreator\aFina\Jobs\JobWorker($s['jobs'], new \Elcreator\aFina\Delivery\Heartbeat(), random: static fn (int $min, int $max) => $min);
+
+    return $s;
+}
+
+/** Sends one fake delivery to the kernel's intake, as Fakturoid would POST it. */
+function fakturoidPost(array $s, array $delivery): \Elcreator\aFina\Webhooks\WebhookResponse
+{
+    $headers = array_change_key_case((array) $delivery['headers'], CASE_LOWER);
+
+    return $s['intake']->handle(basename((string) $delivery['url']), new \Elcreator\aFina\Webhooks\WebhookRequest((string) $delivery['body'], $headers));
+}
+
+/** @return list<\Elcreator\aFina\Webhooks\WebhookResponse> every pending delivery of the fake, sent and removed */
+function fakturoidPump(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $s): array
+{
+    return array_map(static fn (array $d) => fakturoidPost($s, $d), $fake->webhooks()->take());
+}
+
+/** Runs due jobs of the kernel queue until none is left (bounded). */
+function fakturoidWork(array $s, int $rounds = 5): void
+{
+    for ($i = 0; $i < $rounds && $s['worker']->run(50)->claimed > 0; $i++) {
+    }
+}

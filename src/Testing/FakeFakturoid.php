@@ -63,15 +63,28 @@ final class FakeFakturoid
         // Whether the PDF of a paid invoice shows the payment. On: its bytes differ once the invoice is paid; off: the
         // PDF stays as issued.
         'pdf_marks_paid' => false,
+        // A.26: whether a retried webhook delivery keeps its Idempotency-Key. On: each retry carries a new key.
+        'webhook_retry_new_key' => false,
+        // A.28: whether events name their invoice. On: events carry no `related_objects`.
+        'events_omit_related_objects' => false,
+        // Whether the invoice index carries `payments`. On: list rows have no `payments`; only the detail does.
+        'index_omits_payments' => false,
+        // Whether a payment moves the invoice's `updated_at`. On: it does not, so `updated_since` misses payments.
+        'payments_keep_updated_at' => false,
+        // A.25: webhooks of an OAuth app need Fakturoid's approval. On: the app is not approved (403 `forbidden`, an
+        // assumed body).
+        'webhooks_unapproved' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */
     public const FX_RATES = ['CZK' => ['EUR' => '25.0', 'USD' => '23.0'], 'EUR' => ['CZK' => '0.04', 'USD' => '0.92']];
 
     /** Request keys the journal masks at any depth. */
-    private const SECRET_KEYS = ['access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'password', 'code'];
+    private const SECRET_KEYS = ['access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'webhook_token_next', 'password', 'code'];
 
     private FakeState $state;
+
+    private ?FakeWebhooks $webhooks = null;
 
     /** @var list<array{method: string, regex: string, handler: callable}> */
     private array $routes = [];
@@ -83,6 +96,19 @@ final class FakeFakturoid
     {
         $this->state = $state ?? self::seededState();
         (new FakeApi($this))->register();
+        $this->webhooks()->register();
+    }
+
+    /** Webhook CRUD, events and the outbox of deliveries (FK06). */
+    public function webhooks(): FakeWebhooks
+    {
+        return $this->webhooks ??= new FakeWebhooks($this);
+    }
+
+    /** What the merchant does in Fakturoid's UI: payments by hand, sending, cancelling, editing. */
+    public function merchant(): FakeMerchant
+    {
+        return new FakeMerchant($this);
     }
 
     public static function seeded(): self
@@ -686,6 +712,8 @@ final class FakeFakturoid
                 'numbers' => [],
                 'api_calls_used' => 0,
                 'calls_month' => null,
+                'webhooks' => [],
+                'events' => [],
             ];
         }
 

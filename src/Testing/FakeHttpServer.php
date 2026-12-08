@@ -122,12 +122,39 @@ final class FakeHttpServer
                     return FakeResponse::json(200, ['ok' => true]);
                 case $method === 'GET' && $action === 'records':
                     return FakeResponse::json(200, ['records' => $fake->records((string) ($query['collection'] ?? 'invoices'), (string) ($query['account'] ?? FakeFakturoid::ACCOUNT))]);
+                case $method === 'GET' && $action === 'webhooks/deliveries':
+                    return FakeResponse::json(200, ['deliveries' => array_map(static fn (array $d) => ['headers' => array_diff_key($d['headers'], ['Authorization' => 1])] + $d,
+                        $fake->webhooks()->deliveries())]);
+                case $method === 'POST' && $action === 'webhooks/flush':
+                    return FakeResponse::json(200, ['sent' => $fake->webhooks()->flush(FakeWebhooks::streamSender())]);
+                case $method === 'POST' && $action === 'merchant':
+                    return FakeResponse::json(200, ['ok' => true, 'result' => self::merchant($fake, $input)]);
             }
         } catch (\InvalidArgumentException $e) {
             return FakeResponse::json(400, ['ok' => false, 'error' => $e->getMessage()]);
         }
 
         return FakeResponse::json(404, ['ok' => false, 'error' => 'unknown control action']);
+    }
+
+    /** `{action, invoice_id, account?, amount?, paid_on?, payment_id?, fields?}`: one FakeMerchant action. */
+    private static function merchant(FakeFakturoid $fake, array $input): mixed
+    {
+        $merchant = $fake->merchant();
+        $id = (int) ($input['invoice_id'] ?? 0);
+        $slug = (string) ($input['account'] ?? FakeFakturoid::ACCOUNT);
+
+        return match ((string) ($input['action'] ?? '')) {
+            'pay' => $merchant->pay($id, isset($input['amount']) ? (float) $input['amount'] : null, isset($input['paid_on']) ? (string) $input['paid_on'] : null, $slug),
+            'remove_payment' => $merchant->removePayment($id, (int) ($input['payment_id'] ?? 0), $slug),
+            'send' => $merchant->send($id, $slug),
+            'cancel' => $merchant->cancel($id, $slug),
+            'undo_cancel' => $merchant->undoCancel($id, $slug),
+            'uncollectible' => $merchant->markUncollectible($id, $slug),
+            'edit' => $merchant->edit($id, (array) ($input['fields'] ?? []), $slug),
+            'remove' => $merchant->remove($id, $slug),
+            default => throw new \InvalidArgumentException('Unknown merchant action.'),
+        };
     }
 
     /** @param callable(FakeFakturoid): FakeResponse $work */

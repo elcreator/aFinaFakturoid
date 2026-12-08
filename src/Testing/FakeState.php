@@ -26,7 +26,7 @@ final class FakeState
 
     /**
      * Per account slug: `account`, `bank_accounts`, `number_formats`, `subjects`, `invoices` (with their
-     * `payments`), `numbers`, `api_calls_used` and the fake's `subject_limit`.
+     * `payments`), `numbers`, `api_calls_used`, the fake's `subject_limit`, `webhooks` and `events`.
      *
      * @var array<string, array<string, mixed>>
      */
@@ -43,6 +43,9 @@ final class FakeState
 
     /** @var list<array<string, mixed>> */
     public array $journal = [];
+
+    /** @var list<array<string, mixed>> webhook deliveries not yet sent (FakeWebhooks) */
+    public array $deliveries = [];
 
     public int $sequence = 0;
 

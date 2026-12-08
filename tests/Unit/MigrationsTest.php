@@ -45,6 +45,8 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100004_drop_fakturoid_oauth_states.php',
         '2026_12_08_100005_add_fakturoid_payment_intents_finance_payment.php',
         '2026_12_08_100006_create_fakturoid_locks.php',
+        '2026_12_08_100007_create_fakturoid_documents.php',
+        '2026_12_08_100008_add_fakturoid_payment_intents_sent_at.php',
     ]);
 
     ($this->migration)()->up();
@@ -77,6 +79,26 @@ it('creates the named lock table, harmlessly twice and reversibly', function () 
         ->and(Schema::hasTable('fakturoid_locks'))->toBeFalse();
 });
 
+it('creates the document sync table without buyer data, harmlessly twice and reversibly', function () {
+    $documents = fn () => require fakturoidPath('database/migrations/2026_12_08_100007_create_fakturoid_documents.php');
+
+    $documents()->up();
+    $documents()->up();
+    $columns = Schema::getColumnListing('fakturoid_documents');
+    $row = ['connection_id' => 'c1', 'invoice_id' => 7, 'role' => 'invoice', 'order_local_id' => '813'];
+    DB::table('fakturoid_documents')->insert($row);
+    $duplicate = fn () => DB::table('fakturoid_documents')->insert($row);
+
+    expect($duplicate)->toThrow(QueryException::class);
+
+    $documents()->down();
+
+    expect($columns)->toEqualCanonicalizing([
+        'id', 'connection_id', 'environment', 'invoice_id', 'role', 'order_source', 'order_local_id', 'document_id', 'status', 'content_hash',
+        'paid_on', 'sent_at', 'cancelled_at', 'payments', 'remote_updated_at', 'synced_at', 'checked_at', 'created_at', 'updated_at',
+    ])->and(Schema::hasTable('fakturoid_documents'))->toBeFalse();
+});
+
 it('adds the Finance payment to payment intents, harmlessly twice and reversibly', function () {
     $finance = fn () => require fakturoidPath('database/migrations/2026_12_08_100005_add_fakturoid_payment_intents_finance_payment.php');
     ($this->migration)()->up();
@@ -88,6 +110,20 @@ it('adds the Finance payment to payment intents, harmlessly twice and reversibly
 
     expect($added)->toBeTrue()
         ->and(Schema::hasColumn('fakturoid_payment_intents', 'finance_payment_id'))->toBeFalse();
+});
+
+it('adds the send times to payment intents, harmlessly twice and reversibly', function () {
+    $sent = fn () => require fakturoidPath('database/migrations/2026_12_08_100008_add_fakturoid_payment_intents_sent_at.php');
+    ($this->migration)()->up();
+
+    $sent()->up();
+    $sent()->up();
+    $added = Schema::hasColumn('fakturoid_payment_intents', 'first_sent_at') && Schema::hasColumn('fakturoid_payment_intents', 'sent_at');
+    $sent()->down();
+
+    expect($added)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_payment_intents', 'sent_at'))->toBeFalse()
+        ->and(Schema::hasColumn('fakturoid_payment_intents', 'first_sent_at'))->toBeFalse();
 });
 
 it('adds the warning day and the estimate columns to the quota table, harmlessly twice and reversibly', function () {
