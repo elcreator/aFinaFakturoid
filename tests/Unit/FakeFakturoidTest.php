@@ -403,4 +403,8 @@ it('lets later steps add routes to the same table', function () {
         ->and(($this->call)('DELETE', $this->acct . '/events/paid.json')->status)->toBe(405)
         ->and(($this->call)('GET', $this->acct . '/nothing.json')->status)->toBe(404)
         ->and($this->fake->recognises('https://example.test/api/v3/user.json'))->toBeFalse();
+
+    $this->fake->route('GET', '/accounts/{slug}/events/paid.json', fn () => \Elcreator\aFinaFakturoid\Testing\FakeResponse::json(200, []));
+
+    expect(($this->call)('GET', $this->acct . '/events/paid.json')->data())->toBe([]);
 });

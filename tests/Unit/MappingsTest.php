@@ -188,6 +188,25 @@ it('reports unchanged, update and conflict rows, and writes nothing on a dry run
         ->and($stored->value)->toBe(['language' => 'cz']);
 });
 
+it('writes nothing when a mapping changes between the check and the write, and says so', function () {
+    fakturoidMapping($this->cz, 'fakturoid.language', '*', ['language' => 'cz']);
+    $path = ($this->file)(['format' => 'afinafakturoid.mappings', 'version' => 1, 'mappings' => [
+        ['domain' => 'fakturoid.language', 'key' => 'en', 'value' => ['language' => 'en']],
+        ['domain' => 'fakturoid.language', 'key' => '*', 'value' => ['language' => 'sk']],
+    ]]);
+    $plan = $this->transfer->plan($this->cz, json_decode((string) file_get_contents($path), true), null);
+    $repo = new MappingRepository();
+    $current = $repo->getExact(new MappingQuery('fakturoid.language', '*', $this->cz->id(), 'live'));
+    $repo->put(new \Elcreator\aFina\Mappings\MappingChange('fakturoid.language', '*', ['language' => 'de'], $this->cz->id(), 'live', '', $current->revision));
+
+    $error = fakturoidCatch(fn () => $this->transfer->apply($this->cz, $plan, 'console'));
+
+    expect(array_column($plan, 'status'))->toBe(['create', 'update'])
+        ->and($error)->toBeInstanceOf(\Elcreator\aFina\Mappings\MappingException::class)
+        ->and($repo->getExact(new MappingQuery('fakturoid.language', 'en', $this->cz->id(), 'live')))->toBeNull()
+        ->and($repo->getExact(new MappingQuery('fakturoid.language', '*', $this->cz->id(), 'live'))->value)->toBe(['language' => 'de']);
+});
+
 it('writes nothing when one row is invalid, and names it', function () {
     $path = ($this->file)(['format' => 'afinafakturoid.mappings', 'version' => 1, 'mappings' => [
         ['domain' => 'fakturoid.language', 'key' => 'en', 'value' => ['language' => 'en']],

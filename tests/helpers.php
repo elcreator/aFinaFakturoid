@@ -42,6 +42,8 @@ function fakturoidBoot(bool $migrate = true): Container
     $capsule->setEventDispatcher(new Dispatcher(new Container()));
     $capsule->setAsGlobal();
     $capsule->bootEloquent();
+    // As Laravel's DatabaseServiceProvider does on a site: after-commit callbacks inside a caller's transaction.
+    $capsule->getConnection()->setTransactionManager(new \Illuminate\Database\DatabaseTransactionsManager());
     Model::setConnectionResolver($capsule->getDatabaseManager());
 
     $container->instance('db', $capsule->getDatabaseManager());

@@ -123,7 +123,18 @@ final class FakeFakturoid
     public function route(string $method, string $pattern, callable $handler): self
     {
         $regex = strtr(preg_quote($pattern, '~'), ['\{slug\}' => '(?P<slug>[A-Za-z0-9_-]+)', '\{id\}' => '(?P<id>\d+)']);
-        $this->routes[] = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler];
+        $route = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler];
+
+        // The same method and pattern again replaces the handler, so a test can override a served endpoint.
+        foreach ($this->routes as $i => $existing) {
+            if ($existing['method'] === $route['method'] && $existing['regex'] === $route['regex']) {
+                $this->routes[$i] = $route;
+
+                return $this;
+            }
+        }
+
+        $this->routes[] = $route;
 
         return $this;
     }

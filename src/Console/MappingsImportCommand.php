@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Console;
 
+use Elcreator\aFina\Mappings\MappingException;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappingValidator;
 use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
@@ -58,8 +59,15 @@ class MappingsImportCommand extends Command
             return $conflicts > 0 ? self::FAILURE : self::SUCCESS;
         }
 
-        $written = $transfer->apply($connection, $plan, 'console');
-        $this->info("Wrote {$written} mapping(s).");
+        try {
+            $written = $transfer->apply($connection, $plan, 'console');
+        } catch (MappingException $e) {
+            $this->error(Lang::get('console_mappings_changed', ['reason' => $e->getMessage()]));
+
+            return self::FAILURE;
+        }
+
+        $this->info(Lang::get('console_mappings_written', ['count' => $written]));
 
         return $conflicts > 0 ? self::FAILURE : self::SUCCESS;
     }

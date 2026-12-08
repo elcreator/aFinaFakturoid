@@ -10,6 +10,8 @@ use Elcreator\aFina\Mappings\MappingChange;
 use Elcreator\aFina\Mappings\MappingQuery;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Mappings\MappingValue;
+use Elcreator\aFinaFakturoid\Support\Lang;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Export, import and check of a connection's `fakturoid.*` mappings (spec §8.2). Mapping values hold no secrets.
@@ -17,7 +19,7 @@ use Elcreator\aFina\Mappings\MappingValue;
  * - export(): every live mapping, through the kernel's pages to the last cursor;
  * - plan(): each row of an export file checked (domain, key, value, and against the account unless remote is off)
  *   and compared with what is stored: create, update, unchanged, conflict (managed by config or hosting) or invalid;
- * - apply(): writes create and update rows only when no row is invalid, with the stored revision, as the operator;
+ * - apply(): writes create and update rows in one transaction, only when no row is invalid, with the stored revision;
  * - check(): every stored mapping checked like an imported one.
  */
 final class MappingTransfer
@@ -73,7 +75,7 @@ final class MappingTransfer
             $entry = ['domain' => $domain, 'key' => $key, 'source' => $source, 'value' => $value, 'status' => self::INVALID, 'message' => '', 'revision' => null];
 
             if (isset($seen["{$domain}\n{$key}\n{$source}"])) {
-                $plan[] = ['message' => "Row {$i} repeats {$domain}:{$key}."] + $entry;
+                $plan[] = ['message' => Lang::get('console_mappings_repeated', ['row' => $i, 'mapping' => "{$domain}:{$key}"])] + $entry;
 
                 continue;
             }
@@ -97,7 +99,7 @@ final class MappingTransfer
                 $current->value == $accepted => self::UNCHANGED,
                 default => self::UPDATE,
             };
-            $entry['message'] = $entry['status'] === self::CONFLICT ? "Managed by {$current->managedBy}; left as it is." : '';
+            $entry['message'] = $entry['status'] === self::CONFLICT ? Lang::get('console_mappings_managed', ['by' => $current->managedBy]) : '';
             $plan[] = $entry;
         }
 
@@ -105,10 +107,11 @@ final class MappingTransfer
     }
 
     /**
-     * Writes the plan's create and update rows; nothing at all when a row is invalid.
+     * Writes the plan's create and update rows; nothing at all when a row is invalid or one write fails.
      *
      * @param list<array<string, mixed>> $plan
      * @return int rows written
+     * @throws \Elcreator\aFina\Mappings\MappingException when a mapping changed since plan(); nothing is written
      */
     public function apply(Connection $connection, array $plan, string $actorId): int
     {
@@ -116,19 +119,21 @@ final class MappingTransfer
             return 0;
         }
 
-        $written = 0;
+        return DB::connection()->transaction(function () use ($connection, $plan, $actorId) {
+            $written = 0;
 
-        foreach ($plan as $row) {
-            if (!in_array($row['status'], [self::CREATE, self::UPDATE], true)) {
-                continue;
+            foreach ($plan as $row) {
+                if (!in_array($row['status'], [self::CREATE, self::UPDATE], true)) {
+                    continue;
+                }
+
+                $this->mappings->put(new MappingChange($row['domain'], $row['key'], $row['value'], $connection->id(), $connection->environment(), $row['source'], $row['revision'],
+                    metadata: ['saved_by' => $actorId, 'reason' => 'fakturoid:mappings:import']));
+                $written++;
             }
 
-            $this->mappings->put(new MappingChange($row['domain'], $row['key'], $row['value'], $connection->id(), $connection->environment(), $row['source'], $row['revision'],
-                metadata: ['saved_by' => $actorId, 'reason' => 'fakturoid:mappings:import']));
-            $written++;
-        }
-
-        return $written;
+            return $written;
+        });
     }
 
     /** @return list<array{domain: string, key: string, source: string, status: string, message: string}> every stored mapping with its verdict */
@@ -150,7 +155,7 @@ final class MappingTransfer
         try {
             $check = $this->validator->check($connection, $domain, $key, $value, $remote);
         } catch (MappingCheckFailed $e) {
-            return [false, $value, "Could not be checked against Fakturoid ({$e->reason}); run again, or with --no-remote."];
+            return [false, $value, Lang::get('console_mappings_unchecked', ['reason' => $e->reason])];
         }
 
         return [$check->ok, MappingDomains::accepted($check, $value), $check->message];

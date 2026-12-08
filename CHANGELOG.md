@@ -46,10 +46,10 @@ All notable changes to this package are recorded here. The format follows
 - Mappings: the seven `fakturoid.*` domains with their key and value rules, checked against the account (number
   formats, bank accounts and their currency, inventory items) by `FakturoidMappingValidator`; `FakturoidMappings`
   reads them with the wildcard fallback and the payment method defaults. Console: `fakturoid:mappings:export`,
-  `fakturoid:mappings:import` (all or nothing, `--dry-run`, `--no-remote`) and `fakturoid:mappings:check`.
+  `fakturoid:mappings:import` (checked first, written in one transaction, `--dry-run`, `--no-remote`) and `fakturoid:mappings:check`.
 - `FakeFakturoid`: a Slovak identified-person account `sk-shop` on Na maximum with inventory, `subjects/{id}.json`,
   `inventory_items.json` (by `sku`) and `inventory_items/{id}.json` (403 `upgrade_required` without inventory),
-  `removeSubject()` and `setInventory()`.
+  `removeSubject()` and `setInventory()`; `route()` with a served method and pattern replaces its handler.
 - Defaults: `proforma.variable_symbol` is `fakturoid`; an unset `advance.scenario` means `tax_document` for a VAT
   payer and `final_on_payment` otherwise.
 

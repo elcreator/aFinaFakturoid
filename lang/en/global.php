@@ -178,6 +178,12 @@ return [
     'console_mappings_file' => 'The file is not a mapping export of aFinaFakturoid (format afinafakturoid.mappings, version 1).',
     'console_mappings_import_refused' => 'Nothing was imported: fix the rows above first.',
     'console_mappings_dry_run' => 'Dry run: nothing was written.',
+    'console_mappings_written' => 'Wrote :count mapping(s).',
+    'console_mappings_changed' => 'Nothing was imported: a mapping changed meanwhile (:reason). Run the import again.',
+    'console_mappings_repeated' => 'Row :row repeats :mapping.',
+    'console_mappings_managed' => 'Managed by :by; left as it is.',
+    'console_mappings_unchecked' => 'Could not be checked against Fakturoid (:reason); run again, or with --no-remote.',
+    'console_mappings_domain_unknown' => 'Unknown domain(s): :domains. Known: :known.',
     'console_no_connection' => 'No Fakturoid connection matches.',
     'console_redirect_uri' => 'Redirect URL for the Fakturoid OAuth app, from the site URL the console sees: :uri (the aFinaFakturoid module page shows the one for your browser)',
 ];

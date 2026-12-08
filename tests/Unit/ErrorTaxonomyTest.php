@@ -127,6 +127,20 @@ it('maps the remaining errors: in doubt and transport failures retry, configurat
         ->and($foreign->error)->not->toContain('abcdefabcdef');
 });
 
+it('parks a delivery waiting for a connection, and fails refused orders and unqueued reviews permanently with a remedy', function () {
+    $mapper = new OutcomeMapper();
+
+    $waiting = $mapper->map(new \Elcreator\aFinaFakturoid\Exceptions\WaitingFor('ROUTING_NO_CONNECTION', 'x', [['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '42']]));
+    $refused = $mapper->map(new \Elcreator\aFinaFakturoid\Exceptions\OrderRefused('ROUTING_AMBIGUOUS', 'x'));
+    $review = $mapper->map(new \Elcreator\aFinaFakturoid\Exceptions\ReviewRequired('PLAN_SUBJECT_LIMIT', 'x', 'order:shop:1'));
+
+    expect([$waiting->kind, $waiting->code, $waiting->wakeOn[0]->key(), $waiting->remedy])
+        ->toBe([DeliveryOutcome::PARKED, 'ROUTING_NO_CONNECTION', 'shop/order/42', 'aFinaFakturoid::global.remedy_routing_no_connection'])
+        ->and(Lang::has($waiting->remedy))->toBeTrue()
+        ->and([$refused->kind, $refused->code, $refused->remedy])->toBe([DeliveryOutcome::PERMANENT, 'routing_ambiguous', 'aFinaFakturoid::global.remedy_routing_ambiguous'])
+        ->and([$review->kind, $review->remedy])->toBe([DeliveryOutcome::PERMANENT, 'aFinaFakturoid::global.remedy_plan_subject_limit']);
+});
+
 it('waits for the reset of a rate limit and keeps waits at one second or more', function () {
     $outcome = (new OutcomeMapper())->map(new RateLimited(0, 'x'));
 

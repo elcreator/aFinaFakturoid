@@ -293,6 +293,19 @@ it('turns the free plan subject limit into one review, counts a repeat, and crea
         ->and(\Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->count())->toBe(1);
 });
 
+it('reports Fakturoid refusing the contact data as a validation failure, sends no second create, and keeps the operation retryable', function () {
+    $this->fake->route('POST', '/accounts/{slug}/subjects.json', fn () => \Elcreator\aFinaFakturoid\Testing\FakeResponse::invalid('email', 'is invalid'));
+
+    $error = fakturoidCatch(fn () => ($this->resolve)());
+    $state = \Illuminate\Support\Facades\DB::table('afina_operations')->where('scope', SubjectResolver::SCOPE)->value('state');
+
+    expect($error)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ValidationFailed::class)
+        ->and($error->httpStatus)->toBe(422)
+        ->and($state)->toBe('pending')
+        ->and($this->fake->calls('POST', 'accounts/*/subjects.json'))->toHaveCount(1)
+        ->and((new \Elcreator\aFinaFakturoid\Http\OutcomeMapper())->map($error)->kind)->toBe(\Elcreator\aFina\Delivery\DeliveryOutcome::PERMANENT);
+});
+
 it('leaves a refused create pending, reports the refusal, and creates with the same key next time', function () {
     $this->fake->inject(Fault::rateLimited(30), 'POST', 'accounts/*/subjects.json');
 

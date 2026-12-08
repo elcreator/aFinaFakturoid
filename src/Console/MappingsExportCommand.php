@@ -7,6 +7,7 @@ namespace Elcreator\aFinaFakturoid\Console;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Mappings\MappingDomains;
 use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
+use Elcreator\aFinaFakturoid\Support\Lang;
 use Illuminate\Console\Command;
 
 /** Prints the `fakturoid.*` mappings of a connection as JSON, for `fakturoid:mappings:import` elsewhere. No secrets. */
@@ -30,7 +31,7 @@ class MappingsExportCommand extends Command
         $unknown = array_values(array_filter($domains, static fn (string $d) => !MappingDomains::known($d)));
 
         if ($unknown !== []) {
-            $this->error('Unknown domain(s): ' . implode(', ', $unknown) . '. Known: ' . implode(', ', MappingDomains::ALL) . '.');
+            $this->error(Lang::get('console_mappings_domain_unknown', ['domains' => implode(', ', $unknown), 'known' => implode(', ', MappingDomains::ALL)]));
 
             return self::FAILURE;
         }
