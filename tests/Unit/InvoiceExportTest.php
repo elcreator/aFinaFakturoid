@@ -501,6 +501,74 @@ it('recovers a lost write of a refunded capture by the net amount it sent', func
         ->and($found->receipt)->toMatchArray(['payment_id' => $payments[0]['id'], 'payment_adopted' => true]);
 });
 
+it('shares what is left of one Finance payment between its captures, in the order they are posted', function (int $refunded, array $expected) {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $payment = '0192a4f0-7c1e-7d3a-9b1e-0000000000d1';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $payment, refunded: $refunded)];
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $a = ['amount' => 6050, 'factId' => 'fact-a', 'entityId' => $payment];
+    $b = ['amount' => 6050, 'factId' => 'fact-b', 'entityId' => $payment];
+
+    $first = [($this->deliver)($a)->receipt, ($this->deliver)($b)->receipt];
+    $writes = count($this->fake->calls('POST'));
+    $again = [($this->deliver)($a)->receipt, ($this->deliver)($b)->receipt];
+
+    expect(array_map(fn ($p) => (string) $p['amount'], ($this->invoices)()[0]['payments']))->toBe($expected)
+        ->and(array_map(fn ($r) => $r['payment_skipped'] ?? 'posted', $first))->toBe(count($expected) === 2 ? ['posted', 'posted'] : ['posted', 'refunded'])
+        ->and(array_map(fn ($r) => $r['payment_skipped'] ?? $r['payment_id'], $again))->toBe(array_map(fn ($r) => $r['payment_skipped'] ?? $r['payment_id'], $first))
+        ->and(count($this->fake->calls('POST')))->toBe($writes);
+})->with([
+    'refund 30.00: 60.50 then 30.50' => [3000, ['60.5', '30.5']],
+    'refund 70.00: 51.00 then nothing' => [7000, ['51']],
+]);
+
+it('adopts the payment a lost write landed even after the capture was refunded in full', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $payment = '0192a4f0-7c1e-7d3a-9b1e-0000000000d1';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $payment)];
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    $a = ['amount' => 12100, 'factId' => 'fact-a', 'entityId' => $payment];
+
+    ($this->deliver)($a);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $payment, refunded: 12100)];
+    fakturoidTravel($this->fake, 400);
+    $found = ($this->deliver)($a);
+    $payments = ($this->invoices)()[0]['payments'];
+
+    expect($payments)->toHaveCount(1)
+        ->and($found->receipt)->toMatchArray(['payment_id' => $payments[0]['id'], 'payment_adopted' => true])
+        ->and(DB::table(PaymentIntents::TABLE)->pluck('status')->all())->toBe(['posted']);
+});
+
+it('voids the intent of a lost write proven absent once its capture is refunded in full, and never sends it', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $payment = '0192a4f0-7c1e-7d3a-9b1e-0000000000d1';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $payment)];
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    $a = ['amount' => 12100, 'factId' => 'fact-a', 'entityId' => $payment];
+
+    ($this->deliver)($a);
+    // The write did not land after all.
+    $invoiceId = (string) ($this->invoices)()[0]['id'];
+    $this->fake->state()->accounts[$this->slug]['invoices'][$invoiceId]['payments'] = [];
+    $writes = count($this->fake->calls('POST'));
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $payment, refunded: 12100)];
+    fakturoidTravel($this->fake, 400);
+    $voided = ($this->deliver)($a);
+    $again = ($this->deliver)($a);
+
+    expect($voided->receipt['payment_skipped'] ?? null)->toBe('refunded')
+        ->and($again->receipt['payment_skipped'] ?? null)->toBe('refunded')
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(($this->invoices)()[0]['payments'])->toBe([])
+        ->and(DB::table(PaymentIntents::TABLE)->pluck('status')->all())->toBe(['void']);
+});
+
 it('counts captures net of refunds: a refunded earlier capture and a small new one do not cover the order', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = [

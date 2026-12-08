@@ -67,10 +67,11 @@ final class PaymentPoster
     }
 
     /**
-     * @return array{payment_id: int, adopted: bool}
+     * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
+     * @return array{payment_id: ?int, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post
      * @throws FakturoidException
      */
-    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client): array
+    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null): array
     {
         $currency = $invoice->currency !== '' ? $invoice->currency : $order->currency;
 
@@ -87,9 +88,18 @@ final class PaymentPoster
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
         $amount = $capture->money->amount_minor;
         $key = InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoice->id . '/fact-' . $capture->factRef);
-        $intent = $this->intents->open($connection, $invoice->id, $amount, $currency, $paidOn, $capture->factRef, $key);
+        $intent = $this->intents->claim($connection, $invoice->id, $amount, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
+
+        if ($intent === null || $intent->status === PaymentIntents::VOID) {
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
+        }
+
         // The amount of the first attempt stays: it may have been sent, and recovery looks for what was sent.
         $amount = $intent->amountMinor;
+        // Refunded in full since: an attempt that is about to be sent (never sent, or proven absent) is not.
+        $refundedAway = $remaining !== null && $capture->financePaymentId !== null
+            && min($capture->money->amount_minor, max(0, $remaining - $this->intents->claimed($connection->id(), $capture->financePaymentId, $key))) === 0;
+        $voided = false;
 
         // The inbound side met the payment first and bound it to this intent.
         if ($intent->paymentId !== null) {
@@ -113,7 +123,13 @@ final class PaymentPoster
         $doubt = null;
         $result = $this->runner->run(
             $request,
-            function (OperationContext $context) use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, &$refused): array {
+            function (OperationContext $context) use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $refundedAway, &$refused, &$voided): array {
+                if ($refundedAway) {
+                    $voided = true;
+
+                    throw new OperationNotSentException('The capture was refunded in full before its payment was sent.');
+                }
+
                 try {
                     return ['id' => (int) ($client->post("invoices/{$invoice->id}/payments.json", $body)->data['id'] ?? 0), 'adopted' => false];
                 } catch (PolicyRefused $e) {
@@ -164,6 +180,12 @@ final class PaymentPoster
             }
 
             return $this->finish($connection, $capture, $id, (bool) ($result->result['adopted'] ?? false));
+        }
+
+        if ($voided) {
+            $this->intents->void($intent);
+
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {

@@ -23,6 +23,8 @@ final class PaymentIntents
     public const PENDING = 'pending';
     public const POSTED = 'posted';
     public const FAILED = 'failed';
+    /** Never sent and not to be: its capture was refunded in full before it could be posted. */
+    public const VOID = 'void';
 
     public function __construct(private readonly ?string $db = null)
     {
@@ -53,6 +55,50 @@ final class PaymentIntents
             ->where('status', self::FAILED)->whereNull('payment_id')->update(['status' => self::PENDING, 'updated_at' => $now]);
 
         return $this->find($connection->id(), $operationKey) ?? throw new \RuntimeException('The payment intent was not stored.');
+    }
+
+    /**
+     * The capture's intent: the one stored for the key, else a new one for what is left of its Finance payment.
+     * `$remaining` is that payment's captured less refunded amount (null without Finance: the capture's amount is
+     * taken); the other captures' intents of the payment (pending or posted) are subtracted under a lock, so two
+     * captures never claim the same money. Null when nothing is left and no intent exists.
+     */
+    public function claim(Connection $connection, int $documentId, int $amountMinor, ?int $remaining, ?string $financePaymentId, string $currency,
+        string $paidOn, string $factRef, string $operationKey): ?PaymentIntent
+    {
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($connection, $documentId, $amountMinor, $remaining, $financePaymentId, $currency, $paidOn, $factRef, $operationKey): ?PaymentIntent {
+            if ($this->find($connection->id(), $operationKey) !== null) {
+                return $this->open($connection, $documentId, $amountMinor, $currency, $paidOn, $factRef, $operationKey);
+            }
+
+            if ($remaining !== null && $financePaymentId !== null) {
+                $amountMinor = min($amountMinor, max(0, $remaining - $this->claimed($connection->id(), $financePaymentId, $operationKey, true)));
+
+                if ($amountMinor === 0) {
+                    return null;
+                }
+            }
+
+            $intent = $this->open($connection, $documentId, $amountMinor, $currency, $paidOn, $factRef, $operationKey);
+            $db->table(self::TABLE)->where('id', $intent->id)->update(['finance_payment_id' => $financePaymentId]);
+
+            return $intent;
+        });
+    }
+
+    /** What the other captures' intents of a Finance payment hold, pending or posted. */
+    public function claimed(string $connectionId, string $financePaymentId, string $exceptKey, bool $lock = false): int
+    {
+        return (int) $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('finance_payment_id', $financePaymentId)
+            ->where('operation_key', '!=', $exceptKey)->when($lock, static fn ($q) => $q->lockForUpdate())
+            ->whereIn('status', [self::PENDING, self::POSTED])->sum('amount_minor');
+    }
+
+    /** A pending intent proven never sent, whose capture is refunded in full now. */
+    public function void(PaymentIntent $intent): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->whereNull('payment_id')
+            ->update(['status' => self::VOID, 'updated_at' => Carbon::now()]);
     }
 
     public function find(string $connectionId, string $operationKey): ?PaymentIntent

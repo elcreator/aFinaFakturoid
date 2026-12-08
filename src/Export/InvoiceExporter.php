@@ -105,14 +105,13 @@ final class InvoiceExporter
         $receipt = ['invoice_id' => $invoice->id, 'number' => $invoice->number, 'document_id' => $documentId] + $receipt + array_filter(['adopted' => $invoice->adopted ?: null, 'pdf' => $pdf]);
 
         if ($capture !== null) {
-            $net = $this->net($order, $capture);
+            // An intent from an earlier attempt goes through the poster whatever is left now: it may have landed.
+            $posted = $this->payments->post($connection, $order, $invoice, $capture, $client, $this->remaining($order, $capture));
 
-            // Refunded in full before it could be posted. A refund after posting is FK09's.
-            if ($net === 0) {
-                return $receipt + ['payment_skipped' => 'refunded'];
+            if (isset($posted['skipped'])) {
+                return $receipt + ['payment_skipped' => $posted['skipped']];
             }
 
-            $posted = $this->payments->post($connection, $order, $invoice, $capture->withAmount($net), $client);
             $this->documents->linkPayment($documentId, $capture->paymentId);
             $receipt['payment_id'] = $posted['payment_id'];
 
@@ -157,20 +156,23 @@ final class InvoiceExporter
         }
     }
 
-    /** What is left of the capture after refunds of its Finance payment; the event's amount when Finance has none. */
-    private function net(OrderSnapshot $order, Capture $capture): int
+    /**
+     * The capture's Finance payment, captured less refunded (what all its captures may post together); null when
+     * Finance has no record of it. A refund after posting is FK09's.
+     */
+    private function remaining(OrderSnapshot $order, Capture $capture): ?int
     {
         if ($capture->financePaymentId === null) {
-            return $capture->money->amount_minor;
+            return null;
         }
 
         foreach (($this->financePayments)($order) ?? [] as $p) {
             if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
-                return min($capture->money->amount_minor, max(0, $p->capturedMinor - $p->refundedMinor));
+                return max(0, $p->capturedMinor - $p->refundedMinor);
             }
         }
 
-        return $capture->money->amount_minor;
+        return null;
     }
 
     /** The captured sum of the order less refunds, by other providers than Fakturoid, in its currency; null: not known. */
