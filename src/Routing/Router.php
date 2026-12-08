@@ -105,31 +105,67 @@ final class Router
         return new RouteDecision($stored->externalId, (string) ($stored->metadata['rule'] ?? $decision->rule), true);
     }
 
-    /** @return list<array{match: array<string, list<string>>, connection: string}> well-formed rules only */
+    /**
+     * A malformed rule stops all routing: skipping it, or a field of it, would send orders it was meant to hold back
+     * to another connection, possibly another legal entity. A rule with an empty `match` takes every order.
+     *
+     * @return list<array{match: array<string, list<string>>, connection: string}>
+     * @throws WaitingFor ROUTING_RULES_INVALID
+     */
     private function rules(): array
     {
         $rules = [];
+        $configured = $this->settings->get(null, 'routing.rules', []);
 
-        foreach ((array) $this->settings->get(null, 'routing.rules', []) as $rule) {
-            $connection = is_array($rule) ? ($rule['connection'] ?? null) : null;
-            $match = is_array($rule) ? ($rule['match'] ?? []) : null;
+        if (!is_array($configured)) {
+            throw self::invalid('routing.rules is not a list of rules');
+        }
 
-            if (!is_string($connection) || $connection === '' || !is_array($match)) {
-                continue;
+        foreach (array_values($configured) as $index => $rule) {
+            if (!is_array($rule)) {
+                throw self::invalid("rule {$index} is not a rule (an array with match and connection)");
+            }
+
+            $connection = $rule['connection'] ?? null;
+            $match = $rule['match'] ?? [];
+
+            if (!is_string($connection) || trim($connection) === '') {
+                throw self::invalid("rule {$index} names no connection");
+            }
+
+            if (!is_array($match) || ($match !== [] && array_is_list($match))) {
+                throw self::invalid("rule {$index}: match is not a map of fields (" . implode(', ', self::MATCH_FIELDS) . ')');
+            }
+
+            if (($unknown = array_diff(array_map('strval', array_keys($rule)), ['match', 'connection'])) !== []) {
+                throw self::invalid("rule {$index} has unknown keys: " . implode(', ', $unknown));
             }
 
             $normalized = [];
 
-            foreach (self::MATCH_FIELDS as $field) {
-                if (array_key_exists($field, $match)) {
-                    $normalized[$field] = array_map(static fn ($v) => strtolower(trim((string) $v)), (array) $match[$field]);
+            foreach ($match as $field => $values) {
+                if (!in_array($field, self::MATCH_FIELDS, true)) {
+                    throw self::invalid("rule {$index} matches on the unknown field {$field}; known: " . implode(', ', self::MATCH_FIELDS));
                 }
+
+                $values = is_array($values) ? $values : [$values];
+
+                if ($values === [] || array_filter($values, static fn ($v) => !is_string($v) && !is_int($v)) !== []) {
+                    throw self::invalid("rule {$index}: {$field} is not a value or a list of values");
+                }
+
+                $normalized[$field] = array_map(static fn ($v) => strtolower(trim((string) $v)), array_values($values));
             }
 
-            $rules[] = ['match' => $normalized, 'connection' => $connection];
+            $rules[] = ['match' => $normalized, 'connection' => trim($connection)];
         }
 
         return $rules;
+    }
+
+    private static function invalid(string $why): WaitingFor
+    {
+        return new WaitingFor(WaitingFor::ROUTING_RULES_INVALID, "routing.rules: {$why}. No order is routed until it is fixed.");
     }
 
     /** @param array<string, list<string>> $match */

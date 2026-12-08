@@ -89,6 +89,27 @@ it('parks when a rule names no connection of the environment', function () {
     expect($error)->toBeInstanceOf(WaitingFor::class)->and($error->getMessage())->toContain('typo-shop');
 });
 
+it('parks every order while a routing rule is malformed, instead of dropping a field and matching more orders', function (mixed $rule, string $mentions) {
+    ($this->connect)('demo-shop');
+    ($this->connect)('sk-shop');
+
+    $error = fakturoidCatch(fn () => ($this->router)([$rule, ['match' => [], 'connection' => 'demo-shop']])->route(fakturoidOrder(['currency' => 'CZK'])));
+    $outcome = (new OutcomeMapper())->map($error);
+
+    expect($error)->toBeInstanceOf(WaitingFor::class)
+        ->and($error->errorCode)->toBe('ROUTING_RULES_INVALID')
+        ->and($error->getMessage())->toContain('rule 0')->toContain($mentions)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($outcome->remedy)->toBe('aFinaFakturoid::global.remedy_routing_rules_invalid');
+})->with([
+    'misspelled field' => [['match' => ['curency' => 'EUR'], 'connection' => 'sk-shop'], 'curency'],
+    'known and misspelled field' => [['match' => ['currency' => 'CZK', 'contry' => 'SK'], 'connection' => 'sk-shop'], 'contry'],
+    'no connection' => [['match' => ['currency' => 'EUR']], 'connection'],
+    'match not a list of fields' => [['match' => 'EUR', 'connection' => 'sk-shop'], 'match'],
+    'value not text' => [['match' => ['currency' => [['EUR']]], 'connection' => 'sk-shop'], 'currency'],
+    'not a rule' => ['sk-shop', 'rule'],
+]);
+
 it('parks when no connection is left, and when the only one cannot take orders', function () {
     $none = fakturoidCatch(fn () => ($this->router)()->route(fakturoidOrder()));
     $cz = ($this->connect)('demo-shop');

@@ -173,6 +173,9 @@ to a `live` connection and the other way round.
   ]],
   ```
 
+- A rule with an empty `match` takes every order. A malformed rule (an unknown match field such as `curency`, no
+  `connection`, a value that is not text) holds every order back (`ROUTING_RULES_INVALID`) until it is fixed; it is
+  never skipped, as that could send orders to another account.
 - Orders no rule matches go to the one connection no rule names.
 - A connection that cannot take orders right now (not connected yet, needs a new connect, paused) keeps its orders
   waiting (`ROUTING_NO_CONNECTION`); they are never sent to another account. Disabled connections do not count.

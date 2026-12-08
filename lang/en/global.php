@@ -126,7 +126,9 @@ return [
 
     // Routing (spec §6).
     'error_routing_no_connection' => 'No Fakturoid connection can take the order now.',
-    'remedy_routing_no_connection' => 'Connect or enable the Fakturoid connection the order belongs to, or fix routing.rules. The order continues by itself once a connection can take it.',
+    'error_routing_rules_invalid' => 'A routing rule is malformed, so no order is routed.',
+    'remedy_routing_rules_invalid' => 'Fix routing.rules as the message says: each rule is a connection and a match on currency, lang, domain or country. Orders continue by themselves once the rules are valid.',
+    'remedy_routing_no_connection' =>'Connect or enable the Fakturoid connection the order belongs to, or fix routing.rules. The order continues by itself once a connection can take it.',
     'error_routing_ambiguous' => 'Several Fakturoid connections can take the order and no routing rule picks one.',
     'remedy_routing_ambiguous' => 'Add a rule to routing.rules (match on currency, lang, domain or country) that names the connection, or disable the connection that should not invoice, then redeliver.',
 

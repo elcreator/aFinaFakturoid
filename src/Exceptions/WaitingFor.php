@@ -12,6 +12,7 @@ namespace Elcreator\aFinaFakturoid\Exceptions;
 final class WaitingFor extends FakturoidException
 {
     public const ROUTING_NO_CONNECTION = 'ROUTING_NO_CONNECTION';
+    public const ROUTING_RULES_INVALID = 'ROUTING_RULES_INVALID';
 
     /** @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn */
     public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [])
