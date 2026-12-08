@@ -5,6 +5,8 @@
 namespace Elcreator\aFinaFakturoid\Inbound;
 
 use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Jobs\JobHandlerInterface;
 use Elcreator\aFina\Jobs\JobOutcome;
@@ -32,6 +34,7 @@ final class InboundJob implements JobHandlerInterface
         private readonly FakturoidClients $clients,
         private readonly InboundTargets $targets,
         private readonly DocumentSync $sync,
+        private readonly ?CaptureRecorder $captures = null,
     ) {
     }
 
@@ -60,10 +63,18 @@ final class InboundJob implements JobHandlerInterface
         }
 
         try {
-            $invoice = $this->clients->forConnection($connection)->get("invoices/{$invoiceId}.json")->data;
-
+            $client = $this->clients->forConnection($connection);
+            $invoice = $client->get("invoices/{$invoiceId}.json")->data;
+            $invoice = is_array($invoice) ? $invoice : [];
             // A detail read just made: one job per document runs at a time, so the same version is applied again.
-            return JobOutcome::succeeded($this->sync->apply($connection, $target, is_array($invoice) ? $invoice : [], fresh: true));
+            $receipt = $this->sync->apply($connection, $target, $invoice, fresh: true);
+
+            // Payments of a proforma: advances and captures of bank payments (FK08), from this fresh read only.
+            if ($this->captures !== null && !isset($receipt['skipped']) && $target->role === OrderReferences::ROLE_PROFORMA) {
+                $receipt['advances'] = $this->captures->record($connection, $target, $invoice, $client);
+            }
+
+            return JobOutcome::succeeded($receipt);
         } catch (NotFound) {
             return JobOutcome::succeeded($this->sync->removed($target));
         } catch (RateLimited $e) {

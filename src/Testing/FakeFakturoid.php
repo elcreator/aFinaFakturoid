@@ -84,6 +84,12 @@ final class FakeFakturoid
         // A.36: whether Fakturoid issues a tax document for a partial payment of a `tax_document` proforma. On: one per
         // payment; off: only for the payment that pays the proforma in full.
         'tax_document_on_partial_payment' => false,
+        // A.20: create_tax_document.json for a payment that has a tax document already is not described. Off: 422
+        // `document` (the documented refusal); on: 201 with the payment as it is.
+        'tax_document_create_existing' => false,
+        // Whether bank pairing records a payment of another amount than the document's remaining amount. Off: only the
+        // exact remaining amount pairs; on: any amount up to it pairs as a partial payment.
+        'pairing_partial_amounts' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */
@@ -96,6 +102,8 @@ final class FakeFakturoid
 
     private ?FakeWebhooks $webhooks = null;
 
+    private FakeApi $api;
+
     /** @var list<array{method: string, regex: string, handler: callable}> */
     private array $routes = [];
 
@@ -105,7 +113,8 @@ final class FakeFakturoid
     public function __construct(?FakeState $state = null)
     {
         $this->state = $state ?? self::seededState();
-        (new FakeApi($this))->register();
+        $this->api = new FakeApi($this);
+        $this->api->register();
         $this->webhooks()->register();
     }
 
@@ -113,6 +122,12 @@ final class FakeFakturoid
     public function webhooks(): FakeWebhooks
     {
         return $this->webhooks ??= new FakeWebhooks($this);
+    }
+
+    /** The API engine: shared by the merchant's actions, which change documents as Fakturoid does (FK08). */
+    public function api(): FakeApi
+    {
+        return $this->api;
     }
 
     /** What the merchant does in Fakturoid's UI: payments by hand, sending, cancelling, editing. */
@@ -167,7 +182,7 @@ final class FakeFakturoid
      */
     public function route(string $method, string $pattern, callable $handler): self
     {
-        $regex = strtr(preg_quote($pattern, '~'), ['\{slug\}' => '(?P<slug>[A-Za-z0-9_-]+)', '\{id\}' => '(?P<id>\d+)']);
+        $regex = strtr(preg_quote($pattern, '~'), ['\{slug\}' => '(?P<slug>[A-Za-z0-9_-]+)', '\{id\}' => '(?P<id>\d+)', '\{payment\}' => '(?P<payment>\d+)']);
         $route = ['method' => strtoupper($method), 'regex' => '~^' . $regex . '$~', 'handler' => $handler];
 
         // The same method and pattern again replaces the handler, so a test can override a served endpoint.
@@ -383,6 +398,7 @@ final class FakeFakturoid
             Fault::GRANT_REVOKED => FakeResponse::error(400, 'invalid_grant', 'The authorization was revoked (injected by FakeFakturoid).'),
             Fault::UNAUTHORIZED => FakeResponse::error(401, 'unauthorized', 'The access token is not accepted (injected by FakeFakturoid).'),
             Fault::PDF_NOT_READY => new FakeResponse(204, '', $this->rateHeaders()),
+            Fault::REFUSED => FakeResponse::invalid($fault->field, $fault->message),
             default => new FakeResponse(0, '', [], $fault),
         };
     }

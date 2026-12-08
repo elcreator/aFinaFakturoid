@@ -50,8 +50,8 @@ return [
     ],
 
     'tax' => [
-        // Per country; under OSS add the destination's rates too (e.g. 'DE' => ['0', '7', '19']).
-        'allowed_rates' => ['CZ' => ['0', '10', '12', '21'], 'SK' => ['0', '5', '19', '23']],
+        // Per country (LB-CZ-VAT-RATES, LB-SK-VAT-RATES); under OSS add the destination's rates too (e.g. 'DE' => ['0', '7', '19']).
+        'allowed_rates' => ['CZ' => ['0', '12', '21'], 'SK' => ['0', '5', '19', '23']],
         // true or false when the shop does not say whether its prices include VAT; null refuses such orders.
         'prices_include_tax_default' => null,
     ],
@@ -93,7 +93,15 @@ return [
         // payer with a Czech account, none (proformas refused) for a VAT payer elsewhere. The shop's accountant confirms it.
         'scenario' => null,
         'final_trigger' => 'on_status',
-        'document_days' => 15,
+        // Deadline of a tax document for a received payment, by the account's country, over the built-in rules
+        // (Advances::DEADLINES), dated by the day of receipt: CZ 15 days (LB-CZ-VAT-28-8); SK 15 days or the month end,
+        // the later, before 2027 (LB-SK-VAT-73-1B), 15 days from 2027 (LB-SK-VAT-85O-6), 10 days from 2030-07-01
+        // (LB-SK-VAT-73-2030); none elsewhere. An override applies to every day: e.g. ['DE' => ['days' => 10]],
+        // ['SK' => ['days' => 15, 'or_month_end' => true]]; a country set to null has no deadline. See docs/legal-basis.md.
+        'document_deadlines' => [],
+        // business: DUE/OVERDUE alerts only for a business buyer (IČO, DIČ or VAT id, or marked a company), as the duty
+        // covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72); all: for every buyer.
+        'deadline_alerts' => 'business',
         'alert_days' => 3,
     ],
 

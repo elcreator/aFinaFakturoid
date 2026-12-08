@@ -121,8 +121,43 @@ All notable changes to this package are recorded here. The format follows
   document after a proforma payment) and the switches `search_omits_variable_symbol`, `variable_symbol_rewritten`,
   `variable_symbol_strict` and `tax_document_on_partial_payment`.
 
+- Bank transfers and advances (FK08): bank payments met on a proforma are recorded in aFina Finance as the internal
+  payment source `fakturoid` (`CaptureRecorder`), held under a review for every doubt (`PAYMENT_NOT_CAPTURED`,
+  `FINANCE_MISSING`, `POSSIBLE_DUPLICATE_PAYMENT`, the proforma's hold); `fakturoid_advances` keeps own and bank
+  payments with their tax document, deadline and status (migration `100010`); job `fakturoid.taxdoc` issues a tax
+  document per payment; `fakturoid:advances` (hourly) raises `ADVANCE_DOCUMENT_DUE` / `ADVANCE_DOCUMENT_OVERDUE`;
+  the final invoice of a `tax_document` proforma (`final_invoice` with `tax_document_ids`) on supply, by hand
+  (`fakturoid:final-invoice`) or on full payment (job `fakturoid.final`).
+- `FakeFakturoid`: `create_tax_document.json`, `final_invoice` with `tax_document_ids` and `paid_advances`, bank
+  pairing (`FakeMerchant::bankTransfer()`, `/__fake/merchant` action `bank_transfer`), payments by hand that issue
+  the proforma's follow-up document, the fault `refused()` and the switches `tax_document_create_existing` and
+  `pairing_partial_amounts`.
+
 ### Changed
 
+- The deadline of a tax document for a received payment follows the account's country and the day of receipt:
+  CZ 15 days; SK 15 days or the end of the month of receipt, whichever is later, before 2027, 15 days from
+  2027-01-01 and 10 days from 2030-07-01; none elsewhere. A deadline alert closes by itself once the tax document
+  is recorded; `advance.document_deadlines` overrides it per
+  country. Deadline alerts apply to business buyers only unless `advance.deadline_alerts` is `all`. The legal basis
+  of each rule is in `docs/legal-basis.md`. `advance.document_days`, added earlier in this release, is removed
+  and ignored: set `advance.document_deadlines`, e.g. `['CZ' => ['days' => 10]]`, instead.
+- Dates read from Fakturoid and given to commands are checked as real calendar days (`2026-02-30` is refused).
+- No tax document is issued automatically after its deadline: the job checks it again right before the POST, the row
+  is overdue with `ADVANCE_DOCUMENT_OVERDUE`, and `fakturoid:advances --issue-late=<payment id> --reason=…` issues it
+  once (column `late_issue_at`).
+- The final invoice waits on a review while a payment differs from its capture or a `PAYMENT_CHANGED` /
+  `PAYMENT_REMOVED` is open; a final invoice found after a lost answer is compared with the tax documents sent, and
+  a comparison cut short after recording runs on the next attempt (`advances_checked_at` in the intent's terms).
+  The job `fakturoid.final` parks on open reviews instead of retrying until its attempts run out; the hourly
+  `fakturoid:advances` queues it again once they are closed.
+- A removed payment that comes back in Fakturoid is recorded again and its `PAYMENT_REMOVED` closed, or is
+  `PAYMENT_CHANGED` when its values differ.
+- The poller's index queues a fresh read of a proforma whose payment amount or day changed or whose captured payment
+  is gone, and does not mark it synced before that read.
+- `tax.allowed_rates.CZ` is `0`, `12` and `21`: the 10 % rate was abolished on 2024-01-01 (LB-CZ-VAT-RATES). A site
+  whose `fakturoid.vat_rate` mappings still name `10` gets `MAPPING_INVALID` until it sets `tax.allowed_rates` itself.
+- A captured bank payment is never bound to a payment intent or adopted by a gateway capture.
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
   `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and
   the fault `grantRevoked()`. `FakeClientCredentials` is now `FakeRefreshTokens`.

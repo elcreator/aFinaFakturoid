@@ -17,6 +17,7 @@ final class WaitingFor extends FakturoidException
     public const AWAITING_INVOICE = 'AWAITING_INVOICE';
     public const AWAITING_PDF = 'AWAITING_PDF';
     public const AWAITING_REVIEW = 'AWAITING_REVIEW';
+    public const AWAITING_ADVANCE_DOCUMENTS = 'AWAITING_ADVANCE_DOCUMENTS';
 
     /** @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn */
     public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [])

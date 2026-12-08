@@ -14,6 +14,7 @@ use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
@@ -132,7 +133,7 @@ final class DocumentSync
                 'document_id' => $this->documentId($target),
                 'status' => $status,
                 'content_hash' => $hash,
-                'paid_on' => is_string($invoice['paid_on'] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $invoice['paid_on']) === 1 ? $invoice['paid_on'] : null,
+                'paid_on' => Dates::orNull($invoice['paid_on'] ?? null),
                 'sent_at' => self::text($invoice['sent_at'] ?? null),
                 'cancelled_at' => self::text($invoice['cancelled_at'] ?? null),
                 'payments' => $payments,
@@ -224,7 +225,7 @@ final class DocumentSync
             }
 
             $amount = $currency === '' ? null : Decimal::minor($payment['amount'] ?? null, $currency);
-            $paidOn = is_string($payment['paid_on'] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $payment['paid_on']) === 1 ? $payment['paid_on'] : null;
+            $paidOn = Dates::orNull($payment['paid_on'] ?? null);
             $payments[] = ['id' => (int) $payment['id'], 'amount_minor' => $amount, 'paid_on' => $paidOn,
                 'created_at' => is_string($payment['created_at'] ?? null) ? $payment['created_at'] : null];
             $paid += $amount ?? 0;

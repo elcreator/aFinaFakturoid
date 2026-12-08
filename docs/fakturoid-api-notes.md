@@ -26,6 +26,8 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `vat_per_rate_summary` | off | Whether Fakturoid rounds VAT per line or once per rate summary | VAT per line, as the package predicts | VAT per rate: the total can differ from the order's by a minor unit, which the package reports as `drift_minor` |
 | `webhook_retry_new_key` | off | Whether a retried webhook delivery keeps its `Idempotency-Key` (A.26) | The key stays, so the kernel's receipt drops the repeat | Each retry has a new key: the job's deduplication key `doc:<invoice id>` folds the repeats |
 | `webhooks_unapproved` | off | How Fakturoid answers webhook management for an OAuth app it has not approved (A.25) | Webhooks are allowed on paid plans | 403 `{"error": "forbidden"}` (assumed body), mapped to `POLICY_REFUSED` |
+| `tax_document_create_existing` | off | How `create_tax_document.json` answers for a payment that has a tax document already (A.20 documents only `422 {"errors": {"document": ["Tax document cannot be created"]}}`) | 422 `document`; the package reads the proforma back and takes the document it names | 201 with the payment as it is |
+| `pairing_partial_amounts` | off | Whether Fakturoid's bank pairing records a transfer of another amount than the document's remaining amount | Only the exact remaining amount pairs; anything else stays in the bank | Any amount up to the remaining amount pairs as a partial payment |
 
 ## Assumptions without a switch
 
@@ -106,7 +108,19 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `proforma_followup_document` | `final_invoice_paid`, `final_invoice`, `tax_document` or `none`; the fake refuses another value with 422 and defaults to `final_invoice_paid` | A.19; the default is assumed |
 | Variable symbol of a proforma | Without one sent, the digits of the number; the package treats leading zeros as insignificant | Derivation documented loosely (A.14), the rest not (switches `variable_symbol_rewritten`, `variable_symbol_strict`) |
 | A proforma's number series | The fake numbers proformas `P<year>-<seq>` apart from invoices; K44 keeps them in the series `proforma:<number format>`, as K44's legal number is unique without the kind | Numbering is the account's setting |
-| Slovak advance rules | No default advance scenario for a VAT payer outside Czechia | The Czech rules (§20a, §28 ZDPH) are not assumed for other countries |
+| Slovak advance rules | No default advance scenario for a VAT payer outside Czechia | The Czech rules (LB-CZ-VAT-20A-2, LB-CZ-VAT-28-8) are not assumed for other countries |
+
+## Assumptions of bank payments and advances (FK08)
+
+| Topic | What the package and the fake do | Why |
+|---|---|---|
+| `create_tax_document` | `POST invoices/{proforma}/payments/{payment}/create_tax_document.json`, no body; 201 answers the payment with `tax_document_id`. The package reads the proforma right before the POST and takes a tax document Fakturoid already issued; recovery reads `payments[].tax_document_id` again (there is no custom_id) and counts as absent only after the send window | Read from the public API v3 docs on 2026-12-08; the answer for an existing document is not documented (switch `tax_document_create_existing`) |
+| Tax document of a partial payment | One per payment, on its amount ("a tax document to the received payment, on the same amount as the payment") | Documented for `proforma_followup_document=tax_document`; whether Fakturoid issues one by itself for a partial payment is not (switch `tax_document_on_partial_payment`) |
+| Final invoice | `document_type=final_invoice` with `tax_document_ids` (all tax documents of the proforma) and `related_id` = proforma; the answer lists `paid_advances` (`id`, `number`, `variable_symbol`, `paid_on`, `vat_rate`, `price`, `vat`) and each tax document's `related_id` becomes the final invoice. The fake refuses a tax document that is unknown or settled by another final invoice with 422 `tax_document_ids` (assumed wording) and marks a final invoice with nothing left to pay as paid | Fields documented; the refusal and the paid status are assumed |
+| Bank pairing | The fake pairs a transfer by variable symbol to the one unpaid, uncancelled proforma or invoice carrying it, only to a bank account with `pairing`, for the exact remaining amount; the payment carries `variable_symbol` and `bank_account_id`, and a proforma issues its follow-up document as for an API payment (`FakeMerchant::bankTransfer()`, `/__fake/merchant` action `bank_transfer`) | Pairing rules are Fakturoid's and not documented (switch `pairing_partial_amounts`) |
+| `proforma_followup_document` on a payment | Not sent by the package with `mark_document_as_paid`; the proforma's own value decides | The page says the field needs `mark_document_as_paid=true`; what Fakturoid does with the field alone is not documented |
+| `invoices/search.json` fields | The docs now list `variable_symbol` among the searched fields | `proforma.vs_search_verified` stays the owner's switch until checked on the test account |
+| Deadline of a tax document | By the account's country: CZ `paid_on` + 15 days, SK by the day of receipt: the later of `paid_on` + 15 days and the month end before 2027, `paid_on` + 15 days from 2027, `paid_on` + 10 days from 2030-07-01; none elsewhere; `advance.document_deadlines` overrides it | LB-CZ-VAT-28-8, LB-SK-VAT-73-1B, LB-SK-VAT-85O-6, LB-SK-VAT-73-2030 in [legal-basis.md](legal-basis.md) |
 
 ## Assumptions of the connection (FK02)
 
@@ -127,8 +141,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 ## Not served yet
 
-Added by later cards: tax documents, final invoices and the bank pairing simulator
-(FK08), cancel rules, `fire.json`, corrections and payment removal
+Added by later cards: cancel rules, `fire.json`, corrections and payment removal
 (FK09). Subject updates (`PATCH subjects/{id}.json`) are not served: the package never changes a contact.
 
 ## Control endpoints of the HTTP mode
@@ -136,6 +149,6 @@ Added by later cards: tax documents, final invoices and the bank pairing simulat
 `/__fake/health`, `/__fake/journal` (GET, DELETE), `/__fake/reset`, `/__fake/faults` (POST, DELETE),
 `/__fake/clock`, `/__fake/rate`, `/__fake/switches`, `/__fake/expire-tokens`, `/__fake/records`,
 `/__fake/webhooks/deliveries` (GET; the token left out), `/__fake/webhooks/flush` (POST: sends the pending
-deliveries to their URLs) and `/__fake/merchant` (POST `{action, invoice_id, …}`: `pay`, `remove_payment`, `send`,
+deliveries to their URLs) and `/__fake/merchant` (POST `{action, invoice_id, …}`: `pay`, `bank_transfer` (`variable_symbol`, `amount`, `paid_on`), `remove_payment`, `send`,
 `cancel`, `undo_cancel`, `uncollectible`, `edit`, `remove`). They are not journaled and have no authentication:
 local and demo use only.

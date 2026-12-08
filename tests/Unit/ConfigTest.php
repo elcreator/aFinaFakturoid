@@ -18,14 +18,15 @@ it('ships the §21 defaults', function () {
         ->and($config['orders'])->toBe(['cancelled_statuses' => [], 'commerce_source' => null])
         ->and($config['subjects'])->toBe(['mode' => 'per_customer', 'catch_all_subject_id' => null, 'update' => 'never', 'ares' => 'inherit', 'country_map' => []])
         ->and($config['items'])->toBe(['mode' => 'adhoc', 'require_inventory' => false, 'unit_name' => 'ks', 'discount_line_name' => ['en' => 'Discount']])
-        ->and($config['tax'])->toBe(['allowed_rates' => ['CZ' => ['0', '10', '12', '21'], 'SK' => ['0', '5', '19', '23']], 'prices_include_tax_default' => null])
+        // LB-CZ-VAT-RATES, LB-SK-VAT-RATES
+        ->and($config['tax'])->toBe(['allowed_rates' => ['CZ' => ['0', '12', '21'], 'SK' => ['0', '5', '19', '23']], 'prices_include_tax_default' => null])
         ->and($config['rounding'])->toBe(['tolerance_minor' => 1, 'tolerance_max_minor' => 5, 'line_name' => ['en' => 'Rounding']])
         ->and($config['currency'])->toBe(['rate_source' => 'none', 'fixed' => []])
         ->and($config['invoice'])->toBe(['trigger' => 'on_payment', 'taxable_date' => 'payment_date', 'supply_statuses' => [], 'due_days' => 14,
             'note' => [], 'lock_after_paid' => false, 'cancel_mode' => 'correction'])
         ->and($config['payments'])->toBe(['thank_you_email' => false])
         ->and($config['proforma'])->toBe(['trigger' => 'manual', 'methods' => [], 'variable_symbol' => 'fakturoid', 'vs_search_verified' => false, 'due_days' => 7, 'email' => false, 'deposit_from_schedule' => false])
-        ->and($config['advance'])->toBe(['scenario' => null, 'final_trigger' => 'on_status', 'document_days' => 15, 'alert_days' => 3])
+        ->and($config['advance'])->toBe(['scenario' => null, 'final_trigger' => 'on_status', 'document_deadlines' => [], 'deadline_alerts' => 'business', 'alert_days' => 3])
         ->and($config['refunds'])->toBe(['mode' => 'lines', 'line_name' => ['en' => 'Refund']])
         ->and($config['peppol'])->toBe(['supplier_sk_vat_payer' => null, 'excluded_scenarios' => [], 'block_on_unknown' => false, 'status_alert_days' => 2])
         ->and($config['poll'])->toBe(['min_minutes' => 5, 'budget_share' => 0.2])

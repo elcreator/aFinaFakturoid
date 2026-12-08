@@ -17,7 +17,8 @@ namespace Elcreator\aFinaFakturoid\Testing;
  *   read timeout; over HTTP the fake sleeps `delaySeconds` before answering, past the client's timeout;
  * - `pdf_not_ready`: 204 from `download.pdf` while the PDF "renders";
  * - `duplicate_custom_id`: the create is applied twice, as if a second process had raced it, so a lookup by
- *   custom_id finds two records.
+ *   custom_id finds two records;
+ * - `refused`: 422 with `errors: {<field>: [<message>]}`, nothing applied (e.g. "Tax document cannot be created").
  */
 final class Fault
 {
@@ -30,6 +31,7 @@ final class Fault
     public const TIMEOUT_AFTER_WRITE = 'timeout_after_write';
     public const PDF_NOT_READY = 'pdf_not_ready';
     public const DUPLICATE_CUSTOM_ID = 'duplicate_custom_id';
+    public const REFUSED = 'refused';
 
     /** Kinds that let the request through to the handler. */
     public const APPLYING = [self::TIMEOUT_AFTER_WRITE, self::DUPLICATE_CUSTOM_ID];
@@ -39,6 +41,8 @@ final class Fault
         public readonly int $status = 0,
         public readonly int $reset = 0,
         public readonly float $delaySeconds = 0.0,
+        public readonly string $field = '',
+        public readonly string $message = '',
     ) {
     }
 
@@ -93,6 +97,11 @@ final class Fault
         return new self(self::DUPLICATE_CUSTOM_ID);
     }
 
+    public static function refused(string $field, string $message): self
+    {
+        return new self(self::REFUSED, 422, 0, 0.0, $field, $message);
+    }
+
     public function appliesRequest(): bool
     {
         return in_array($this->kind, self::APPLYING, true);
@@ -105,7 +114,8 @@ final class Fault
 
     public function toArray(): array
     {
-        return ['kind' => $this->kind, 'status' => $this->status, 'reset' => $this->reset, 'delay' => $this->delaySeconds];
+        return ['kind' => $this->kind, 'status' => $this->status, 'reset' => $this->reset, 'delay' => $this->delaySeconds]
+            + ($this->kind === self::REFUSED ? ['field' => $this->field, 'message' => $this->message] : []);
     }
 
     public static function fromArray(array $data): self
@@ -122,6 +132,7 @@ final class Fault
             self::TIMEOUT_AFTER_WRITE => self::timeoutAfterWrite($delay),
             self::PDF_NOT_READY => self::pdfNotReady(),
             self::DUPLICATE_CUSTOM_ID => self::duplicateCustomId(),
+            self::REFUSED => self::refused((string) ($data['field'] ?? 'base'), (string) ($data['message'] ?? 'is invalid')),
             default => throw new \InvalidArgumentException('Unknown fault kind.'),
         };
     }

@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Invoice;
 
+use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 
 /**
@@ -34,7 +35,7 @@ final readonly class IssuedInvoice
     public static function fromApi(array $invoice, string $currency, bool $adopted = false): self
     {
         $currency = is_string($invoice['currency'] ?? null) && $invoice['currency'] !== '' ? strtoupper($invoice['currency']) : $currency;
-        $date = static fn (string $key): ?string => is_string($invoice[$key] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $invoice[$key]) === 1 ? $invoice[$key] : null;
+        $date = static fn (string $key): ?string => Dates::orNull($invoice[$key] ?? null);
 
         return new self(
             (int) ($invoice['id'] ?? 0),

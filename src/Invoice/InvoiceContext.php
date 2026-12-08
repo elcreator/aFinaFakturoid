@@ -18,7 +18,7 @@ final readonly class InvoiceContext
      * @param string|null $paymentMethodCode the capture's `method_code`, mapped before the order's own method
      * @param array<string, array{sku?: string, inventory_item_id?: int}> $links inventory links by line key
      * @param bool $sharedSubject the subject is shared by many buyers (`catch_all`, SubjectMatch::CATCH_ALL)
-     * @param string $documentType `invoice` or `proforma` (spec §11.7)
+     * @param string $documentType `invoice`, `proforma` (spec §11.7) or `final_invoice` (the settlement of a proforma's tax documents, §11.4)
      * @param string|null $customId the custom_id to send; null builds the document type's own
      * @param string|null $variableSymbol a proforma's variable symbol; null lets Fakturoid derive it
      * @param string|null $followupDocument a proforma's `proforma_followup_document` (the advance scenario)
@@ -41,8 +41,8 @@ final readonly class InvoiceContext
             throw new \InvalidArgumentException('An invoice needs a Fakturoid subject id.');
         }
 
-        if (!in_array($documentType, ['invoice', 'proforma'], true)) {
-            throw new \InvalidArgumentException('The document type is invoice or proforma.');
+        if (!in_array($documentType, ['invoice', 'proforma', 'final_invoice'], true)) {
+            throw new \InvalidArgumentException('The document type is invoice, proforma or final_invoice.');
         }
     }
 }

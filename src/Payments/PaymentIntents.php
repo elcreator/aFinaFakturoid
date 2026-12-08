@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaFakturoid\Payments;
 
 use Carbon\Carbon;
+use Elcreator\aFinaFakturoid\Advances\Advances;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Export\Capture;
 use Elcreator\aFinaFakturoid\Support\Locks;
@@ -162,7 +163,8 @@ final class PaymentIntents
             $taken = $rows->first(static fn (object $r) => (int) $r->payment_id === $paymentId && (int) $r->id !== $intent->id);
             $own = $rows->first(static fn (object $r) => (int) $r->id === $intent->id);
 
-            if ($taken !== null || $own === null || ($own->payment_id !== null && (int) $own->payment_id !== $paymentId)) {
+            if ($taken !== null || $own === null || ($own->payment_id !== null && (int) $own->payment_id !== $paymentId)
+                || Advances::isCaptured($db, $intent->connectionId, $paymentId)) {
                 return false;
             }
 
@@ -177,11 +179,26 @@ final class PaymentIntents
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
     }
 
-    /** @return list<int> Fakturoid payment ids already bound to intents of the document */
+    /** The Finance payment of the intent a Fakturoid payment is bound to: the gateway capture posted on the document. */
+    public function financePaymentOf(string $connectionId, int $documentId, int $paymentId): ?string
+    {
+        $id = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('document_id', $documentId)->where('payment_id', $paymentId)->value('finance_payment_id');
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+
+    /**
+     * Fakturoid payment ids of the document that are not free to adopt: bound to intents, or bank payments captured
+     * into Finance (FK08), which a gateway payment of the same amount and day must never take over.
+     *
+     * @return list<int>
+     */
     public function boundPayments(string $connectionId, int $documentId): array
     {
-        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('document_id', $documentId)->whereNotNull('payment_id')
+        $bound = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('document_id', $documentId)->whereNotNull('payment_id')
             ->pluck('payment_id')->map(static fn ($id) => (int) $id)->values()->all();
+
+        return array_values(array_unique([...$bound, ...Advances::capturedPayments($this->db(), $connectionId, $documentId)]));
     }
 
     /**
@@ -195,6 +212,10 @@ final class PaymentIntents
 
             if ($rows->contains(static fn (object $r) => (int) $r->payment_id === $paymentId)) {
                 return true;
+            }
+
+            if (Advances::isCaptured($db, $connectionId, $paymentId)) {
+                return false;
             }
 
             $match = $rows->first(static fn (object $r) => $r->status === self::PENDING && $r->payment_id === null && (int) $r->amount_minor === $amountMinor
@@ -267,6 +288,8 @@ final class PaymentIntents
                 }
             }
 
+            // Bank payments captured into Finance are never the package's own, whatever intent they resemble.
+            $captured = Advances::capturedPayments($db, $connectionId, $documentId);
             $out = ['own' => [], 'foreign' => [], 'ambiguous' => [], 'pending' => [], 'changed' => [], 'removed' => []];
             $listed = [];
             $groups = [];
@@ -282,6 +305,8 @@ final class PaymentIntents
                     if ($payment['amount_minor'] !== (int) $row->amount_minor || $payment['paid_on'] !== substr((string) $row->paid_on, 0, 10)) {
                         $out['changed'][] = $payment['id'];
                     }
+                } elseif (in_array($payment['id'], $captured, true)) {
+                    $out['foreign'][] = $payment['id'];
                 } elseif ($payment['amount_minor'] === null || $payment['paid_on'] === null) {
                     $out['ambiguous'][] = $payment['id'];
                 } else {
