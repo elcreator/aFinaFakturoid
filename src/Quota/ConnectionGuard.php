@@ -9,6 +9,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\StatusTransitionException;
 use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
+use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Http\RequestGuard;
@@ -18,9 +19,11 @@ use Psr\Log\NullLogger;
 /**
  * The connection around each request of its client (spec §19, §20.1):
  *
- * - before: once an hour the account is refreshed (Fakturoid's request count); a used-up monthly quota under
+ * - before: a connection that is not active or degraded sends nothing (ConnectionInactive); once an hour the
+ *   account is refreshed (Fakturoid's request count); a used-up monthly quota under
  *   `quota.on_exhausted=defer` throttles the connection until the next month, under `continue` it is logged once a
- *   day; a throttled connection sends nothing and answers RateLimited. Health reads (user, account, bank accounts,
+ *   day; a throttled connection sends nothing and answers RateLimited, and the quota's own throttle is lifted once
+ *   the quota no longer holds requests back. Health reads (user, account, bank accounts,
  *   number formats) always pass, so the connection check works while it waits;
  * - after each answer: one request counted;
  * - a 429 whose reset is more than 15 minutes away throttles the connection; a 401 after the renewal moves it to
@@ -30,6 +33,9 @@ final class ConnectionGuard implements RequestGuard
 {
     /** Reads of the connection check and health; they are never refused by the throttle or the quota. */
     public const HEALTH_PATHS = ['/user.json', '/account.json', '/bank_accounts.json', '/number_formats/invoices.json'];
+
+    /** Statuses whose connection may send business requests. */
+    public const USABLE = ['active', 'degraded'];
 
     public const REASON_ACCESS_REFUSED = 'access_refused';
     public const REASON_ACCOUNT_BLOCKED = 'account_blocked';
@@ -64,6 +70,10 @@ final class ConnectionGuard implements RequestGuard
 
         $current = $this->connections->get($this->connection->id());
 
+        if (!in_array($current->status(), self::USABLE, true)) {
+            throw new ConnectionInactive($current->status());
+        }
+
         if ($this->hourly !== null && $this->quota->claimSync($current)) {
             try {
                 ($this->hourly)($current);
@@ -75,7 +85,6 @@ final class ConnectionGuard implements RequestGuard
         }
 
         $now = $this->quota->clock()->now();
-
         if ($this->quota->exhausted($current)) {
             if ($this->quota->onExhausted($current) === 'defer') {
                 $until = $this->quota->resumeAt($current);
@@ -89,6 +98,11 @@ final class ConnectionGuard implements RequestGuard
                 $usage = $this->quota->usage($current);
                 $this->logger->warning('afinafakturoid.quota_exhausted', ['connection_id' => $current->id(), 'month' => $usage['month'], 'used' => $usage['used'], 'limit' => $usage['limit']]);
             }
+        }
+
+        if ($current->isThrottled($now) && $current->throttledUntil()->getTimestamp() === $this->quota->resumeAt($current)->getTimestamp()) {
+            // The quota's own throttle, and the quota no longer holds requests back (a higher limit, or continue).
+            $current = $this->connections->throttle($current->id(), null);
         }
 
         if ($current->isThrottled($now)) {

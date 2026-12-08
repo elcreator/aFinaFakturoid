@@ -145,6 +145,47 @@ it('throttles until the first day of next month 00:05 under defer, sending nothi
         ->and(count($this->fake->calls('GET', 'accounts/*/account.json')))->toBe(1);
 });
 
+it('lifts the quota throttle once a higher limit or continue no longer holds requests back', function (array $package) {
+    ($this->boot)(['quota' => ['on_exhausted' => 'defer']]);
+    ($this->setUsed)(3000);
+    fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('invoices.json'));
+    $throttled = ($this->current)()->isThrottled($this->fake->now());
+    $s = fakturoidServices($this->fake, $package);
+
+    $response = $s['clients']->forConnection(($this->current)())->get('invoices.json');
+
+    expect($throttled)->toBeTrue()
+        ->and($response->status)->toBe(200)
+        ->and(($this->current)()->throttledUntil())->toBeNull();
+})->with([
+    'higher limit' => [['quota' => ['monthly' => 5000, 'on_exhausted' => 'defer']]],
+    'continue' => [['quota' => ['on_exhausted' => 'continue']]],
+]);
+
+it('keeps a 429 throttle that the quota did not set', function () {
+    ($this->boot)();
+    $this->fake->inject(Fault::rateLimited(3600), 'GET', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('invoices.json'));
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('invoices.json'));
+
+    expect($e)->toBeInstanceOf(RateLimited::class)
+        ->and(($this->current)()->throttledUntil())->not->toBeNull();
+});
+
+it('sends no business request for a connection that is not usable, even with a fresh grant', function (string $status) {
+    ($this->boot)();
+    $this->s['repo']->transitionStatus($this->connection->id(), $status, 'test');
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->forConnection(($this->current)())->get('invoices.json'));
+    $health = $this->s['clients']->forConnection(($this->current)(), $this->s['clients']->tokens(($this->current)(), true))->get('account.json');
+
+    expect($e)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive::class)
+        ->and($this->fake->calls('GET', 'accounts/*/invoices.json'))->toBe([])
+        ->and($this->fake->calls('POST', 'oauth/token'))->toBe([])
+        ->and($health->status)->toBe(200);
+})->with(['disabled', 'paused', 'needs_reauth', 'error', 'pending_auth']);
+
 it('throttles the connection on a 429 that resets in more than 15 minutes and sends nothing until then', function () {
     ($this->boot)();
     $client = $this->s['clients']->forConnection(($this->current)());
