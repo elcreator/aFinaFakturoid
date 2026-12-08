@@ -44,7 +44,7 @@ final class InvoiceBuilder
     private const MAX = 255;
 
     /** Fields the payload hook may not change. */
-    private const PROTECTED = ['custom_id', 'subject_id', 'currency', 'document_type'];
+    private const PROTECTED = ['custom_id', 'subject_id', 'currency', 'document_type', 'round_total'];
 
     /** Fields the package never sends on an invoice. */
     private const FORBIDDEN = ['number', 'variable_symbol'];

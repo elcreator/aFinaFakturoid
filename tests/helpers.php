@@ -315,7 +315,7 @@ function fakturoidInvoiceBody(int $subjectId, array $override = []): array
 {
     return $override + [
         'subject_id' => $subjectId,
-        'custom_id' => 'evo:default:order:813',
+        'custom_id' => 'evo:default:shop:order:813',
         'lines' => [['name' => 'Water filter', 'quantity' => 1, 'unit_price' => 100, 'vat_rate' => 21]],
     ];
 }

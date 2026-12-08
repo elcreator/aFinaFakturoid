@@ -10,7 +10,7 @@
 return [
     'enabled' => true,
 
-    // Part of every custom_id the package writes: evo:<site>:order:<id>.
+    // Part of every custom_id the package writes: evo:<site>:<order source>:order:<id>.
     'site' => 'default',
 
     // The time zone Fakturoid dates (issued_on, paid_on, taxable dates) are written in.

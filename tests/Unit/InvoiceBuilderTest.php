@@ -489,6 +489,9 @@ it('lets a listener add fields and checks its result again', function (Closure $
     'changes the custom_id' => [function (InvoicePayloadEvent $e) {
         $e->payload['custom_id'] = 'other';
     }, 'changed custom_id'],
+    'turns on the rounding of Fakturoid' => [function (InvoicePayloadEvent $e) {
+        $e->payload['round_total'] = true;
+    }, 'changed round_total'],
     'sets a variable symbol' => [function (InvoicePayloadEvent $e) {
         $e->payload['variable_symbol'] = '1001';
     }, 'variable_symbol'],

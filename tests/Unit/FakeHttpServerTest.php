@@ -38,7 +38,7 @@ function fakturoidScenario(callable $send): array
     $call('GET', '/user.json', [], $auth);
     $subject = $call('POST', '/accounts/demo-shop/subjects.json', ['name' => 'Jana Example', 'custom_id' => 'evo:default:customer:15'], $auth)['id'];
     $invoice = $call('POST', '/accounts/demo-shop/invoices.json', fakturoidInvoiceBody($subject), $auth)['id'];
-    $call('GET', '/accounts/demo-shop/invoices.json?custom_id=evo:default:order:813', [], $auth);
+    $call('GET', '/accounts/demo-shop/invoices.json?custom_id=evo:default:shop:order:813', [], $auth);
     $call('POST', "/accounts/demo-shop/invoices/{$invoice}/payments.json", ['paid_on' => '2026-12-08'], $auth);
     $call('POST', "/accounts/demo-shop/invoices/{$invoice}/payments.json", ['amount' => 1], $auth);
     $call('GET', "/accounts/demo-shop/invoices/{$invoice}/download.pdf", [], $auth);
@@ -149,7 +149,7 @@ it('serves the client over real HTTP from php -S, including a write whose answer
         $account = $client->get('account.json')->data;
         $subject = $client->post('subjects.json', ['name' => 'Jana Example'])->data['id'];
         $invoice = $client->post('invoices.json', fakturoidInvoiceBody($subject))->data;
-        $listed = $client->paginate('invoices.json', ['custom_id' => 'evo:default:order:813']);
+        $listed = $client->paginate('invoices.json', ['custom_id' => 'evo:default:shop:order:813']);
 
         $http->post("{$base}/__fake/faults", ['kind' => 'timeout_after_write', 'delay' => 2.5, 'method' => 'POST', 'path' => 'accounts/*/invoices.json']);
         $lost = fakturoidCatch(fn () => $client->post('invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'lost-1'])));
@@ -160,7 +160,7 @@ it('serves the client over real HTTP from php -S, including a write whose answer
             ->and(array_column($listed, 'id'))->toBe([$invoice['id']])
             ->and($client->lastRateLimit()?->quota)->toBe(400)
             ->and($lost)->toBeInstanceOf(InDoubt::class)
-            ->and(array_column($records, 'custom_id'))->toBe(['evo:default:order:813', 'lost-1']);
+            ->and(array_column($records, 'custom_id'))->toBe(['evo:default:shop:order:813', 'lost-1']);
     } finally {
         proc_terminate($process);
         proc_close($process);

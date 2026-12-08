@@ -253,7 +253,7 @@ and refuses with a code and a remedy where neither answers. It never leaves a VA
 0 %.
 
 - **VAT status** comes from the account (`vat_mode`, read when the connection is tested) or the connection's *VAT
-  payer* setting. `non_vat_payer` and `identified_person` (a Slovak identified person) invoice without VAT: no
+  payer* setting. `non_vat_payer` and `identified_person` (an identified person, Czech or Slovak) invoice without VAT: no
   `vat_rate`, no `vat_price_mode`, prices as the buyer paid them.
 - **Price mode** (VAT payers): the lines' `prices_include_tax`, else the order totals', else
   `tax.prices_include_tax_default`. With VAT: `from_total_with_vat`; without: `without_vat`. One invoice has one
@@ -288,6 +288,6 @@ app('events')->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $
 });
 ```
 
-The result is checked again: `custom_id`, `subject_id`, `currency` and `document_type` unchanged, no `number` or
+The result is checked again: `custom_id`, `subject_id`, `currency`, `document_type` and `round_total` unchanged, no `number` or
 `variable_symbol`, a rate on every line of a VAT payer, and the same total. Otherwise the order is refused
 (`PAYLOAD_HOOK_INVALID`).

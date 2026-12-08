@@ -155,7 +155,7 @@ return [
     'error_line_amount_invalid' => 'An amount or quantity of the order cannot be put on an invoice exactly.',
     'remedy_line_amount_invalid' => 'Check the quantities (at most 6 decimal places) and the currency of the order\'s amounts in the shop, then redeliver.',
     'error_payload_hook_invalid' => 'A listener of aFinaFakturoid.InvoicePayload failed or changed the invoice in a way that is not allowed.',
-    'remedy_payload_hook_invalid' => 'Fix the listener: it may add fields, but not change custom_id, subject_id, currency or document_type, set number or variable_symbol, or change the lines\' total. Then redeliver.',
+    'remedy_payload_hook_invalid' => 'Fix the listener: it may add fields, but not change custom_id, subject_id, currency, document_type or round_total, set number or variable_symbol, or change the lines\' total. Then redeliver.',
     'error_total_mismatch' => 'The invoice lines do not add up to the order total, beyond the rounding tolerance.',
     'remedy_total_mismatch' => 'Compare the order in the shop with the amounts in the review item (prices, discounts, shipping). Correct the order or the mappings, or invoice it by hand; then resolve the review item and redeliver.',
     'line_shipping' => 'Shipping',

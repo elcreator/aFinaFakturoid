@@ -13,7 +13,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
 /**
  * What the invoice builder needs to know about the merchant's Fakturoid account: its country and currency from the
  * account snapshot and whether it charges VAT (the `vat_payer` setting, else `vat_mode`, A.27). `identified_person`
- * (a Slovak identified person, as on the owner's account) and `non_vat_payer` charge no VAT on their invoices.
+ * (an identified person, registered for VAT on cross-border supplies only) and `non_vat_payer` charge no VAT on
+ * their invoices.
  */
 final readonly class AccountFacts
 {
