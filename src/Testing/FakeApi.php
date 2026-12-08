@@ -337,7 +337,7 @@ final class FakeApi
         $number = ($type === 'proforma' ? 'P' : '') . substr($today, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT);
         $mode = (string) ($input['vat_price_mode'] ?? $account['vat_price_mode'] ?? 'without_vat');
         $reverseCharge = ($input['transferred_tax_liability'] ?? false) === true;
-        [$subtotal, $total] = self::totals($lines, $mode, ($account['vat_mode'] ?? 'vat_payer') === 'vat_payer' && !$reverseCharge);
+        [$subtotal, $total] = self::totals($lines, $mode, ($account['vat_mode'] ?? 'vat_payer') === 'vat_payer' && !$reverseCharge, $this->fake->switchOn('vat_per_rate_summary'));
         $due = (int) ($input['due'] ?? $account['due']);
 
         $invoice = [
@@ -387,8 +387,9 @@ final class FakeApi
     private function download(FakeRequest $request): FakeResponse
     {
         $invoice = $this->invoice($request);
+        $paid = $invoice['status'] === 'paid' && $this->fake->switchOn('pdf_marks_paid') ? "% PAID {$invoice['paid_on']}\n" : '';
 
-        return new FakeResponse(200, "%PDF-1.4\n% FakeFakturoid {$invoice['document_type']} {$invoice['number']}\n%%EOF\n", ['Content-Type' => 'application/pdf']);
+        return new FakeResponse(200, "%PDF-1.4\n% FakeFakturoid {$invoice['document_type']} {$invoice['number']}\n{$paid}%%EOF\n", ['Content-Type' => 'application/pdf']);
     }
 
     // ---- Payments -------------------------------------------------------------------------------------------
@@ -475,20 +476,22 @@ final class FakeApi
     }
 
     /**
-     * Subtotal and total, VAT per line (whether Fakturoid rounds per line or per rate summary is unverified):
+     * Subtotal and total, VAT per line, or per rate summary with the switch `vat_per_rate_summary` (unverified):
      * `without_vat` adds the VAT to the prices, `from_total_with_vat` takes them as gross; an account that charges no
      * VAT, or reverse charge, adds none (unverified).
      *
      * @return array{0: float, 1: float}
      */
-    private static function totals(array $lines, string $mode = 'without_vat', bool $vat = true): array
+    private static function totals(array $lines, string $mode = 'without_vat', bool $vat = true, bool $perRate = false): array
     {
         $subtotal = 0.0;
         $total = 0.0;
+        $byRate = [];
 
         foreach ($lines as $line) {
             $amount = round($line['quantity'] * $line['unit_price'], 2);
             $rate = $vat ? $line['vat_rate'] / 100 : 0.0;
+            $byRate[(string) $rate] = ($byRate[(string) $rate] ?? 0.0) + $amount;
 
             if ($mode === 'from_total_with_vat') {
                 $subtotal += round($amount / (1 + $rate), 2);
@@ -496,6 +499,14 @@ final class FakeApi
             } else {
                 $subtotal += $amount;
                 $total += round($amount * (1 + $rate), 2);
+            }
+        }
+
+        if ($perRate && $mode !== 'from_total_with_vat') {
+            $total = 0.0;
+
+            foreach ($byRate as $rate => $sum) {
+                $total += round($sum, 2) + round($sum * (float) $rate, 2);
             }
         }
 

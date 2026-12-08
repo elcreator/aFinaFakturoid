@@ -123,6 +123,7 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\MappingsExportCommand::class,
         \Elcreator\aFinaFakturoid\Console\MappingsImportCommand::class,
         \Elcreator\aFinaFakturoid\Console\MappingsCheckCommand::class,
+        \Elcreator\aFinaFakturoid\Console\InvoiceCommand::class,
     ]);
 });
 
@@ -282,4 +283,31 @@ it('leaves the Fakturoid kind out and logs once on a kernel without the OAuth co
     expect(array_map(fn ($s) => $s->provider, $schemas))->not->toContain('fakturoid')
         ->and($logger->records)->toHaveCount(1)
         ->and($logger->records[0]['message'])->toContain('aFina 0.1.7');
+});
+
+it('registers the consumers of each connection, the PDF job and the export services from the kernel bindings', function () {
+    fakturoidBoot();
+    $fake = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::seeded();
+    $s = fakturoidExport($fake);
+    $app = Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->instance(\Illuminate\Http\Client\Factory::class, $s['http']);
+    $app->singleton(\Elcreator\aFina\Mappings\MappingRepository::class);
+    $app->singleton(\Elcreator\aFina\References\ExternalReferenceRepository::class);
+    $app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, static fn () => new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $app->instance(\Elcreator\aFina\Documents\DocumentRegistry::class, $s['registry']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentQueries::class, $s['queries']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentFiles::class, $s['files']);
+    $app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Jobs\TaskQueue::class, static fn ($app) => new \Elcreator\aFina\Jobs\DatabaseTaskQueue($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)));
+    $app->singleton(SubscriptionRegistry::class);
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    $consumers = $app->make(SubscriptionRegistry::class)->handledConsumers();
+    $jobs = $app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+
+    expect($consumers)->toBe(['afinafakturoid/' . $s['connection']->id() . '/payments.v1'])
+        ->and($app['config']->get('cms.settings.aFina.minimisation.recipients'))->toHaveKey($consumers[0])
+        ->and($jobs->handler(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\PdfFetchJob::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
 });

@@ -4,10 +4,18 @@
 
 namespace Elcreator\aFinaFakturoid;
 
+use Elcreator\aFina\Commerce\OrderProviderInterface;
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
+use Elcreator\aFina\Documents\DocumentFiles;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\Payments\PaymentQueries;
+use Elcreator\aFina\Jobs\JobHandlerRegistry;
+use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
@@ -16,19 +24,32 @@ use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnectionSource;
 use Elcreator\aFinaFakturoid\Console\AccountsCommand;
 use Elcreator\aFinaFakturoid\Console\DoctorCommand;
+use Elcreator\aFinaFakturoid\Console\InvoiceCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsCheckCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsExportCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsImportCommand;
+use Elcreator\aFinaFakturoid\Delivery\Consumers;
+use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
+use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappingValidator;
 use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
+use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
+use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Elcreator\aFinaFakturoid\Tax\TaxResolver;
 use Illuminate\Http\Client\Factory;
@@ -38,7 +59,8 @@ use Illuminate\Contracts\Container\Container;
 /**
  * Registers aFinaFakturoid with Evolution CMS. The package works only through the aFina kernel: it boots without
  * Finance, without eMCP and without an order source, and does no network or database work while registering.
- * The connection kind is added to the kernel's sources when they are built; consumers come in later steps.
+ * The connection kind is added to the kernel's sources when they are built, the consumers of every connection
+ * when the subscription registry is, and the PDF job when the job registry is.
  */
 class aFinaFakturoidServiceProvider extends ServiceProvider
 {
@@ -87,6 +109,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->bound('events') ? $app->make('events') : null,
         ));
 
+        $this->registerExport();
+
         // The Fakturoid kind in aFina's Connections tab, `afina:connection:*` commands and agent tools; connecting it
         // with OAuth is the kernel's (Connect on the connection's card).
         $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
@@ -100,13 +124,76 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $sources->add(new FakturoidConnectionSource(static fn () => $app->make(FakturoidClients::class)));
         });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
+        $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
+            if (!$jobs->has(DocumentRecorder::JOB)) {
+                $jobs->register(DocumentRecorder::JOB, PdfFetchJob::class);
+            }
+        });
+    }
+
+    /** Issuing invoices and posting payments (FK05): all lazy, nothing runs while the site boots. */
+    private function registerExport(): void
+    {
+        $this->app->singleton(Clock::class, static fn ($app) => $app->make(QuotaBudget::class)->clock());
+        $this->app->singleton(OrderReader::class, static fn ($app) => new OrderReader(
+            static fn (): ?OrderProviderInterface => $app->bound(OrderProviderInterface::class) ? $app->make(OrderProviderInterface::class) : null,
+            $app->make(Settings::class),
+        ));
+        $this->app->singleton(OrderReferences::class, static fn ($app) => new OrderReferences($app->make(ExternalReferenceRepository::class)));
+        $this->app->singleton(PaymentIntents::class, static fn () => new PaymentIntents());
+        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(Settings::class), $app->make(Clock::class)));
+        $this->app->singleton(PaymentPoster::class, static fn ($app) => new PaymentPoster(
+            $app->make(OperationRunner::class),
+            $app->make(PaymentIntents::class),
+            $app->make(ExternalReferenceRepository::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
+            $app->make(DocumentRegistry::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentFiles::class),
+            $app->make(TaskQueue::class),
+            $app->make(OrderReferences::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(PdfFetchJob::class, static fn ($app) => new PdfFetchJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(DocumentQueries::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(ReviewQueue::class),
+        ));
+        $this->app->singleton(InvoiceExporter::class, static fn ($app) => new InvoiceExporter(
+            $app->make(Router::class),
+            $app->make(SubjectResolver::class),
+            $app->make(LineItems::class),
+            $app->make(InvoiceBuilder::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(OrderReferences::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(PaymentPoster::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            static fn (OrderSnapshot $order): array => $app->make(PaymentQueries::class)->forOrder($order->localId, $order->environment, $order->source),
+        ));
+        $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(OrderReader::class),
+            $app->make(InvoiceExporter::class),
+            new OutcomeMapper(),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+        ));
     }
 
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
-        $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class]);
+        $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class]);
     }
 
     /** Runs $callback on the kernel singleton now if it exists, else as soon as it is first built. */
@@ -120,7 +207,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
     }
 
     /**
-     * The consumers of every usable connection (none yet). Safe on a fresh install and on any kernel error: the
+     * The consumers of every Fakturoid connection (Consumers). Safe on a fresh install and on any kernel error: the
      * site keeps working without the integration and the error goes to the log.
      */
     private function subscribe(SubscriptionRegistry $registry, Container $app): void
@@ -134,7 +221,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
                 return;
             }
 
-            // One consumer per active or degraded connection is registered here from FK02 on.
+            $consumers = new Consumers($app->make(Settings::class), static fn (): InvoiceDelivery => $app->make(InvoiceDelivery::class));
+            $consumers->register($registry, $app['config'], $app->make(FakturoidConnections::class)->all());
         } catch (\Throwable $e) {
             self::report($app, $e);
         }

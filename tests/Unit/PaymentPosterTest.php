@@ -1,0 +1,126 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->s = fakturoidExport($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $this->order = $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    // The invoice exists before the captures arrive (manual trigger), so each capture is only a payment.
+    $this->issue = fn () => $this->s['exporter']->export($this->s['connection'], $this->order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured($o));
+    $this->invoice = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))[0];
+    $this->intents = fn () => DB::table(PaymentIntents::TABLE)->orderBy('id')->get()->map(fn ($r) => [$r->fact_ref, $r->status, $r->payment_id === null ? null : (int) $r->payment_id])->all();
+    $this->paidByHand = function (string $amount, string $paidOn): int {
+        $invoice = ($this->invoice)();
+
+        return (int) $this->fake->handle('POST', "https://app.fakturoid.cz/api/v3/accounts/demo-shop/invoices/{$invoice['id']}/payments.json", fakturoidFakeHeaders($this->fake),
+            (string) json_encode(['amount' => $amount, 'paid_on' => $paidOn]))->data()['id'];
+    };
+});
+
+it('records the intent before sending: after a crash between the two, the next delivery sends exactly one payment', function () {
+    $receipt = ($this->issue)();
+    $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');
+    // The process died right after the intent was committed.
+    $this->s['intents']->open($this->s['connection'], $receipt['invoice_id'], 12100, 'CZK', '2026-12-08', 'fact-1', $key);
+
+    $outcome = ($this->deliver)(['factId' => 'fact-1']);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoice)()['payments'])->toHaveCount(1)
+        ->and(($this->intents)())->toBe([['fact-1', 'posted', $outcome->receipt['payment_id']]]);
+});
+
+it('binds the payment a lost answer created to its intent, without posting it again', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    $lost = ($this->deliver)(['factId' => 'fact-1']);
+    $pending = ($this->intents)();
+    fakturoidTravel($this->fake, 400);
+    $found = ($this->deliver)(['factId' => 'fact-1']);
+    $payments = ($this->invoice)()['payments'];
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($pending)->toBe([['fact-1', 'pending', null]])
+        ->and($payments)->toHaveCount(1)
+        ->and($found->receipt)->toMatchArray(['payment_id' => $payments[0]['id'], 'payment_adopted' => true])
+        ->and(($this->intents)())->toBe([['fact-1', 'posted', $payments[0]['id']]]);
+});
+
+it('never binds one Fakturoid payment to two equal captures of the same day', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json', 2);
+
+    ($this->deliver)(['factId' => 'fact-a', 'amount' => 6050]);
+    ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050]);
+    fakturoidTravel($this->fake, 400);
+    $b = ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050]);
+    $a = ($this->deliver)(['factId' => 'fact-a', 'amount' => 6050]);
+    $ids = array_column(($this->invoice)()['payments'], 'id');
+
+    expect($ids)->toHaveCount(2)
+        ->and([$a->receipt['payment_id'], $b->receipt['payment_id']])->toEqualCanonicalizing($ids)
+        ->and($a->receipt['payment_id'])->not->toBe($b->receipt['payment_id'])
+        ->and(array_column(($this->intents)(), 1))->toBe(['posted', 'posted']);
+});
+
+it('adopts a matching payment on an invoice that is already paid, and raises ALREADY_PAID when none matches', function () {
+    ($this->issue)();
+    $byHand = ($this->paidByHand)('121.00', '2026-12-08');
+
+    $adopted = ($this->deliver)(['factId' => 'fact-1']);
+    $refused = ($this->deliver)(['factId' => 'fact-2', 'amount' => 500]);
+
+    expect($adopted->receipt)->toMatchArray(['payment_id' => $byHand, 'payment_adopted' => true])
+        ->and($refused->receipt['review'])->toBe('ALREADY_PAID')
+        ->and(($this->invoice)()['payments'])->toHaveCount(1)
+        ->and(($this->intents)())->toBe([['fact-1', 'posted', $byHand], ['fact-2', 'failed', null]]);
+});
+
+it('refuses a capture in another currency than the invoice permanently', function () {
+    ($this->issue)();
+
+    $outcome = ($this->deliver)(['currency' => 'EUR', 'amount' => 484]);
+
+    expect([$outcome->kind, $outcome->code, $outcome->remedy])->toBe([DeliveryOutcome::PERMANENT, 'currency_mismatch', 'aFinaFakturoid::global.remedy_currency_mismatch'])
+        ->and(($this->invoice)()['payments'])->toBe([])
+        ->and(($this->intents)())->toBe([]);
+});
+
+it('tells the inbound side which Fakturoid payments are its own (rule 3)', function () {
+    $receipt = ($this->issue)();
+    $intent = $this->s['intents']->open($this->s['connection'], $receipt['invoice_id'], 12100, 'CZK', '2026-12-08', 'fact-1', 'k-1');
+    $id = $this->s['connection']->id();
+
+    expect($this->s['intents']->own($id, $receipt['invoice_id'], 777, 5000, 'CZK', '2026-12-08'))->toBeFalse()
+        ->and($this->s['intents']->own($id, $receipt['invoice_id'], 778, 12100, 'CZK', '2026-12-08'))->toBeTrue()
+        ->and($this->s['intents']->find($id, 'k-1')->paymentId)->toBe(778)
+        ->and($this->s['intents']->own($id, $receipt['invoice_id'], 778, 1, 'EUR', '2000-01-01'))->toBeTrue()
+        ->and($this->s['intents']->bind($intent, 779))->toBeFalse();
+});
+
+it('adopts the payment the inbound side bound to the intent first, without posting', function () {
+    $receipt = ($this->issue)();
+    $byHand = ($this->paidByHand)('121.00', '2026-12-08');
+    $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');
+    $this->s['intents']->open($this->s['connection'], $receipt['invoice_id'], 12100, 'CZK', '2026-12-08', 'fact-1', $key);
+    $this->s['intents']->own($this->s['connection']->id(), $receipt['invoice_id'], $byHand, 12100, 'CZK', '2026-12-08');
+    $posts = count($this->fake->calls('POST'));
+
+    $outcome = ($this->deliver)(['factId' => 'fact-1']);
+
+    expect($outcome->receipt['payment_id'])->toBe($byHand)
+        ->and($this->fake->calls('POST'))->toHaveCount($posts);
+});

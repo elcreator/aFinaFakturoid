@@ -200,3 +200,18 @@ it('has an English message for every error code the client raises, and only Engl
         ->and(Lang::get('error_account_blocked'))->toStartWith('The Fakturoid account is blocked')
         ->and((new AccountBlocked('x'))->messageKey())->toBe('aFinaFakturoid::global.error_account_blocked');
 });
+
+it('has an English message and remedy for every code of issuing invoices and payments', function () {
+    $codes = ['ORDER_SOURCE_MISSING', 'ORDER_NOT_FOUND', 'ORDER_DELETED', 'ORDER_CANCELLED', 'ORDER_ENVIRONMENT_MISMATCH', 'MINIMISATION_POLICY_MISSING',
+        'PAYMENT_ALLOCATION_UNKNOWN', 'CURRENCY_MISMATCH', 'IN_DOUBT_AMBIGUOUS', 'ALREADY_PAID', 'PROFORMA_OPEN', 'PDF_NOT_READY',
+        'DOCUMENT_CHANGED_AFTER_ISSUE', 'AWAITING_FULL_PAYMENT', 'AWAITING_INVOICE'];
+    $constants = [
+        ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::class))->getConstants(),
+        ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\ReviewRequired::class))->getConstants(),
+        ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::class))->getConstants(),
+    ];
+    $missing = array_values(array_filter($codes, static fn (string $c) => !Lang::has('error_' . strtolower($c)) || !Lang::has('remedy_' . strtolower($c))));
+
+    expect($missing)->toBe([])
+        ->and(array_diff($codes, array_values($constants)))->toBe([]);
+});

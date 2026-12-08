@@ -62,6 +62,14 @@ All notable changes to this package are recorded here. The format follows
   rates; a tax scenario may not be OSS and reverse charge at once.
 - `FakeFakturoid` computes invoice totals by `vat_price_mode`, the account's VAT mode and reverse charge, and keeps
   the tax, `client_*`, note and number format fields of an invoice.
+- Issuing invoices and posting payments (FK05). A `payments.v1` consumer per connection (and `orders.v1` under the
+  `on_status` trigger) with the package's minimisation allowlist; `invoice.create` through aFina's OperationRunner
+  with adoption by `custom_id`; `payment.create` per capture, dated by the capture in `fakturoid.timezone`, with the
+  payment intent stored before sending; the loop rules (own events, Fakturoid captures, intents, one document per
+  order); deposits and partial payments wait for the full payment; the invoice recorded in aFina's legal documents
+  (K44) from what Fakturoid issued, with its PDF as issued (the job `fakturoid.pdf` while Fakturoid renders);
+  `fakturoid:invoice <order> --reason=` for the manual trigger. New codes and reviews with English remedies.
+- Fake switches `vat_per_rate_summary` and `pdf_marks_paid`.
 
 ### Changed
 

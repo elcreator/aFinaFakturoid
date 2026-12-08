@@ -1,0 +1,86 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Documents;
+
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Jobs\JobHandlerInterface;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Http\Pdf;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+
+/**
+ * The job `fakturoid.pdf`: fetches an invoice PDF that Fakturoid had not rendered yet (204) and stores it in the K44
+ * document. Each attempt asks once more (with the client's own short tries); the last attempt without a PDF raises
+ * the review PDF_NOT_READY, so a missing original is seen rather than silently lost.
+ */
+final class PdfFetchJob implements JobHandlerInterface
+{
+    public function __construct(
+        private readonly ConnectionRepository $connections,
+        private readonly FakturoidClients $clients,
+        private readonly DocumentQueries $queries,
+        private readonly DocumentRecorder $recorder,
+        private readonly ReviewQueue $reviews,
+    ) {
+    }
+
+    public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
+    {
+        $p = $request->payload;
+
+        try {
+            $connection = $this->connections->get((string) ($p['connection_id'] ?? ''));
+        } catch (ConnectionException) {
+            $connection = null;
+        }
+
+        $document = $this->queries->find((string) ($p['document_id'] ?? ''));
+        $invoiceId = (int) ($p['invoice_id'] ?? 0);
+        $number = (string) ($p['number'] ?? '');
+        $subjectKey = (string) ($p['subject_key'] ?? '');
+
+        if ($connection === null || $document === null || $invoiceId <= 0) {
+            return JobOutcome::permanent('The connection or the K44 document of the PDF is gone.');
+        }
+
+        if ($document->files !== []) {
+            return JobOutcome::succeeded(['pdf' => 'held']);
+        }
+
+        try {
+            $pdf = $this->clients->forConnection($connection)->download("invoices/{$invoiceId}/download.pdf");
+
+            if ($pdf instanceof Pdf) {
+                $this->recorder->store($document->id, $pdf, (string) ($p['role'] ?? 'original'), $number, $subjectKey, $invoiceId);
+
+                return JobOutcome::succeeded(['pdf' => 'stored', 'sha256' => $pdf->sha256()]);
+            }
+        } catch (ReviewRequired $e) {
+            $this->reviews->settle($e, $connection);
+
+            return JobOutcome::permanent($e->getMessage());
+        } catch (FakturoidException $e) {
+            return $runtime->attempt() >= $request->retryPolicy->maxAttempts
+                ? JobOutcome::permanent($e->getMessage())
+                : JobOutcome::retry($e->getMessage());
+        }
+
+        if ($runtime->attempt() >= $request->retryPolicy->maxAttempts) {
+            $this->reviews->settle(new ReviewRequired(ReviewRequired::PDF_NOT_READY, "Fakturoid has not rendered the PDF of invoice {$number} after {$runtime->attempt()} attempts; the K44 document has no file.",
+                $subjectKey, ['invoice_id' => $invoiceId, 'document_id' => $document->id]), $connection);
+
+            return JobOutcome::permanent('The PDF is still not rendered.');
+        }
+
+        return JobOutcome::retry('Fakturoid is still rendering the PDF.');
+    }
+}

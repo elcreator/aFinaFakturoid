@@ -1,0 +1,386 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\DocumentStatus;
+use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Export\Capture;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = [], string $slug = FakeFakturoid::ACCOUNT): void {
+        $this->s = fakturoidExport($this->fake, $package, $slug);
+        $this->slug = $slug;
+    };
+    ($this->setUp)();
+    $this->order = fn (array $o = []) => $this->s['orders']->put(fakturoidOrder($o + ['total' => 12100]));
+    $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured($o));
+    $this->invoices = fn () => array_values(array_filter($this->fake->records('invoices', $this->slug), static fn (array $i) => $i['document_type'] === 'invoice'));
+    $this->document = fn (string $id) => $this->s['queries']->find($id);
+});
+
+// ---- MVP (spec §28.2-1) --------------------------------------------------------------------------------------
+
+it('issues one invoice and posts one payment dated by the capture, and a redelivery sends nothing again', function () {
+    ($this->order)();
+
+    $first = ($this->deliver)(['eventId' => '0192a4f0-0000-7000-8000-000000000001', 'capturedAt' => '2026-12-07T23:30:00.000Z']);
+    $writes = count($this->fake->calls('POST'));
+    $again = ($this->deliver)(['eventId' => '0192a4f0-0000-7000-8000-000000000001', 'capturedAt' => '2026-12-07T23:30:00.000Z']);
+    $invoice = ($this->invoices)()[0];
+
+    expect($first->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($first->receipt)->toMatchArray(['invoice_id' => $invoice['id'], 'number' => $invoice['number'], 'pdf' => 'stored'])
+        ->and($first->receipt['payment_id'])->toBe($invoice['payments'][0]['id'])
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($invoice['custom_id'])->toBe('evo:default:shop:order:1001')
+        ->and($invoice['status'])->toBe('paid')
+        // 23:30 UTC on the 7th is the 8th in Prague.
+        ->and($invoice['payments'])->toHaveCount(1)
+        ->and($invoice['payments'][0])->toMatchArray(['paid_on' => '2026-12-08', 'amount' => 121.0])
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($again->receipt['payment_id'])->toBe($first->receipt['payment_id'])
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(DB::table(PaymentIntents::TABLE)->get()->map(fn ($r) => [$r->status, (int) $r->payment_id])->all())->toBe([['posted', $invoice['payments'][0]['id']]]);
+});
+
+it('records the invoice in K44 from what Fakturoid issued, with its PDF as the original and links to the order and the payment', function () {
+    ($this->order)();
+
+    $receipt = ($this->deliver)(['entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa'])->receipt;
+    $document = ($this->document)($receipt['document_id']);
+    $invoice = ($this->invoices)()[0];
+    $original = $document->original();
+
+    expect([$document->provider, $document->kind, $document->externalId, $document->number, $document->format, $document->jurisdiction, $document->issuerId])
+        ->toBe(['fakturoid', 'invoice', (string) $invoice['id'], $invoice['number'], 'pdf', 'CZ', 'fakturoid:demo-shop'])
+        ->and($document->status(DocumentStatus::LIFECYCLE))->toBe(DocumentStatus::ISSUED)
+        ->and($document->dates->toArray())->toMatchArray(['time_zone' => 'Europe/Prague', 'issue' => '2026-12-08', 'supply' => '2026-12-08'])
+        ->and([$document->totals->total->amount_minor, $document->totals->taxBase->amount_minor, $document->totals->vat->amount_minor])->toBe([12100, 10000, 2100])
+        ->and($document->totals->exchangeRate)->toBeNull()
+        ->and($document->recipient)->toBeNull()
+        ->and(array_map(fn (DocumentLink $l) => [$l->type, $l->id], $document->links))->toEqualCanonicalizing([['order', '1001'], ['payment', '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa']])
+        ->and($original->role)->toBe(DocumentFile::ORIGINAL)
+        ->and($original->mime)->toBe('application/pdf')
+        ->and($original->sha256)->toBe(hash('sha256', "%PDF-1.4\n% FakeFakturoid invoice {$invoice['number']}\n%%EOF\n"))
+        ->and($this->fake->calls('GET', "accounts/demo-shop/invoices/{$invoice['id']}/download.pdf"))->toHaveCount(1);
+});
+
+it('keeps the PDF as issued: it is fetched before the payment is posted', function () {
+    $this->fake->switch('pdf_marks_paid');
+    ($this->order)();
+
+    $receipt = ($this->deliver)()->receipt;
+    $invoice = ($this->invoices)()[0];
+
+    expect($invoice['status'])->toBe('paid')
+        ->and(($this->document)($receipt['document_id'])->original()->sha256)->toBe(hash('sha256', "%PDF-1.4\n% FakeFakturoid invoice {$invoice['number']}\n%%EOF\n"));
+});
+
+it('reports the drift of Fakturoid\'s total from the order total when it rounds VAT per rate summary', function () {
+    $this->fake->switch('vat_per_rate_summary');
+    // Three lines of 0.07 at 21 %: 0.01 VAT each per line (the shop), 0.04 on the summary (Fakturoid).
+    $lines = array_map(fn (int $i) => fakturoidLine(['lineKey' => "l{$i}", 'sku' => "SKU-{$i}", 'unit' => 7]), [1, 2, 3]);
+    ($this->order)(['lines' => $lines, 'total' => 24]);
+
+    $outcome = ($this->deliver)(['amount' => 24]);
+    $invoice = ($this->invoices)()[0];
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($invoice['total'])->toBe(0.25)
+        ->and($outcome->receipt['drift_minor'])->toBe(1)
+        ->and(($this->document)($outcome->receipt['document_id'])->totals->total->amount_minor)->toBe(25);
+});
+
+// ---- Adoption and in-doubt creates (spec §18) ------------------------------------------------------------------
+
+it('adopts an invoice that already carries the order\'s custom_id instead of creating another', function () {
+    $order = ($this->order)();
+    $subject = fakturoidSubject($this->fake);
+    $existing = $this->fake->handle('POST', 'https://app.fakturoid.cz/api/v3/accounts/demo-shop/invoices.json', fakturoidFakeHeaders($this->fake),
+        (string) json_encode(fakturoidInvoiceBody($subject, ['custom_id' => 'evo:default:shop:order:1001'])))->data();
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt)->toMatchArray(['invoice_id' => $existing['id'], 'adopted' => true])
+        ->and($outcome->receipt)->not->toHaveKey('drift_minor')
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($this->fake->calls('POST', 'accounts/demo-shop/invoices.json'))->toHaveCount(1)
+        ->and(($this->document)($outcome->receipt['document_id'])->externalId)->toBe((string) $existing['id']);
+});
+
+it('creates nothing and raises IN_DOUBT_AMBIGUOUS when two invoices carry the custom_id', function () {
+    ($this->order)();
+    $subject = fakturoidSubject($this->fake);
+
+    foreach ([1, 2] as $i) {
+        $this->fake->handle('POST', 'https://app.fakturoid.cz/api/v3/accounts/demo-shop/invoices.json', fakturoidFakeHeaders($this->fake),
+            (string) json_encode(fakturoidInvoiceBody($subject, ['custom_id' => 'evo:default:shop:order:1001'])));
+    }
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['review'])->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->invoices)())->toHaveCount(2)
+        ->and($this->s['reviews']->find($outcome->receipt['review_id'])->details['invoice_ids'])->toHaveCount(2)
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe(0);
+});
+
+it('finds the invoice a lost answer created by custom_id, without a second invoice', function () {
+    ($this->order)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+
+    $lost = ($this->deliver)();
+    fakturoidTravel($this->fake, 400);
+    $next = ($this->deliver)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($lost->error)->toStartWith('IN_DOUBT')
+        ->and($next->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($next->receipt['invoice_id'])->toBe(($this->invoices)()[0]['id'])
+        ->and(($this->invoices)()[0]['payments'])->toHaveCount(1);
+});
+
+it('sends nothing again while a create may be in flight, and creates once it is proven absent', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $this->fake->inject(Fault::serverError(500), 'POST', 'accounts/*/invoices.json');
+
+    $failed = fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
+    $early = fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
+    $postsEarly = count($this->fake->calls('POST', 'accounts/demo-shop/invoices.json'));
+    fakturoidTravel($this->fake, 30 + 120 + 1);
+    $receipt = $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+
+    expect($failed)->toBeInstanceOf(InDoubt::class)
+        ->and($early)->toBeInstanceOf(InDoubt::class)
+        ->and($postsEarly)->toBe(1)
+        ->and($this->fake->calls('POST', 'accounts/demo-shop/invoices.json'))->toHaveCount(2)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and($receipt['invoice_id'])->toBe(($this->invoices)()[0]['id']);
+});
+
+it('hashes an operation key longer than 191 bytes and keeps its readable start', function () {
+    $key = InvoiceIssuer::key('afinafakturoid/conn/invoice.create/order-' . str_repeat('x', 300));
+
+    expect(strlen($key))->toBe(191)
+        ->and($key)->toStartWith('afinafakturoid/conn/invoice.create/order-xxx')
+        ->and($key)->toMatch('~/h-[0-9a-f]{32}$~')
+        ->and(InvoiceIssuer::key('afinafakturoid/conn/invoice.create/order-shop-1'))->toBe('afinafakturoid/conn/invoice.create/order-shop-1');
+});
+
+it('raises SUBJECT_REFERENCE_STALE when Fakturoid refuses the referenced contact', function () {
+    ($this->order)();
+    ($this->deliver)(['orderId' => '1001']);
+    ($this->order)(['localId' => '1002']);
+    $subjectId = ($this->invoices)()[0]['subject_id'];
+    unset($this->fake->state()->accounts['demo-shop']['subjects'][(string) $subjectId]);
+
+    $outcome = ($this->deliver)(['orderId' => '1002', 'factId' => 'fact-1002']);
+
+    expect($outcome->receipt['review'] ?? null)->toBe('SUBJECT_REFERENCE_STALE')
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+// ---- Loop rules (spec §4.2) ------------------------------------------------------------------------------------
+
+it('acknowledges its own events and Fakturoid captures without a call to Fakturoid', function () {
+    ($this->order)();
+    $calls = count($this->fake->calls());
+
+    $own = ($this->deliver)(['source' => 'afinafakturoid']);
+    $fakturoid = ($this->deliver)(['provider' => 'fakturoid']);
+
+    expect($own->receipt)->toBe(['skipped' => 'own_event'])
+        ->and($fakturoid->receipt)->toBe(['skipped' => 'fakturoid_capture'])
+        ->and($this->fake->calls())->toHaveCount($calls)
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('issues no second invoice for an order with a proforma: review PROFORMA_OPEN', function () {
+    $order = ($this->order)();
+    $this->s['references']->attach(new \Elcreator\aFina\References\ReferenceBinding($this->s['orderRefs']->query($this->s['connection'], $order, 'proforma'), '9001'));
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt['review'])->toBe('PROFORMA_OPEN')
+        ->and(($this->invoices)())->toBe([]);
+});
+
+// ---- Triggers and coverage (spec §10.1, §12.1) -----------------------------------------------------------------
+
+it('parks a deposit until the final payment issues the invoice, then posts both captures', function () {
+    ($this->order)();
+    $deposit = ($this->deliver)(['ledgerKind' => 'deposit', 'amount' => 2100, 'factId' => 'fact-deposit', 'capturedAt' => '2026-12-05T10:00:00.000Z',
+        'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000d1']);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(2100, '0192a4f0-7c1e-7d3a-9b1e-0000000000d1'), fakturoidFinancePayment(10000, '0192a4f0-7c1e-7d3a-9b1e-0000000000f1')];
+    $final = ($this->deliver)(['amount' => 10000, 'factId' => 'fact-final', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000f1']);
+    $woken = ($this->deliver)(['ledgerKind' => 'deposit', 'amount' => 2100, 'factId' => 'fact-deposit', 'capturedAt' => '2026-12-05T10:00:00.000Z',
+        'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000d1']);
+    $invoice = ($this->invoices)()[0];
+
+    expect([$deposit->kind, $deposit->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and(array_map(fn ($w) => $w->toArray(), $deposit->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001']])
+        ->and($final->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($woken->receipt['invoice_id'])->toBe($invoice['id'])
+        ->and(array_map(fn ($p) => [$p['paid_on'], $p['amount']], $invoice['payments']))->toBe([['2026-12-08', 100.0], ['2026-12-05', 21.0]])
+        ->and($invoice['status'])->toBe('paid')
+        ->and($invoice['taxable_fulfillment_due'])->toBe('2026-12-08');
+});
+
+it('parks a partial final payment until the captures cover the order, and takes a final capture at its word without Finance', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(5000, '0192a4f0-7c1e-7d3a-9b1e-0000000000a1')];
+    $partial = ($this->deliver)(['amount' => 5000, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a1']);
+    $this->s['financeHolder']['finance'] = [];
+    $final = ($this->deliver)(['amount' => 5000, 'factId' => 'fact-other', 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-0000000000a2']);
+
+    expect([$partial->kind, $partial->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and($final->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)())->toHaveCount(1);
+});
+
+it('counts no Fakturoid capture and no other currency towards the order total', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'x1', 'fakturoid'), fakturoidFinancePayment(12100, 'x2', 'card', 'EUR'), fakturoidFinancePayment(100, 'x3')];
+
+    $outcome = ($this->deliver)(['amount' => 100, 'entityId' => 'x3']);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT']);
+});
+
+it('posts a capture of a connection with another trigger only once the invoice exists', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    $order = ($this->order)();
+
+    $parked = ($this->deliver)();
+    $receipt = $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $posted = ($this->deliver)();
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_INVOICE'])
+        ->and($receipt)->not->toHaveKey('payment_id')
+        ->and($posted->receipt['invoice_id'])->toBe($receipt['invoice_id'])
+        ->and(($this->invoices)()[0]['payments'])->toHaveCount(1);
+});
+
+it('issues on a supply status under on_status, and skips other statuses and other triggers', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => ['4'], 'taxable_date' => 'trigger_date']]);
+    $event = fn (int $status) => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null,
+        '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['status' => $status, 'environment' => 'live']);
+    $this->s['orders']->put(fakturoidOrder(['status' => 2, 'total' => 12100]));
+    $skipped = $this->s['delivery']->order($this->s['connection']->id(), $event(2));
+    $this->s['orders']->put(fakturoidOrder(['status' => 4, 'total' => 12100]));
+    $issued = $this->s['delivery']->order($this->s['connection']->id(), $event(4));
+    $own = $this->s['delivery']->order($this->s['connection']->id(), new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1,
+        'afinafakturoid', 'order', '1001', null, '2026-12-08T08:00:00.000Z', '2026-12-08T08:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, []));
+
+    expect($skipped->receipt)->toBe(['skipped' => 'status'])
+        ->and($issued->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoices)())->toHaveCount(1)
+        ->and(($this->invoices)()[0]['taxable_fulfillment_due'])->toBe('2026-12-08')
+        ->and($own->receipt)->toBe(['skipped' => 'own_event']);
+
+    ($this->setUp)(['invoice' => ['trigger' => 'on_payment']]);
+
+    expect($this->s['delivery']->order($this->s['connection']->id(), $event(4))->receipt)->toBe(['skipped' => 'trigger']);
+});
+
+// ---- Refusals --------------------------------------------------------------------------------------------------
+
+it('refuses deleted, cancelled, missing and other-environment orders permanently, with a remedy', function (array $order, array $package, string $code) {
+    ($this->setUp)($package);
+
+    if ($order !== []) {
+        $this->s['orders']->put(fakturoidOrder($order + ['total' => 12100]));
+    }
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and($outcome->code)->toBe(strtolower($code))
+        ->and($outcome->remedy)->toBe('aFinaFakturoid::global.remedy_' . strtolower($code))
+        ->and(($this->invoices)())->toBe([]);
+})->with([
+    'deleted' => [['deleted' => true], [], 'ORDER_DELETED'],
+    'cancelled' => [['status' => 5], ['orders' => ['cancelled_statuses' => ['5']]], 'ORDER_CANCELLED'],
+    'missing' => [[], [], 'ORDER_NOT_FOUND'],
+    'test order' => [['environment' => 'test'], [], 'ORDER_ENVIRONMENT_MISMATCH'],
+]);
+
+it('refuses without an order port, and without the payment fields the allowlist provides', function () {
+    $noPort = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => null, $this->s['settings']);
+    $missing = fakturoidCatch(fn () => $noPort->read($this->s['connection'], '1001'));
+    $event = fakturoidCaptured();
+    $narrow = new \Elcreator\aFina\Events\IntegrationEvent($event->event_id, $event->event_type, 1, $event->source, $event->source_entity_type, $event->source_entity_id, null,
+        $event->occurred_at, $event->recorded_at, $event->correlation_id, null, array_diff_key($event->payload, ['allocations' => 1]));
+
+    $outcome = $this->s['delivery']->payment($this->s['connection']->id(), $narrow);
+
+    expect($missing->errorCode)->toBe('ORDER_SOURCE_MISSING')
+        ->and([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PERMANENT, 'minimisation_policy_missing']);
+});
+
+it('acknowledges allocations of another order source without reading the order', function () {
+    ($this->setUp)(['orders' => ['commerce_source' => 'shop']]);
+    ($this->order)();
+
+    $outcome = ($this->deliver)(['orderSource' => 'b2b']);
+
+    expect($outcome->receipt)->toBe(['skipped' => 'other_source', 'order_local_id' => '1001'])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('acknowledges an order the router sends to another connection', function () {
+    ($this->order)();
+    $other = fakturoidConnection($this->s, ['account_slug' => FakeFakturoid::SK_ACCOUNT]);
+    $this->s['router']->pin(fakturoidOrder(), new \Elcreator\aFinaFakturoid\Routing\RouteDecision($other->id(), 'test'));
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt)->toBe(['skipped' => 'other_connection', 'connection_id' => $other->id()])
+        ->and(($this->invoices)())->toBe([]);
+});
+
+it('splits a payment of several orders into one payment each and refuses one without amounts', function () {
+    ($this->order)();
+    ($this->order)(['localId' => '1002']);
+
+    $both = ($this->deliver)(['amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]]);
+    $refused = fakturoidCatch(fn () => Capture::fromEvent(fakturoidCaptured(['amount' => 24200, 'allocations' => [['shop', '1003', null], ['shop', '1004', null]]])));
+
+    expect($both->receipt['orders'])->toHaveCount(2)
+        ->and(($this->invoices)())->toHaveCount(2)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 1])
+        ->and($refused->errorCode)->toBe('PAYMENT_ALLOCATION_UNKNOWN');
+});
+
+// ---- Manual trigger ------------------------------------------------------------------------------------------
+
+it('issues an invoice by hand with fakturoid:invoice, and refuses without a reason', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    ($this->order)();
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\InvoiceCommand(), $input, $this->s['reader'], $this->s['router'], $this->s['repo'],
+        $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+
+    [$refused, $why] = $run(['order' => '1001']);
+    [$code, $out] = $run(['order' => '1001', '--reason' => 'Paid in cash at the counter']);
+    $invoice = ($this->invoices)()[0];
+
+    expect([$refused, $why])->toBe([1, 'Give the reason the invoice is issued by hand: --reason="…".'])
+        ->and($code)->toBe(0)
+        ->and($out)->toStartWith("Issued Fakturoid invoice {$invoice['number']} (id {$invoice['id']}), kept in aFina as document ")
+        ->and($invoice['payments'])->toBe([]);
+});

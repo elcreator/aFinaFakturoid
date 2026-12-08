@@ -16,6 +16,8 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `client_empty_overrides` | on | Whether an empty string in a `client_*` field of an invoice overrides the subject's value (A.13) | `""` is ignored and the subject's value prints | `""` prints nothing |
 | `custom_id_unique` | off | Whether `custom_id` is unique per account (A.11) | Duplicates are accepted; lookups by `custom_id` can return several records | A second subject or invoice with the same `custom_id` is refused with 422 `errors.custom_id` |
 | `exchange_rate_autofill` | off | Whether the API fills `exchange_rate` itself for a foreign currency (A.17) | Missing rate is refused with 422 `errors.exchange_rate` | The fake fills a fixed rate (`FX_RATES`) |
+| `pdf_marks_paid` | off | Whether the PDF of an invoice changes once it is paid (a paid stamp or the payment) | The PDF stays as issued | The bytes of a paid invoice's PDF differ |
+| `vat_per_rate_summary` | off | Whether Fakturoid rounds VAT per line or once per rate summary | VAT per line, as the package predicts | VAT per rate: the total can differ from the order's by a minor unit, which the package reports as `drift_minor` |
 
 ## Assumptions without a switch
 
@@ -30,7 +32,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `plan` strings | `Zdarma`, `Na každý den` | The values `account.json` returns are not documented (A.40) |
 | Proforma numbers | A separate series with a `P` prefix | Number formats of proformas are not documented |
 | Totals | `without_vat`: `total` adds VAT per line, rounded to 2 decimals; `from_total_with_vat`: prices include VAT; an account that is no VAT payer, or reverse charge, adds no VAT | `vat_price_mode` values conflict between pages (A.16); whether VAT is rounded per line or per rate summary is not documented; what reverse charge does to the total is not documented |
-| Partial payments | Accepted; the document is paid when nothing remains | Implied, not stated (A.20) |
+| Partial payments | Accepted; the document is paid when nothing remains; each payment carries `created_at` | Implied, not stated (A.20); `created_at` on a payment is assumed |
 | PDF | `download.pdf` answers 204 only when the `pdf_not_ready` fault is injected | Fakturoid answers 204 "for a second or two" while rendering (A.29); the client waits 2, 4 and 8 s |
 
 ## Assumptions of customers, items and mappings (FK03)
@@ -56,6 +58,19 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Reverse charge | `transferred_tax_liability: true` with the lines' rates as resolved, prices without VAT, the expected total without VAT | Which rate the lines should carry and how Fakturoid totals them is not documented; to confirm with the accountant and on the test account |
 | `client_*` | Sent from the order next to `subject_id`; Fakturoid is assumed to print them instead of the contact's. For a shared contact (`catch_all`) every field is sent, `""` when the order has none, so no other buyer's address or ids are inherited | Documented as fields of the invoice; which wins over the subject is not, nor whether `""` clears a value (switch `client_empty_overrides`). The fake prints the sent ones and falls back to the subject's |
 | `exchange_rate` | A decimal string, units of the account currency per unit of the invoice currency (`25.10` for EUR on a CZK account) | The direction is the ČNB convention; not stated on the invoice page (A.17) |
+
+## Assumptions of issuing and payments (FK05)
+
+| Topic | What the package does | Why |
+|---|---|---|
+| `total`, `subtotal`, payment `amount` | Read as a JSON number or a decimal string (`Support\Decimal`), exact in minor units of the currency | Which one the API returns is not documented; the fake answers numbers |
+| Looking an invoice up by `custom_id` | `GET invoices.json?custom_id=…`; only `document_type` `invoice` (or none) counts; one adopts, several are the review `IN_DOUBT_AMBIGUOUS` | The filter is documented (A.11); uniqueness is not (switch `custom_id_unique`) |
+| A lost create | Absent only when the lookup is empty and the last send is older than `http.timeout` + `operations.absent_margin_seconds` (120 s) | Whether a write can land after its answer timed out is not documented |
+| A lost payment | Found on the invoice's `payments[]` by amount and `paid_on`, created no earlier than 60 s before the operation was recorded, bound to no other intent of the invoice | Payments carry no reference of ours; `created_at` on a payment is assumed (the fake sends it) |
+| 403 on a paid invoice | A payment of the same amount and date on the invoice is adopted; otherwise the review `ALREADY_PAID` | A.20; the body value `already_paid` is assumed (see 403 values above) |
+| `mark_document_as_paid` | Never sent: Fakturoid is assumed to mark the invoice paid when the payments cover it | A.20 implies it |
+| PDF as issued | Fetched once, right after the invoice is created and before any payment is posted; later only by the job `fakturoid.pdf` | Whether a payment changes the PDF is not documented (switch `pdf_marks_paid`) |
+| `exchange_rate` in the answer | Recorded in K44 as printed, source `fakturoid_invoice`, dated by `taxable_fulfillment_due` (else `issued_on`) | A fixed rate has no date of its own; K44 requires one |
 
 ## Assumptions of the connection (FK02)
 

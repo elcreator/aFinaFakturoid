@@ -1,0 +1,140 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Documents\DocumentFile;
+use Elcreator\aFina\Jobs\JobId;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFinaFakturoid\Documents\LegalOriginal;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+/** A job runtime at attempt `$attempt`. */
+function fakturoidRuntime(int $attempt): JobRuntime
+{
+    return new class ($attempt) implements JobRuntime {
+        public function __construct(private readonly int $attempt)
+        {
+        }
+
+        public function jobId(): JobId
+        {
+            return new JobId(1);
+        }
+
+        public function attempt(): int
+        {
+            return $this->attempt;
+        }
+
+        public function cancellationRequested(): bool
+        {
+            return false;
+        }
+
+        public function heartbeat(): bool
+        {
+            return true;
+        }
+
+        public function progress(string $message, ?int $percent = null): bool
+        {
+            return true;
+        }
+    };
+}
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = ['invoice' => ['taxable_date' => 'issue_date']], string $slug = FakeFakturoid::ACCOUNT): void {
+        $this->s = fakturoidExport($this->fake, $package, $slug);
+    };
+    ($this->setUp)();
+    $this->issue = fn (array $order = []) => $this->s['exporter']->export($this->s['connection'], $this->s['orders']->put(fakturoidOrder($order + ['total' => 12100])),
+        $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->job = fn () => DB::table('afina_jobs')->where('job_type', DocumentRecorder::JOB)->first();
+    $this->request = function (): JobRequest {
+        $row = ($this->job)();
+
+        return new JobRequest(DocumentRecorder::JOB, 1, json_decode($row->payload, true), new \Elcreator\aFina\Jobs\ExecutionContext('afinafakturoid', $this->s['connection']->id(), 'live'),
+            '', '', new \Elcreator\aFina\Jobs\RetryPolicy(DocumentRecorder::JOB_ATTEMPTS, DocumentRecorder::JOB_DELAY_SECONDS, 3600));
+    };
+});
+
+it('leaves a PDF Fakturoid is still rendering to the job, which stores it once', function () {
+    $this->fake->inject(Fault::pdfNotReady(), 'GET', 'accounts/*/invoices/*/download.pdf', 4);
+
+    $receipt = ($this->issue)();
+    $job = ($this->job)();
+    $first = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(1));
+    $again = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(2));
+    $document = $this->s['queries']->find($receipt['document_id']);
+
+    expect($receipt['pdf'])->toBe('pending')
+        ->and($job->deduplication_key)->toBe('pdf:' . $this->s['connection']->id() . ':' . $receipt['invoice_id'])
+        ->and($first)->toEqual(JobOutcome::succeeded(['pdf' => 'stored', 'sha256' => $document->original()->sha256]))
+        ->and($again)->toEqual(JobOutcome::succeeded(['pdf' => 'held']))
+        ->and($document->files)->toHaveCount(1);
+});
+
+it('raises PDF_NOT_READY on the job\'s last attempt without a PDF, and retries before', function () {
+    $this->fake->inject(Fault::pdfNotReady(), 'GET', 'accounts/*/invoices/*/download.pdf', 12);
+    ($this->issue)();
+
+    $early = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(1));
+    $last = $this->s['pdfJob']->execute(($this->request)(), fakturoidRuntime(DocumentRecorder::JOB_ATTEMPTS));
+    $review = $this->s['reviews']->findOpen($this->s['connection']->id(), 'PDF_NOT_READY', 'order:shop:1001');
+
+    expect($early)->toEqual(JobOutcome::retry('Fakturoid is still rendering the PDF.'))
+        ->and($last)->toEqual(JobOutcome::permanent('The PDF is still not rendered.'))
+        ->and($review)->not->toBeNull();
+});
+
+it('records an adopted or reissued invoice once and does not fetch the PDF again', function () {
+    $first = ($this->issue)();
+    $second = ($this->issue)();
+
+    expect($second['document_id'])->toBe($first['document_id'])
+        ->and($second)->not->toHaveKey('pdf')
+        ->and(DB::table('afina_documents')->count())->toBe(1)
+        ->and($this->fake->calls('GET', 'accounts/demo-shop/invoices/*/download.pdf'))->toHaveCount(1);
+});
+
+it('keeps an SK company invoice PDF as a visual rendering and a private buyer\'s as the original', function () {
+    $company = fakturoidCustomer(['company' => 'Example Trade s.r.o.', 'companyId' => '31415920', 'taxId' => '2022123400', 'vatId' => 'SK2022123400', 'email' => 'buy@example.test']);
+
+    expect(LegalOriginal::role('SK', fakturoidOrder(['customer' => $company])))->toBe(DocumentFile::VISUAL)
+        ->and(LegalOriginal::role('SK', fakturoidOrder()))->toBe(DocumentFile::ORIGINAL)
+        ->and(LegalOriginal::role('CZ', fakturoidOrder(['customer' => $company])))->toBe(DocumentFile::ORIGINAL);
+
+    // A site with only the SK connection.
+    fakturoidBoot();
+    ($this->setUp)([], FakeFakturoid::SK_ACCOUNT);
+    $receipt = $this->s['exporter']->export($this->s['connection'],
+        $this->s['orders']->put(fakturoidOrder(['currency' => 'EUR', 'total' => 10000, 'lines' => [fakturoidLine(['currency' => 'EUR', 'pricesIncludeTax' => true])], 'customer' => $company, 'billing' => fakturoidAddress(['country' => 'SK', 'city' => 'Bratislava', 'postcode' => '81101'])])),
+        $this->s['client'], InvoiceExporter::ON_PAYMENT, \Elcreator\aFinaFakturoid\Export\Capture::fromEvent(fakturoidCaptured(['currency' => 'EUR', 'amount' => 10000]))[0]);
+    $document = $this->s['queries']->find($receipt['document_id']);
+
+    expect($document->jurisdiction)->toBe('SK')
+        ->and($document->original())->toBeNull()
+        ->and($document->filesOf(DocumentFile::VISUAL))->toHaveCount(1)
+        ->and($document->totals->taxBase)->toBeNull();
+});
+
+it('records the exchange rate printed on a foreign-currency invoice, dated by its taxable supply', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date'], 'currency' => ['rate_source' => 'fixed', 'fixed' => ['EUR' => '25.10']]]);
+    $line = fakturoidLine(['currency' => 'EUR', 'unit' => 1000]);
+
+    $receipt = ($this->issue)(['currency' => 'EUR', 'total' => 1210, 'lines' => [$line]]);
+    $totals = $this->s['queries']->find($receipt['document_id'])->totals;
+
+    expect($totals->total->currency)->toBe('EUR')
+        ->and($totals->exchangeRate)->toBe(['rate' => '25.10', 'source' => 'fakturoid_invoice', 'date' => '2026-12-08']);
+});
