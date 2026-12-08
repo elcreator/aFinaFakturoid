@@ -12,7 +12,7 @@ final class NotConnected extends FakturoidException
 {
     public const CODE = 'NOT_CONNECTED';
 
-    public function __construct(string $message = 'The Fakturoid account is not connected: connect it in the manager (aFinaFakturoid → Connect).')
+    public function __construct(string $message = 'The Fakturoid account is not connected: click Connect on the connection\'s card in aFina → Connections.')
     {
         parent::__construct(self::CODE, $message);
     }

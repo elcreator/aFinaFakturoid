@@ -336,6 +336,7 @@ final class FakeFakturoid
             Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->status === 503 ? 'maintenance' : 'internal_error', 'Injected by FakeFakturoid.'),
             Fault::ACCOUNT_BLOCKED => FakeResponse::error(402, 'account_blocked', 'The account is blocked (injected by FakeFakturoid).'),
             Fault::GRANT_REVOKED => FakeResponse::error(400, 'invalid_grant', 'The authorization was revoked (injected by FakeFakturoid).'),
+            Fault::UNAUTHORIZED => FakeResponse::error(401, 'unauthorized', 'The access token is not accepted (injected by FakeFakturoid).'),
             Fault::PDF_NOT_READY => new FakeResponse(204, '', $this->rateHeaders()),
             default => new FakeResponse(0, '', [], $fault),
         };

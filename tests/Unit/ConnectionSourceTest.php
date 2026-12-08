@@ -4,6 +4,8 @@
 
 use Elcreator\aFina\Connections\ConnectionConfigSync;
 use Elcreator\aFina\Connections\ConnectionRefused;
+use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnectionSource;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
@@ -28,6 +30,53 @@ it('declares the §5.2 fields with the secrets write-only', function () {
         ->and($schema->field('plan')->options)->toBe(['auto', 'zdarma', 'na_lehko', 'na_kazdy_den', 'na_maximum', 'test'])
         ->and($schema->field('client_id')->help)->toBe('aFinaFakturoid::global.field_client_id_help')
         ->and(\Elcreator\aFinaFakturoid\Support\Lang::get('field_client_id_help'))->toContain('OAuth 2 pro tvůrce aplikací');
+});
+
+it('declares Fakturoid\'s OAuth profile: authorization code without PKCE or scopes, HTTP Basic, the User-Agent, no rotation', function () {
+    $connection = fakturoidConnection($this->s, connect: false);
+    $profile = $this->s['manager']->oauthProfile($connection);
+
+    expect($profile)->toBeInstanceOf(OAuthProfile::class)
+        ->and([$profile->authorizeUrl, $profile->tokenUrl, $profile->revokeUrl])->toBe([
+            'https://app.fakturoid.cz/api/v3/oauth', 'https://app.fakturoid.cz/api/v3/oauth/token', 'https://app.fakturoid.cz/api/v3/oauth/revoke',
+        ])
+        ->and([$profile->pkce, $profile->clientAuth, $profile->rotatesRefreshToken, $profile->scopes, $profile->resource, $profile->registration])
+        ->toBe([OAuthProfile::PKCE_NONE, OAuthProfile::CLIENT_BASIC, false, [], null, null])
+        ->and($profile->headers)->toBe(['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')'])
+        ->and($this->fake->calls())->toBe([]);
+});
+
+it('declares none of the credential keys the kernel keeps an OAuth grant under', function () {
+    $keys = array_map(fn ($f) => $f->key, $this->s['manager']->schema('fakturoid')->fields);
+
+    expect(array_intersect($keys, OAuthCredentials::KEYS))->toBe([])
+        ->and(FakturoidConnectionSource::SECRETS)->toBe([OAuthCredentials::DECLARED_CLIENT_ID, OAuthCredentials::DECLARED_CLIENT_SECRET]);
+});
+
+it('takes the profile\'s endpoints from the connection\'s base URL, and none for another provider', function () {
+    $connection = fakturoidConnection($this->s, environment: 'test', connect: false);
+    $settings = new \Elcreator\aFinaFakturoid\Support\Settings(fakturoidPackage(['http' => ['base_url' => 'http://127.0.0.1:8098/api/v3']]));
+    $clients = new \Elcreator\aFinaFakturoid\Http\FakturoidClients($this->s['repo'], $this->s['http'], $settings, $this->s['quota'], $this->s['snapshots']);
+    $source = new FakturoidConnectionSource(fn () => $clients);
+    $other = new \Elcreator\aFina\Connections\Connection('0192a4f0-7c1e-7d3a-9b1e-000000000009', 'books', 'invoicing', 'live', 'x', 'active', [], 1, 1, null, false);
+
+    expect($source->oauthProfile($connection)->tokenUrl)->toBe('http://127.0.0.1:8098/api/v3/oauth/token')
+        ->and($source->oauthProfile($other))->toBeNull();
+});
+
+it('still answers a profile when the settings make no client, so the card and the form keep working', function () {
+    $connection = fakturoidConnection($this->s, connect: false);
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', 'invoicing', 'live', $connection->accountKey(), $connection->status(),
+        ['contact_email' => 'not-an-email'] + $connection->config(), $connection->configRevision()));
+    $broken = $this->s['repo']->get($connection->id());
+    $profile = $this->s['manager']->oauthProfile($broken);
+
+    expect($profile->tokenUrl)->toBe('https://app.fakturoid.cz/api/v3/oauth/token')
+        ->and($profile->headers)->toBe([])
+        ->and($this->s['manager']->storedSecretKeys($broken->id()))->toEqualCanonicalizing(['client_id', 'client_secret'])
+        ->and($this->s['manager']->test($broken->id())->check->message)->toContain('contact email')
+        ->and(fakturoidCatch(fn () => $this->s['clients']->tokens($broken)))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\ConfigurationError::class)
+        ->and($this->fake->calls())->toBe([]);
 });
 
 it('creates an active connection through the kernel ConnectionManager, the secrets encrypted', function () {

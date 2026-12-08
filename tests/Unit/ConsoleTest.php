@@ -63,6 +63,8 @@ it('fails with a reason for an unknown connection or refused credentials', funct
 it('runs the check of every connection and shows steps, plan, quota and environment', function () {
     fakturoidConnection($this->s);
     fakturoidConnection($this->s, ['account_slug' => FakeFakturoid::FREE_ACCOUNT]);
+    $callback = 'https://shop.127.0.0.1.nip.io/manager/modules/' . md5('aFina') . '/oauth/callback';
+    \Illuminate\Container\Container::getInstance()['config']->set('cms.settings.aFina.oauth.callback_url', $callback);
 
     [$code, $output] = fakturoidRun(new DoctorCommand(), [], $this->s['connections'], $this->s['manager'], $this->s['clients']);
 
@@ -73,8 +75,21 @@ it('runs the check of every connection and shows steps, plan, quota and environm
         ->and($output)->toContain('plan: na_kazdy_den')->toContain('plan: zdarma')
         ->and($output)->toMatch('~quota 2026-12: \d+ of 3000 requests used \(0 %\), about \d+ MVP orders left; poll every \d+ min~')
         ->and($output)->toContain('environment: live, Fakturoid host: app.fakturoid.cz')
-        ->and($output)->toContain('Redirect URL for the Fakturoid OAuth app, from the site URL the console sees: /manager/modules/' . md5('aFinaFakturoid') . '/oauth/callback');
+        ->and($output)->toContain("Redirect URL for the Fakturoid OAuth app (aFina's OAuth callback), from the site URL the console sees: {$callback}")
+        ->and($output)->not->toContain('nip.io (such as');
     ($this->private)($output);
+});
+
+it('says when the console sees no redirect URL, and warns about a localhost one', function () {
+    $connection = fakturoidConnection($this->s);
+    $config = \Illuminate\Container\Container::getInstance()['config'];
+
+    [, $none] = fakturoidRun(new DoctorCommand(), ['connection' => $connection->id()], $this->s['connections'], $this->s['manager'], $this->s['clients']);
+    $config->set('cms.settings.aFina.oauth.callback_url', 'http://localhost/manager/modules/' . md5('aFina') . '/oauth/callback');
+    [, $local] = fakturoidRun(new DoctorCommand(), ['connection' => $connection->id()], $this->s['connections'], $this->s['manager'], $this->s['clients']);
+
+    expect($none)->toContain('No redirect URL: the console sees no absolute manager URL')
+        ->and($local)->toContain('Fakturoid refuses localhost')->toContain('nip.io');
 });
 
 it('fails when a connection is not usable, and records the check', function () {

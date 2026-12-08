@@ -2,8 +2,8 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use Elcreator\aFinaFakturoid\Auth\AuthorizationCodeTokens;
-use Elcreator\aFinaFakturoid\Auth\OAuthEndpoint;
+use Elcreator\aFina\Connections\OAuth\OAuthCredentials;
+use Elcreator\aFina\Connections\OAuth\OAuthTokens;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
 use Elcreator\aFinaFakturoid\Exceptions\ConfigurationError;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
@@ -144,8 +144,56 @@ it('moves the connection to needs_reauth on a second 401 of a business call', fu
     $e = fakturoidCatch(fn () => $this->s['clients']->forConnection($this->connection, $refused)->get('invoices.json'));
 
     expect($e)->toBeInstanceOf(AuthFailed::class)
+        ->and($refused->refused)->toBe(['fake-access-never-valid-2'])
         ->and($this->s['repo']->get($this->connection->id())->status())->toBe('needs_reauth')
         ->and($this->s['repo']->get($this->connection->id())->statusReason())->toBe('access_refused');
+});
+
+it('reports a second 401 to the kernel with the refreshed token: the grant is dropped and the connection needs_reauth', function () {
+    $client = $this->s['clients']->forConnection($this->connection);
+    $client->get('account.json');
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::unauthorized(), 'GET', 'accounts/*/invoices.json', 2)->clearJournal();
+
+    $e = fakturoidCatch(fn () => $client->get('invoices.json'));
+    $connection = $this->s['repo']->get($this->connection->id());
+
+    expect($e)->toBeInstanceOf(AuthFailed::class)
+        ->and(($this->grants)())->toBe(1)
+        ->and(array_map(fn ($c) => $c->status, $this->fake->calls('GET')))->toBe([401, 401])
+        ->and([$connection->status(), $connection->statusReason()])->toBe(['needs_reauth', 'access_refused'])
+        ->and(($this->stored)())->not->toHaveKey('access_token')
+        ->and(($this->stored)()['refresh_token'])->toBe(FakeFakturoid::REFRESH_TOKEN);
+});
+
+it('ignores a late 401 report for a token the kernel no longer holds', function () {
+    $tokens = $this->s['clients']->tokens($this->connection);
+    $old = $tokens->token();
+    $tokens->invalidate();
+    $new = $tokens->token();
+
+    $tokens->refused($old);
+
+    expect($new)->not->toBe($old)
+        ->and(($this->stored)()['access_token'])->toBe($new)
+        ->and($this->s['repo']->get($this->connection->id())->status())->toBe('active');
+});
+
+it('waits for a new connect when the grant was stored by 0.1.3 or earlier, sending nothing', function () {
+    // The package's own formula before the kernel's connect: such a grant counts as none.
+    $this->s['repo']->replaceOAuthCredentials($this->connection->id(), [
+        'grant_client' => substr(hash('sha256', 'fakturoid-app:' . FakeFakturoid::CLIENT_ID), 0, 16),
+        'access_token' => null,
+        'expires_at' => null,
+    ]);
+    $this->fake->clearJournal();
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
+    $checked = $this->s['manager']->test($this->connection->id());
+
+    expect($e)->toBeInstanceOf(NotConnected::class)
+        ->and($checked->connection->status())->toBe('pending_auth')
+        ->and($checked->check->checks)->toMatchArray(['client' => true, 'authorization' => false, 'missing' => 'authorization'])
+        ->and($this->fake->calls())->toBe([]);
 });
 
 it('refreshes nothing for a disabled connection and never moves it', function () {
@@ -246,6 +294,7 @@ it('keeps the grants, the secret and the Authorization header out of logs, check
         ->and($this->s['repo']->get($this->connection->id())->status())->toBe('active');
 });
 
-it('documents the renewal margin and the default lifetime', function () {
-    expect([AuthorizationCodeTokens::RENEW_BEFORE, OAuthEndpoint::DEFAULT_TTL])->toBe([300, 7200]);
+it('documents the renewal margin and Fakturoid\'s lifetime', function () {
+    expect([OAuthTokens::DEFAULT_REFRESH_BEFORE, FakeFakturoid::TOKEN_TTL])->toBe([300, 7200])
+        ->and(($this->stored)()[OAuthCredentials::GRANT_CLIENT])->toBe(OAuthCredentials::clientHash(FakeFakturoid::CLIENT_ID));
 });

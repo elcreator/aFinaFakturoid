@@ -148,7 +148,7 @@ it('builds the routing, subject, line, mapping and review services from the kern
     }
 });
 
-it('mounts the Connect page and the OAuth callback as a manager routing module on boot', function () {
+it('mounts no manager module or OAuth callback of its own: connecting is the kernel\'s', function () {
     $app = new class () extends Container {
         public array $modules = [];
 
@@ -167,12 +167,25 @@ it('mounts the Connect page and the OAuth callback as a manager routing module o
     };
 
     $provider->boot();
-    $routes = (string) file_get_contents(fakturoidPath('routes/manager.php'));
 
-    expect($app->modules)->toBe([['aFinaFakturoid', 'manager.php', aFinaFakturoidServiceProvider::MODULE_ICON]])
-        ->and($routes)->toContain("Route::get('/oauth/callback'")
-        ->and($routes)->toContain("Route::post('/connections/{id}/connect'")
-        ->and($routes)->not->toContain('withoutMiddleware');
+    expect($app->modules)->toBe([])
+        ->and(is_dir(fakturoidPath('routes')))->toBeFalse()
+        ->and(is_dir(fakturoidPath('src/Manager')))->toBeFalse();
+});
+
+it('declares the Fakturoid kind as an OAuth connection source to the kernel', function () {
+    fakturoidBoot();
+    $app = \Illuminate\Container\Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->instance(\Illuminate\Http\Client\Factory::class, new \Illuminate\Http\Client\Factory());
+    $app->singleton(\Elcreator\aFina\Connections\ConnectionSources::class, static fn () => new \Elcreator\aFina\Connections\ConnectionSources());
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    $sources = $app->make(\Elcreator\aFina\Connections\ConnectionSources::class);
+    $connection = new \Elcreator\aFina\Connections\Connection('0192a4f0-7c1e-7d3a-9b1e-000000000001', 'fakturoid', 'invoicing', 'live', 'demo-shop', 'pending_auth',
+        ['account_slug' => 'demo-shop', 'contact_email' => FAKTUROID_TEST_CONTACT], 1, 1, null, false);
+
+    expect($sources->oauthProfile($connection)?->tokenUrl)->toBe('https://app.fakturoid.cz/api/v3/oauth/token');
 });
 
 it('registers nothing and logs nothing before the kernel tables exist', function () {

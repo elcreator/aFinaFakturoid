@@ -51,6 +51,8 @@ function fakturoidBoot(bool $migrate = true): Container
     $container->instance('config', new Repository(['app' => ['fallback_locale' => 'en']]));
 
     FakturoidTestCore::$config = [];
+    FakturoidTestCore::$manager = 0;
+    FakturoidTestCore::$permissions = [];
     $container->instance(Crypt::class, new Crypt(Crypt::generateKey()));
     $container->singleton(ConnectionRepository::class);
     Carbon::setTestNow();
@@ -358,6 +360,16 @@ function fakturoidServices(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake
 
     $app->instance(\Elcreator\aFina\Connections\ConnectionSources::class, $sources);
     $app->instance(\Elcreator\aFina\Connections\ConnectionManager::class, $manager);
+    // The kernel's OAuth connect and tokens, as aFina binds them, with the fake behind the HTTP factory.
+    $app->bind(\Elcreator\aFina\Connections\OAuth\OAuthClient::class, static fn () => new \Elcreator\aFina\Connections\OAuth\Hybrid\HybridOAuthClient($http));
+    $app->singleton(\Elcreator\aFina\Connections\OAuth\OAuthStates::class);
+    $app->bind(\Elcreator\aFina\Connections\OAuth\OAuthConnect::class, static fn ($app) => new \Elcreator\aFina\Connections\OAuth\OAuthConnect(
+        $repo,
+        $manager,
+        $app->make(\Elcreator\aFina\Connections\OAuth\OAuthStates::class),
+        $app->make(\Elcreator\aFina\Connections\OAuth\OAuthClient::class),
+        $logger,
+    ));
     $app->instance(\Elcreator\aFinaFakturoid\Http\FakturoidClients::class, $clients);
     $app->instance(\Elcreator\aFinaFakturoid\Connections\FakturoidConnections::class, $connections);
 
@@ -390,13 +402,13 @@ function fakturoidConnection(array $services, array $config = [], ?array $creden
     return $services['manager']->test($connection->id())->connection;
 }
 
-/** Stores a refresh grant on the connection as the OAuth callback does (no access grant cached). */
+/** Stores a refresh grant on the connection where the kernel's OAuth connect keeps it (no access token yet). */
 function fakturoidGrant(array $services, \Elcreator\aFina\Connections\Connection $connection, string $clientId = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::CLIENT_ID, string $refreshToken = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::REFRESH_TOKEN): void
 {
     $repo = $services['repo'];
-    $repo->withLock($connection->id(), static fn ($c) => $repo->replaceCredentials($c->id(), $c->credentialsRevision(), [
-        'refresh_token' => $refreshToken,
-        'grant_client' => \Elcreator\aFinaFakturoid\Auth\AuthorizationCodeTokens::appKey($clientId),
+    $repo->withLock($connection->id(), static fn ($c) => $repo->replaceOAuthCredentials($c->id(), [
+        \Elcreator\aFina\Connections\OAuth\OAuthCredentials::REFRESH_TOKEN => $refreshToken,
+        \Elcreator\aFina\Connections\OAuth\OAuthCredentials::GRANT_CLIENT => \Elcreator\aFina\Connections\OAuth\OAuthCredentials::clientHash($clientId),
     ]));
 }
 

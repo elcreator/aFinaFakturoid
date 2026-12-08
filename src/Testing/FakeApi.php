@@ -51,13 +51,19 @@ final class FakeApi
 
     /**
      * The authorize page (A.4) as if the owner approved at once: a redirect to the app's redirect URI with a code
-     * and the state. An unknown app or a redirect URI other than the registered one is refused with 400.
+     * and the state. An unknown app, a redirect URI other than the registered one or one on `localhost` (which
+     * Fakturoid does not allow) is refused with 400.
      */
     private function authorize(FakeRequest $request): FakeResponse
     {
         $q = $request->query;
         $client = $this->fake->state()->clients[(string) ($q['client_id'] ?? '')] ?? null;
         $redirect = (string) ($q['redirect_uri'] ?? '');
+        $host = strtolower(trim((string) parse_url($redirect, PHP_URL_HOST), '[]'));
+
+        if ($host === 'localhost' || str_ends_with($host, '.localhost')) {
+            return FakeResponse::error(400, 'invalid_request', 'localhost is not allowed as a redirect URI.');
+        }
 
         if ($client === null || ($q['response_type'] ?? null) !== 'code' || $redirect === ''
             || (($client['redirect_uri'] ?? null) !== null && $client['redirect_uri'] !== $redirect)) {

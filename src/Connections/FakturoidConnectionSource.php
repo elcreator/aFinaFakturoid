@@ -8,6 +8,8 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionField;
 use Elcreator\aFina\Connections\ConnectionSchema;
+use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
+use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Account\Plans;
@@ -19,23 +21,29 @@ use Elcreator\aFinaFakturoid\Exceptions\NotFound;
 use Elcreator\aFinaFakturoid\Exceptions\PolicyRefused;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Exceptions\Transient;
+use Elcreator\aFinaFakturoid\Http\ClientConfig;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
 use Elcreator\aFinaFakturoid\Support\Lang;
 
 /**
  * The Fakturoid connection kind in the aFina kernel (spec §5): its form in aFina's Connections tab, console and
- * agent tools, the validation of its settings before they are stored, and its check.
+ * agent tools, the validation of its settings before they are stored, its OAuth profile and its check.
  *
  * A package ConnectionSource rather than a connector manifest: only a source gets `pending_auth`, `validate()` and
  * fields bound after connect. No manifest of the same id is registered, as the kernel's own source answers first
  * and would shadow this one.
  *
+ * Connecting is the kernel's (`OAuthConnectionSource`): Connect on the connection's card in aFina, aFina's one
+ * callback and state, the code exchange, and the grant kept and refreshed by the kernel. The profile says how
+ * Fakturoid speaks OAuth (A.4): authorization code without PKCE or scopes, HTTP Basic, the User-Agent with the
+ * connection's contact on every token call, and a refresh token that is never rotated.
+ *
  * `check()` is read-only at Fakturoid and runs the steps of §5.5 in order: the OAuth app's client id and secret,
  * then the authorization the manager gave with Connect (`pending_auth` until then), then the rest. It never reports
  * `active` for a connection outside active and degraded without refreshing its authorization at Fakturoid now.
  */
-final class FakturoidConnectionSource implements ValidatingConnectionSource
+final class FakturoidConnectionSource implements ValidatingConnectionSource, OAuthConnectionSource
 {
     public const VAT_PAYER = ['auto', 'yes', 'no'];
 
@@ -100,6 +108,38 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource
         return $errors;
     }
 
+    /**
+     * Built from the package settings and the connection's own settings only: nothing is decrypted or sent. When
+     * they make no client (no valid contact email, a custom base URL refused on a live connection), the profile
+     * still answers, with Fakturoid's own endpoints and no User-Agent, so the connection's card and form keep
+     * working; the check names the setting, and a token call without the User-Agent is refused by Fakturoid.
+     */
+    public function oauthProfile(Connection $connection): ?OAuthProfile
+    {
+        if ($connection->provider() !== FakturoidConnections::PROVIDER) {
+            return null;
+        }
+
+        try {
+            $config = ClientConfig::fromArray(($this->clients)()->settings()->forConnection($connection), [
+                'contact_email' => $connection->config()['contact_email'] ?? null,
+            ], $connection->environment());
+            [$base, $headers] = [$config->baseUrl, ['User-Agent' => $config->userAgent]];
+        } catch (FakturoidException) {
+            [$base, $headers] = [ClientConfig::DEFAULT_BASE_URL, []];
+        }
+
+        return new OAuthProfile(
+            authorizeUrl: $base . '/oauth',
+            tokenUrl: $base . '/oauth/token',
+            revokeUrl: $base . '/oauth/revoke',
+            pkce: OAuthProfile::PKCE_NONE,
+            clientAuth: OAuthProfile::CLIENT_BASIC,
+            rotatesRefreshToken: false,
+            headers: $headers,
+        );
+    }
+
     public function check(Connection $connection, ?string $actorId): ?ConnectionCheck
     {
         if ($connection->provider() !== FakturoidConnections::PROVIDER) {
@@ -130,7 +170,8 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource
 
         try {
             $tokens = $clients->tokens($connection, true);
-            // Outside active and degraded a cached grant proves nothing: the stored authorization is refreshed now.
+            // Outside active and degraded a stored token proves nothing (not even the one the connect just got): the
+            // authorization is refreshed now.
             in_array($connection->status(), ['active', 'degraded'], true) ? $tokens->token() : $tokens->renew();
         } catch (NotConnected) {
             return new ConnectionCheck('pending_auth', Lang::get('check_not_connected'), ['client' => true, 'authorization' => false, 'missing' => 'authorization']);
