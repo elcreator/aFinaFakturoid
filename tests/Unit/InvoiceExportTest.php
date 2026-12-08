@@ -386,6 +386,17 @@ it('refuses a view whose minimisation policy stripped allocations, and acknowled
         ->and(($this->invoices)())->toBe([]);
 });
 
+it('parks with a clear reason when the order has more Finance payments than are read', function () {
+    ($this->order)();
+    $this->s['financeHolder']['finance'] = null;
+
+    $outcome = ($this->deliver)(['amount' => 12100]);
+
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
+        ->and($outcome->error)->toContain('sum is not known')
+        ->and(($this->invoices)())->toBe([]);
+});
+
 it('counts captures net of refunds: a refunded earlier capture and a small new one do not cover the order', function () {
     ($this->order)();
     $this->s['financeHolder']['finance'] = [

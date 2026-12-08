@@ -141,15 +141,25 @@ final class InvoiceExporter
         // `final` is no proof of the amount: without Finance only this capture counts.
         $covered = $this->covered($order, $capture);
 
+        if ($covered === null) {
+            throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "Order {$order->localId} has more payment records in aFina Finance than are read (" . (OrderPayments::PAGE * OrderPayments::MAX_PAGES) . "); their sum is not known, so the invoice waits. Issue it with fakturoid:invoice once the order is paid.", $wakeOn);
+        }
+
         if ($covered < $order->total->amount_minor) {
             throw new WaitingFor(WaitingFor::AWAITING_FULL_PAYMENT, "The captures of order {$order->localId} cover {$covered} of {$order->total->amount_minor} minor units; the invoice waits for the full payment.", $wakeOn);
         }
     }
 
-    /** The captured sum of the order less refunds, by other providers than Fakturoid, in its currency. */
-    private function covered(OrderSnapshot $order, Capture $capture): int
+    /** The captured sum of the order less refunds, by other providers than Fakturoid, in its currency; null: not known. */
+    private function covered(OrderSnapshot $order, Capture $capture): ?int
     {
-        $records = array_values(array_filter(($this->financePayments)($order),
+        $all = ($this->financePayments)($order);
+
+        if ($all === null) {
+            return null;
+        }
+
+        $records = array_values(array_filter($all,
             static fn (PaymentRecord $p) => $p->provider !== 'fakturoid' && $p->currency === $order->currency));
         $sum = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $records));
         $listed = $capture->financePaymentId !== null && in_array($capture->financePaymentId, array_map(static fn (PaymentRecord $p) => $p->id, $records), true);

@@ -602,7 +602,7 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
         $s['poster'],
         $s['settings'],
         $s['clock'],
-        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): array => $holder['finance'],
+        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'],
     );
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings']);

@@ -309,8 +309,8 @@ invoice. The order itself is always read through aFina's order port, never from 
 `fact_id` is keyed by its event id.
 
 - **Trigger** (`invoice.trigger`): `on_payment` (default) issues the invoice when a capture by another provider than
-  Fakturoid makes the captures of the order cover its total. The captures are summed from aFina Finance, each less
-  its refunds; without Finance only the amount the capture allocates to the order counts, whatever its
+  Fakturoid makes the captures of the order cover its total. The captures are summed from aFina Finance (every
+  page, up to 5000 records; past that the invoice waits), each less its refunds; without Finance only the amount the capture allocates to the order counts, whatever its
   `ledger_kind`. A deposit never issues it; deposits and partial payments wait (`AWAITING_FULL_PAYMENT`) and are posted on the invoice once the
   final payment issued it. In a payment of several orders each order goes on its own: the ready ones are issued
   and paid, and the event waits only for the others.
@@ -324,9 +324,10 @@ invoice. The order itself is always read through aFina's order port, never from 
 - **Payments.** Each capture becomes one Fakturoid payment: the amount allocated to the order, `paid_on` the
   capture's date in `fakturoid.timezone`, `send_thank_you_email` from `payments.thank_you_email`. The payment intent
   is stored before sending, so the package never takes its own payment for a new one later. A capture in another
-  currency than the invoice is refused (`CURRENCY_MISMATCH`). After a lost answer the payment is adopted only when
-  exactly one unclaimed payment of the same amount and date, created since the send, is on the invoice; several, or
-  one without `created_at`, are the review `IN_DOUBT_AMBIGUOUS` once the send window has passed. On an invoice that
+  currency than the invoice is refused (`CURRENCY_MISMATCH`). After a lost answer nothing is decided until the send
+  window has passed, as the write may still land; then the payment is adopted only when exactly one unclaimed payment
+  of the same amount and date, created within the window, is on the invoice; several, or one without `created_at`,
+  are the review `IN_DOUBT_AMBIGUOUS`. On an invoice that
   is already paid the one unclaimed payment of the same amount and date is adopted; several are
   `IN_DOUBT_AMBIGUOUS`, none is the review `ALREADY_PAID`.
 - **Loops.** The package ignores its own events and captures whose provider is Fakturoid (those come from

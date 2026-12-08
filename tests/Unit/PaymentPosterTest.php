@@ -48,11 +48,14 @@ it('binds the payment a lost answer created to its intent, without posting it ag
 
     $lost = ($this->deliver)(['factId' => 'fact-1']);
     $pending = ($this->intents)();
+    fakturoidTravel($this->fake, 30);
+    $early = ($this->deliver)(['factId' => 'fact-1']);
     fakturoidTravel($this->fake, 400);
     $found = ($this->deliver)(['factId' => 'fact-1']);
     $payments = ($this->invoice)()['payments'];
 
     expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($early->kind)->toBe(DeliveryOutcome::RETRY)
         ->and($pending)->toBe([['fact-1', 'pending', null]])
         ->and($payments)->toHaveCount(1)
         ->and($found->receipt)->toMatchArray(['payment_id' => $payments[0]['id'], 'payment_adopted' => true])
@@ -107,6 +110,28 @@ it('posts each capture of one payment without fact ids once, keyed by its event'
         ->and($again->receipt['payment_id'])->toBe($a->receipt['payment_id'])
         ->and(count($this->fake->calls('POST')))->toBe($writes)
         ->and(array_column(($this->intents)(), 0))->toBe(['event-0192a4f0-0000-7000-8000-0000000000f1', 'event-0192a4f0-0000-7000-8000-0000000000f2']);
+});
+
+it('adopts no equal payment inside the send window, and reviews once its own write landed next to it', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $invoiceId = (string) ($this->invoice)()['id'];
+    // The write is still in flight: it is not on the invoice yet.
+    $ours = $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][$invoiceId]['payments'];
+    $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][$invoiceId]['payments'] = [];
+    fakturoidTravel($this->fake, 30);
+    ($this->paidByHand)('60.50', '2026-12-08');
+    $inWindow = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][$invoiceId]['payments'][] = $ours[0];
+    fakturoidTravel($this->fake, 400);
+    $after = ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($inWindow->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($after->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->invoice)()['payments'])->toHaveCount(2)
+        ->and(($this->intents)())->toBe([['fact-1', 'pending', null]]);
 });
 
 it('raises a review instead of adopting when an equal payment appeared next to the lost one', function () {

@@ -40,8 +40,9 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * package's own even when its answer is lost or the process dies after sending. A lost answer is recovered from the
  * invoice's `payments[]` only when exactly one payment can be told apart as ours: bound to no intent, the same
  * amount and `paid_on`, and a `created_at` between 60 s before the operation was recorded and the end of the send
- * window (last send + `http.timeout` + `operations.absent_margin_seconds`). A payment without `created_at` or
- * recorded after the window, or several in it, leave it in doubt; once the window has passed that is the review
+ * window (last send + `http.timeout` + `operations.absent_margin_seconds`). Nothing is decided before the window
+ * has passed, as the write may still land next to an equal payment of someone else's. After it: one such payment is
+ * adopted, none is absent, and several, one without `created_at` or one recorded after the window are the review
  * IN_DOUBT_AMBIGUOUS, never a guess.
  *
  * Fakturoid refuses a payment on a paid invoice (403, A.20): nothing was written, so any payment there was made by
@@ -218,17 +219,20 @@ final class PaymentPoster
         // Without created_at, or recorded after our write could have landed: not ours for sure, so never absent either.
         $unknown = array_values(array_filter($candidates, static fn (array $p) => $created($p) === null || ($until !== null && $created($p) > $until)));
 
+        // Our write may still land until the window ends: a lone equal payment before then may be someone else's.
+        if (!$passed) {
+            return Recovery::inconclusive('the payment may still be in flight');
+        }
+
         if (count($inWindow) === 1 && $unknown === []) {
             return Recovery::found(['id' => (int) $inWindow[0]['id'], 'adopted' => true]);
         }
 
         if ($inWindow === [] && $unknown === []) {
-            return $passed ? Recovery::absent() : Recovery::inconclusive('the payment may still be in flight');
+            return Recovery::absent();
         }
 
-        if ($passed) {
-            $doubt = [...$inWindow, ...$unknown];
-        }
+        $doubt = [...$inWindow, ...$unknown];
 
         return Recovery::inconclusive('IN_DOUBT_AMBIGUOUS: the payment cannot be told apart from another of the same amount and date');
     }

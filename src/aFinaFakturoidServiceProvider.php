@@ -33,6 +33,7 @@ use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Export\OrderPayments;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
@@ -176,7 +177,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(PaymentPoster::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
-            static fn (OrderSnapshot $order): array => $app->make(PaymentQueries::class)->forOrder($order->localId, $order->environment, $order->source),
+            (new OrderPayments(static fn (OrderSnapshot $order, int $limit, int $offset): array => $app->make(PaymentQueries::class)
+                ->forOrder($order->localId, $order->environment, $order->source, null, $limit, $offset)))(...),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ConnectionRepository::class),
