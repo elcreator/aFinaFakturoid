@@ -476,6 +476,7 @@ final class CaptureRecorder
         return $documented;
     }
 
+    /** One tax document per payment, dated by it (LB-CZ-VAT-20A-2). */
     private function queueTaxDocument(Connection $connection, InboundTarget $target, ?string $scenario, string $status, array $payment): void
     {
         if ($this->taxDocuments !== null && $scenario === AdvanceScenario::TAX_DOCUMENT && in_array($status, [Advances::AWAITING, Advances::OVERDUE], true)) {

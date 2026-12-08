@@ -83,11 +83,11 @@ package that are not listed here will be covered by a later backfill.
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235
 - **Used in:** nothing. The built-in Czech rule is the domestic one (LB-CZ-VAT-28-8).
 
-### LB-CZ-VAT-21: date of taxable supply of the final invoice (unverified)
+### LB-CZ-VAT-DUZP: date of taxable supply of the final invoice (unverified)
 
 - **Jurisdiction:** CZ
 - **Act:** Zákon č. 235/2004 Sb., o dani z přidané hodnoty (ZDPH)
-- **Provision:** candidate § 21 (unverified)
+- **Provision:** candidate § 21 (unverified; the ID names no paragraph, so it stays when this is verified)
 - **Summary:** the taxable supply happens on the day the goods are delivered or the service is provided, not on the
   day an invoice is issued. The final invoice that settles the tax documents therefore carries the day of supply
   given by its trigger and is refused when that day is unknown. It is never taken from today.
@@ -196,7 +196,7 @@ package that are not listed here will be covered by a later backfill.
 
 ## Owner questions
 
-1. LB-CZ-VAT-21: confirm the provision for the date of taxable supply of the final invoice.
+1. LB-CZ-VAT-DUZP: confirm the provision for the date of taxable supply of the final invoice.
 2. LB-CZ-VAT-RATES: confirm § 47 ZDPH. `tax.allowed_rates.CZ` still lists `10`, which the 2024 change removed.
    Should it stay, for documents dated before 2024, or go?
 3. LB-SK-VAT-RATES: confirm § 27 of zákon č. 222/2004 Z. z. and the rates from 2025-01-01.

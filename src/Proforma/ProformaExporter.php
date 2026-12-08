@@ -825,8 +825,8 @@ final class ProformaExporter
 
     /**
      * The order built as its final invoice (FK08, §11.4): the lines as an invoice, document type `final_invoice`, the
-     * custom_id given, every date of taxable supply the setting may name set to `$supplied`. FinalInvoices adds the tax
-     * documents, the proforma and the date itself.
+     * custom_id given, every date of taxable supply the setting may name set to `$supplied` (LB-CZ-VAT-DUZP). FinalInvoices
+     * adds the tax documents, the proforma and the date itself.
      */
     public function finalDraft(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $customId, \DateTimeImmutable $supplied): InvoiceDraft
     {

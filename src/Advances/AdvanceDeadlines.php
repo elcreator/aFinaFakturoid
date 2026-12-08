@@ -23,7 +23,7 @@ use Illuminate\Support\Facades\DB;
  * The hourly pass over advances (`fakturoid:advances`, spec §11.5):
  *
  * - **Deadlines.** A row awaiting its tax document raises ADVANCE_DOCUMENT_DUE once `advance.alert_days` before its
- *   `due_on` (dates in `fakturoid.timezone`), and is `overdue` with ADVANCE_DOCUMENT_OVERDUE once the day has passed;
+ *   `due_on` (Advances::dueOn(): LB-CZ-VAT-28-8, LB-SK-VAT-73-1B; dates in `fakturoid.timezone`), and is `overdue` with ADVANCE_DOCUMENT_OVERDUE once the day has passed;
  *   each once. Nothing is issued or back-dated for a passed deadline: a person decides. A row whose deadline is
  *   unknown (no rule for the account's country) raises nothing, nor by default one of a consumer buyer
  *   (`advance.deadline_alerts`, Advances::alerts()); its tax document is still issued.

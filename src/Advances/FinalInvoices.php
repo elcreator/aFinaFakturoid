@@ -33,7 +33,7 @@ use Illuminate\Database\ConnectionInterface;
  *
  * - **Triggers** (`advance.final_trigger`): `on_status`, an order update to `invoice.supply_statuses` (the date of
  *   taxable supply is the event's day); `manual`, `fakturoid:final-invoice` with `--supplied-on` (required, never
- *   today by default; LB-CZ-VAT-21); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
+ *   today by default; LB-CZ-VAT-DUZP); `on_full_payment`, the job `fakturoid.final` once the proforma is paid (the last payment's day).
  * - **Recovery first.** A sent create is only ever looked up by its custom_id (`…:final`) before anything else is
  *   sent; one found is recorded.
  * - **Checks.** The proforma's hold gate (an open hold waits on its review); a fresh read of the proforma: every

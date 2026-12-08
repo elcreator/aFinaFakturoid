@@ -49,13 +49,18 @@ final class Buyer
             || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)));
     }
 
-    /** A business buyer for VAT: marked a company, or with a company id (IČO) or tax id (DIČ, VAT id). */
+    /**
+     * A business buyer for VAT: marked a company, or with a company id (IČO) or tax id (DIČ, VAT id); the duty to
+     * document a received payment covers such buyers (LB-CZ-VAT-28-1D, LB-SK-VAT-72).
+     */
     public static function isBusiness(OrderSnapshot $order): bool
     {
         $customer = $order->customer;
 
-        return $customer !== null && ($customer->type === OrderCustomer::COMPANY || OrderCustomer::identifier($customer->companyId) !== null
-            || OrderCustomer::identifier($customer->taxId) !== null || OrderCustomer::vatIdentifier($customer->vatId) !== null);
+        // K44 added companyId and taxId; an older kernel has only vatId.
+        return $customer !== null && ($customer->type === OrderCustomer::COMPANY || OrderCustomer::vatIdentifier($customer->vatId) !== null
+            || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)
+            || (property_exists($customer, 'taxId') && OrderCustomer::identifier($customer->taxId) !== null));
     }
 
     /**
