@@ -147,7 +147,7 @@ final class SubjectResolver
     {
         $customer = $order->customer;
         $address = $order->billingAddress;
-        $company = self::text($customer?->company) ?? self::text($address?->company);
+        $company = self::companyName($order);
         $person = self::text($customer?->name) ?? self::text($address?->name);
         $email = self::text($customer?->email);
         $name = $company ?? $person ?? $email ?? throw new OrderRefused(OrderRefused::SUBJECT_DATA_MISSING, 'The order has no buyer name, company or email.');
@@ -345,13 +345,19 @@ final class SubjectResolver
         throw new OrderRefused(OrderRefused::COUNTRY_UNKNOWN, 'The billing country of the order is not an ISO code and subjects.country_map does not map it.');
     }
 
+    /** A company buyer by type, company id, or a company name on the customer or the billing address. */
     private static function isCompany(OrderSnapshot $order): bool
     {
         $customer = $order->customer;
 
-        return $customer !== null && ($customer->type === OrderCustomer::COMPANY
-            || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)
-            || self::text($customer->company) !== null);
+        return self::companyName($order) !== null || ($customer !== null && ($customer->type === OrderCustomer::COMPANY
+            || (property_exists($customer, 'companyId') && OrderCustomer::identifier($customer->companyId) !== null)));
+    }
+
+    /** The company name the contact is created under: the customer's, else the billing address's. */
+    private static function companyName(OrderSnapshot $order): ?string
+    {
+        return self::text($order->customer?->company) ?? self::text($order->billingAddress?->company);
     }
 
     private static function text(?string $value): ?string

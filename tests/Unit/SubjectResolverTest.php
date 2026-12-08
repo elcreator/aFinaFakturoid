@@ -195,6 +195,17 @@ it('uses the catch-all subject for private buyers in catch_all mode, and the nor
         ->and($missing->errorCode)->toBe('CONFIG_CATCH_ALL_SUBJECT');
 });
 
+it('treats an order whose company is only on the billing address as a company in catch_all mode', function () {
+    ($this->setUp)(['subjects' => ['mode' => 'catch_all', 'catch_all_subject_id' => 100777]]);
+
+    $match = ($this->resolve)(['billing' => fakturoidAddress(['company' => 'Billing Trade s.r.o.'])]);
+    $subject = $this->fake->record('subjects', $match->subjectId, $this->slug);
+
+    expect($match->via)->toBe(SubjectMatch::CREATED)
+        ->and($subject['name'] ?? null)->toBe('Billing Trade s.r.o.')
+        ->and($subject['full_name'] ?? null)->toBe('Jana Example');
+});
+
 it('builds a stale-reference review for FK05 when Fakturoid lost a linked subject', function () {
     $match = ($this->resolve)();
     $this->fake->removeSubject($match->subjectId);
