@@ -11,6 +11,7 @@ use Elcreator\aFina\Finance\Payments\PaymentRecord;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\NotFound;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\Transient;
@@ -252,8 +253,17 @@ final class ProformaExporter
             $diff = $this->differences($connection, $order, $client, $intent, $state, $gone === null);
         } else {
             // Recorded first (a crash between the reference and K44 left it out), through the same gate.
+            if ($this->references->documentId($connection, $order, OrderReferences::ROLE_PROFORMA) === null) {
+                try {
+                    $client->get("invoices/{$issued->id}.json");
+                } catch (NotFound) {
+                    throw $this->missing($connection, $order, $issued, null);
+                }
+            }
+
             $diff = $this->differences($connection, $order, $client, $intent, $state, $gone === null);
             $this->settle($connection, $order, $client, $issued, $intent, $diff, $gone !== null);
+            $intent = $intent === null ? null : $this->intents->reload($intent);
         }
 
         $hold = $this->gate($connection, $order, $issued, $intent, $diff);
@@ -267,10 +277,7 @@ final class ProformaExporter
 
         // Fail closed: a payment is never posted on a proforma whose legal document is not there.
         if ($documentId === null || !$this->documents->exists($documentId)) {
-            $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::LEGAL_DOCUMENT_MISSING, SubjectResolver::orderKey($order),
-                ['order_local_id' => $order->localId, 'proforma_id' => $issued->id, 'document_id' => $documentId]);
-
-            throw self::awaitingReview($order, $item->id, "The K44 document of proforma {$issued->number} is missing; the payment of order {$order->localId} is not posted.");
+            throw $this->missing($connection, $order, $issued, $documentId);
         }
 
         if ($this->documents->pdfPending($connection, $order, $documentId, OrderReferences::ROLE_PROFORMA)) {
@@ -606,6 +613,15 @@ final class ProformaExporter
         return ['proforma_id' => $proforma->id, 'number' => $proforma->number, 'variable_symbol' => $terms['variable_symbol'] ?? $proforma->variableSymbol,
             'scenario' => $terms['scenario'] ?? null, 'document_id' => $documentId]
             + array_filter(['adopted' => $proforma->adopted ?: null, 'pdf' => $pdf, 'order_gone' => $gone ?: null, 'reviews' => $reviews ?: null]);
+    }
+
+    /** The review LEGAL_DOCUMENT_MISSING raised, and the capture parked on it. */
+    private function missing(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, ?string $documentId): WaitingFor
+    {
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::LEGAL_DOCUMENT_MISSING, SubjectResolver::orderKey($order),
+            ['order_local_id' => $order->localId, 'proforma_id' => $issued->id, 'document_id' => $documentId]);
+
+        return self::awaitingReview($order, $item->id, "The K44 document of proforma {$issued->number} is missing; the payment of order {$order->localId} is not posted.");
     }
 
     /**

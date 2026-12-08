@@ -281,15 +281,17 @@ it('acknowledges its own events and Fakturoid captures without a call to Fakturo
         ->and(($this->invoices)())->toBe([]);
 });
 
-it('issues no invoice for an order with a proforma: the capture goes on the proforma, and parks until its legal document is recorded', function () {
+it('issues no invoice for an order with a proforma: the capture goes on the proforma, and parks with LEGAL_DOCUMENT_MISSING when Fakturoid no longer has it', function () {
     $order = ($this->order)();
     $this->s['references']->attach(new \Elcreator\aFina\References\ReferenceBinding($this->s['orderRefs']->query($this->s['connection'], $order, 'proforma'), '9001'));
 
     $outcome = ($this->deliver)();
     $direct = fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
 
-    // A reference with no K44 document is recorded first; this one's PDF is not ready.
-    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_PDF'])
+    // The reference names no K44 document and Fakturoid knows no proforma 9001.
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_REVIEW'])
+        ->and($this->s['reviews']->open($this->s['connection']->id(), 'LEGAL_DOCUMENT_MISSING'))->toHaveCount(1)
+        ->and(DB::table('afina_documents')->count())->toBe(0)
         ->and($direct->errorCode)->toBe('PROFORMA_OPEN')
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([])
         ->and(($this->invoices)())->toBe([]);

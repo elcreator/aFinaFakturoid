@@ -1050,6 +1050,23 @@ it('records the K44 document of a referenced proforma from the capture when the 
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toHaveCount(1);
 });
 
+it('raises one review for a change first seen by a capture, and posts the capture once it is closed', function () {
+    ($this->issue)();
+    ($this->order)(['lines' => [fakturoidLine(['name' => 'Water filter, large'])]]);
+
+    $parked = ($this->pay)(['amount' => 12100]);
+    $open = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED);
+    $this->s['reviews']->resolve($open[0]->id, 'manager:7', 'Checked: same goods');
+    $posted = ($this->pay)(['amount' => 12100]);
+
+    expect([$parked->kind, $parked->code])->toBe([DeliveryOutcome::PARKED, WaitingFor::AWAITING_REVIEW])
+        ->and($open)->toHaveCount(1)
+        ->and(DB::table(IssueIntents::TABLE)->value('hold_review_id'))->toBe($open[0]->id)
+        ->and($posted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->reviews)())->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toHaveCount(1);
+});
+
 // ---- Follow-up documents (spec §11.3) ------------------------------------------------------------------------------
 
 it('records in K44 the tax document Fakturoid issues for the payment of a tax_document proforma, once the proforma is synced', function () {
