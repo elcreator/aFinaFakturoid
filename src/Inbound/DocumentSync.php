@@ -266,7 +266,7 @@ final class DocumentSync
     private static function hash(?IssuedInvoice $invoice): ?string
     {
         return $invoice === null ? null : 'sha256:' . hash('sha256', (string) json_encode([$invoice->number, $invoice->currency, $invoice->totalMinor,
-            $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->numberFormatId]));
+            $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->numberFormatId, $invoice->variableSymbol]));
     }
 
     /** @return list<string> frozen fields that differ, where both sides are known */
@@ -284,6 +284,8 @@ final class DocumentSync
             'issued_on' => [$issued->issuedOn, $current->issuedOn],
             'taxable_fulfillment_due' => [$issued->taxableOn, $current->taxableOn],
             'number_format_id' => [$issued->numberFormatId, $current->numberFormatId],
+            // Bank pairing matches by it: a proforma whose symbol changed is no longer the payment request issued.
+            'variable_symbol' => [$issued->variableSymbol, $current->variableSymbol],
         ];
 
         return array_keys(array_filter($pairs, static fn (array $p) => $p[0] !== null && $p[1] !== null && $p[0] !== $p[1]));

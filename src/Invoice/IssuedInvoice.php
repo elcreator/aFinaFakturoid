@@ -8,7 +8,7 @@ use Elcreator\aFinaFakturoid\Support\Decimal;
 
 /**
  * An invoice as Fakturoid issued it, reduced to what the package keeps (the operation result, the reference's
- * metadata) and writes to K44: ids, the number, totals and the legal dates. No buyer data, no lines.
+ * metadata) and writes to K44: ids, the number, the variable symbol, totals and the legal dates. No buyer data, no lines.
  */
 final readonly class IssuedInvoice
 {
@@ -26,6 +26,7 @@ final readonly class IssuedInvoice
         public bool $adopted = false,
         public ?string $createdAt = null,
         public ?string $exchangeRate = null,
+        public ?string $variableSymbol = null,
     ) {
     }
 
@@ -49,6 +50,7 @@ final readonly class IssuedInvoice
             $adopted,
             is_string($invoice['created_at'] ?? null) ? $invoice['created_at'] : null,
             self::rate($invoice['exchange_rate'] ?? null),
+            is_scalar($invoice['variable_symbol'] ?? null) && (string) $invoice['variable_symbol'] !== '' ? substr((string) $invoice['variable_symbol'], 0, 32) : null,
         );
     }
 
@@ -69,6 +71,7 @@ final readonly class IssuedInvoice
             'adopted' => $this->adopted,
             'created_at' => $this->createdAt,
             'exchange_rate' => $this->exchangeRate,
+            'variable_symbol' => $this->variableSymbol,
         ];
     }
 
@@ -80,7 +83,7 @@ final readonly class IssuedInvoice
 
         return new self((int) ($data['id'] ?? 0), (string) ($data['number'] ?? ''), (string) ($data['status'] ?? 'open'), (string) ($data['currency'] ?? ''),
             $int('total_minor'), $int('subtotal_minor'), $string('issued_on'), $string('taxable_fulfillment_due'), $string('due_on'),
-            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'));
+            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'), $string('variable_symbol'));
     }
 
     /** The invoice's exchange rate as a plain decimal string, null when absent or unreadable. */

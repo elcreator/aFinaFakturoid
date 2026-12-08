@@ -40,7 +40,9 @@ use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Settings;
 
 /**
- * Records an issued invoice in aFina's legal documents (K44, spec §15) and stores its PDF there.
+ * Records an issued invoice or proforma in aFina's legal documents (K44, spec §15) and stores its PDF there. A proforma
+ * (reference role `proforma`) is an `advance_invoice` in its own series `proforma:<number format>`, without a date of
+ * supply, with its variable symbol as the identifier `payment_reference`.
  *
  * - The content is built only from what Fakturoid answered when it issued or adopted the invoice (IssuedInvoice),
  *   never from a rebuilt payload: once issued, K44 refuses other content. A document recorded before is only
@@ -93,26 +95,41 @@ final class DocumentRecorder
     {
         $document = $this->queries->find($documentId);
 
-        return $document !== null && $document->files === [] && !$this->gaveUp($connection, $order);
+        return $document !== null && $document->files === [] && !$this->gaveUp($connection, $order, OrderReferences::ROLE_INVOICE);
     }
 
-    private function gaveUp(Connection $connection, OrderSnapshot $order): bool
+    private function gaveUp(Connection $connection, OrderSnapshot $order, string $role): bool
     {
-        return $this->reviews?->exists($connection->id(), ReviewRequired::PDF_NOT_READY, SubjectResolver::orderKey($order)) ?? false;
+        return $this->reviews?->exists($connection->id(), ReviewRequired::PDF_NOT_READY, self::subjectKey($order, $role)) ?? false;
+    }
+
+    /**
+     * The review subject of a document's PDF: the order's for its invoice, its own for the proforma, so a proforma PDF
+     * that never came does not end the invoice's wait for its own.
+     */
+    public static function subjectKey(OrderSnapshot $order, string $role): string
+    {
+        if ($role === OrderReferences::ROLE_INVOICE) {
+            return SubjectResolver::orderKey($order);
+        }
+
+        $key = "order:{$order->source}:{$order->localId}:{$role}";
+
+        return strlen($key) <= 128 ? $key : substr($key, 0, 128 - 35) . '/h-' . substr(hash('sha256', $key), 0, 32);
     }
 
     /**
      * @return array{document_id: string, pdf: string} `pdf`: stored, held (a file was there) or pending (the job)
      * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE
      */
-    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client): array
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $reference = OrderReferences::ROLE_INVOICE): array
     {
         $document = $this->queries->findByExternal(self::PROVIDER, $connection->id(), $connection->environment(), (string) $invoice->id);
         $role = LegalOriginal::role(self::country($connection), $order);
-        $subjectKey = SubjectResolver::orderKey($order);
+        $subjectKey = self::subjectKey($order, $reference);
 
         if ($document === null) {
-            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey);
+            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey, $reference);
         }
 
         if ($document->files === []) {
@@ -120,7 +137,7 @@ final class DocumentRecorder
             $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
         }
 
-        $this->references->attachInvoice($connection, $order, $invoice, $document->id);
+        $this->references->attachDocument($connection, $order, $reference, $invoice, $document->id);
 
         return ['document_id' => $document->id, 'pdf' => $document->files !== [] ? 'held' : 'pending'];
     }
@@ -132,7 +149,7 @@ final class DocumentRecorder
      *
      * @return array{document_id: string, pdf: string}
      */
-    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey): array
+    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey, string $reference): array
     {
         try {
             $pdf = $client->download("invoices/{$invoice->id}/download.pdf");
@@ -140,9 +157,9 @@ final class DocumentRecorder
             $pdf = null; // the job fetches it
         }
 
-        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf): array {
+        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference): array {
             try {
-                $document = $this->registry->record($this->change($connection, $order, $invoice))->document;
+                $document = $this->registry->record($this->change($connection, $order, $invoice, $reference))->document;
             } catch (DocumentConflictException $e) {
                 throw self::changed($order, $invoice, $e);
             }
@@ -153,7 +170,7 @@ final class DocumentRecorder
                 $this->enqueue($connection, $document->id, $invoice, $role, $subjectKey);
             }
 
-            $this->references->attachInvoice($connection, $order, $invoice, $document->id);
+            $this->references->attachDocument($connection, $order, $reference, $invoice, $document->id);
 
             return ['document_id' => $document->id, 'pdf' => $pdf instanceof Pdf ? 'stored' : 'pending'];
         });
@@ -163,16 +180,16 @@ final class DocumentRecorder
      * For a document recorded earlier: null when it holds a file, else `pending` with the job queued again (once per
      * connection and invoice while one is active).
      */
-    public function ensurePdf(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId): ?string
+    public function ensurePdf(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, string $reference = OrderReferences::ROLE_INVOICE): ?string
     {
         $document = $this->queries->find($documentId);
 
         // Held, or the job gave up: queuing it again would hold the payments once more.
-        if ($document === null || $document->files !== [] || $this->gaveUp($connection, $order)) {
+        if ($document === null || $document->files !== [] || $this->gaveUp($connection, $order, $reference)) {
             return null;
         }
 
-        $this->enqueue($connection, $documentId, $invoice, LegalOriginal::role(self::country($connection), $order), SubjectResolver::orderKey($order));
+        $this->enqueue($connection, $documentId, $invoice, LegalOriginal::role(self::country($connection), $order), self::subjectKey($order, $reference));
 
         return 'pending';
     }
@@ -233,8 +250,9 @@ final class DocumentRecorder
         }
     }
 
-    private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice): DocumentChange
+    private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference): DocumentChange
     {
+        $proforma = $reference === OrderReferences::ROLE_PROFORMA;
         $zone = $this->settings->timeZone($connection)->getName();
         $country = self::country($connection);
         $accountCurrency = strtoupper((string) (AccountSnapshots::stored($connection)['currency'] ?? ''));
@@ -246,17 +264,20 @@ final class DocumentRecorder
         return new DocumentChange(
             provider: self::PROVIDER,
             environment: $connection->environment(),
-            kind: LegalDocument::INVOICE,
+            kind: $proforma ? LegalDocument::ADVANCE_INVOICE : LegalDocument::INVOICE,
             externalId: (string) $invoice->id,
             connectionId: $connection->id(),
             issuerId: strlen($issuer) <= 64 ? $issuer : 'fakturoid:h-' . substr(hash('sha256', $slug), 0, 32),
             jurisdiction: $country,
-            series: $invoice->numberFormatId ?? '',
+            // Proformas are numbered apart from invoices, and K44's legal number is unique per issuer and series only.
+            series: $proforma ? 'proforma:' . ($invoice->numberFormatId ?? '') : ($invoice->numberFormatId ?? ''),
             number: $invoice->number !== '' ? $invoice->number : null,
             format: LegalDocument::PDF,
-            dates: new DocumentDates($zone, $invoice->issuedOn, $invoice->taxableOn),
+            dates: new DocumentDates($zone, $invoice->issuedOn, $proforma ? null : $invoice->taxableOn),
             totals: $this->totals($connection, $invoice, $accountCurrency),
             links: [DocumentLink::order($order->source, $order->localId)],
+            // The payment reference the buyer pays a proforma with; the shop's order email reads it from here.
+            identifiers: $proforma && $invoice->variableSymbol !== null ? ['payment_reference' => $invoice->variableSymbol] : [],
             lifecycle: DocumentStatus::ISSUED,
             issuedAt: $issuedAt,
         );

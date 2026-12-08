@@ -285,6 +285,43 @@ it('switches the unverified behaviours: custom_id uniqueness and exchange rate a
         ->and(fn () => $this->fake->switch('gremlins'))->toThrow(InvalidArgumentException::class);
 });
 
+it('searches invoices by number, variable symbol, client name, order number and note, unless the symbol is switched off', function () {
+    $subject = fakturoidSubject($this->fake);
+    ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'p-1', 'document_type' => 'proforma', 'variable_symbol' => '4242']));
+    ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['custom_id' => 'i-1', 'order_number' => 'ORD-77']));
+
+    $bySymbol = array_column(($this->call)('GET', $this->acct . '/invoices/search.json?query=4242')->data(), 'custom_id');
+    $byOrder = array_column(($this->call)('GET', $this->acct . '/invoices/search.json?query=ord-77')->data(), 'custom_id');
+    $this->fake->switch('search_omits_variable_symbol');
+
+    expect($bySymbol)->toBe(['p-1'])
+        ->and($byOrder)->toBe(['i-1'])
+        ->and(($this->call)('GET', $this->acct . '/invoices/search.json?query=4242')->data())->toBe([])
+        ->and(($this->call)('GET', $this->acct . '/invoices/search.json?query=')->data())->toBe([]);
+});
+
+it('keeps a proforma\'s follow-up document and variable symbol, and switches how Fakturoid treats the symbol', function () {
+    $subject = fakturoidSubject($this->fake);
+    $proforma = fn (array $o) => ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, $o + ['document_type' => 'proforma', 'custom_id' => 'p-' . count($this->fake->records('invoices'))]));
+
+    $kept = $proforma(['variable_symbol' => '123', 'proforma_followup_document' => 'tax_document'])->data();
+    $default = $proforma([])->data();
+    $unknown = $proforma(['proforma_followup_document' => 'receipt']);
+    $loose = $proforma(['variable_symbol' => 'AB-12'])->status;
+    $this->fake->switch('variable_symbol_strict');
+    $strict = $proforma(['variable_symbol' => 'AB-12']);
+    $this->fake->switch('variable_symbol_strict', false)->switch('variable_symbol_rewritten');
+    $rewritten = $proforma(['variable_symbol' => '123'])->data();
+
+    expect([$kept['variable_symbol'], $kept['proforma_followup_document']])->toBe(['123', 'tax_document'])
+        ->and($default['proforma_followup_document'])->toBe('final_invoice_paid')
+        ->and($default['variable_symbol'])->toBe(preg_replace('~[^0-9]~', '', $default['number']))
+        ->and([$unknown->status, array_keys($unknown->data()['errors'])])->toBe([422, ['proforma_followup_document']])
+        ->and($loose)->toBe(201)
+        ->and([$strict->status, array_keys($strict->data()['errors'])])->toBe([422, ['variable_symbol']])
+        ->and($rewritten['variable_symbol'])->toBe(preg_replace('~[^0-9]~', '', $rewritten['number']));
+});
+
 it('records payments, marks the invoice paid and refuses paying a paid invoice with 403', function () {
     $invoice = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody(fakturoidSubject($this->fake)))->data();
     $path = $this->acct . "/invoices/{$invoice['id']}/payments.json";

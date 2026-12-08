@@ -25,6 +25,9 @@ final class ReviewRequired extends FakturoidException
     public const PAYMENT_REMOVED = 'PAYMENT_REMOVED';
     public const PAYMENT_CHANGED = 'PAYMENT_CHANGED';
     public const POSSIBLE_DUPLICATE_PAYMENT = 'POSSIBLE_DUPLICATE_PAYMENT';
+    public const VS_COLLISION = 'VS_COLLISION';
+    public const VS_MISMATCH = 'VS_MISMATCH';
+    public const PROFORMA_ORDER_CHANGED = 'PROFORMA_ORDER_CHANGED';
 
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)

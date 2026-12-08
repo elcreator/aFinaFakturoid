@@ -1,0 +1,540 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Commerce\PaymentInstallment;
+use Elcreator\aFina\Commerce\PaymentMethod;
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
+use Elcreator\aFinaFakturoid\Proforma\VariableSymbol;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+
+beforeEach(function () {
+    fakturoidBoot();
+    ProformaTrigger::$supportOverride = null;
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = [], string $slug = FakeFakturoid::ACCOUNT): void {
+        // Invoices issued by hand here are dated by their issue; another account than the default takes every order.
+        $package += ['invoice' => ['taxable_date' => 'issue_date']] + ($slug === FakeFakturoid::ACCOUNT ? [] : ['routing' => ['rules' => [['match' => [], 'connection' => $slug]]]]);
+        $this->s = fakturoidExport($this->fake, $package, $slug);
+        $this->slug = $slug;
+    };
+    ($this->setUp)();
+    $this->order = fn (array $o = []) => $this->s['orders']->put(fakturoidOrder($o + ['total' => 12100]));
+    $this->issue = fn (array $o = [], string $trigger = ProformaExporter::MANUAL) => $this->s['proformas']->issue($this->s['connection'], ($this->order)($o), $this->s['client'], $trigger, 'console');
+    $this->proformas = fn () => array_values(array_filter($this->fake->records('invoices', $this->slug), static fn (array $i) => $i['document_type'] === 'proforma'));
+    $this->posts = fn () => count($this->fake->calls('POST', "accounts/{$this->slug}/invoices.json"));
+    $this->reviews = fn (?string $code = null) => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()),
+        static fn ($r) => $code === null || $r->code === $code));
+    // What DocumentSync records when Fakturoid reports the document settled.
+    $this->settle = function (int $id, string $status): void {
+        $target = (new \Elcreator\aFinaFakturoid\Inbound\InboundTargets($this->s['references']))->find($this->s['connection'], $id);
+        $this->s['states']->track($target);
+        $this->s['states']->save($target, ['status' => $status]);
+    };
+    $this->orderEvent = fn (string $type = 'OrderCreated', string $id = '1001') => new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), $type, 1,
+        'shop', 'order', $id, null, '2026-12-08T09:00:00.000Z', '2026-12-08T09:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+});
+
+afterEach(function () {
+    ProformaTrigger::$supportOverride = null;
+});
+
+// ---- Issuing (spec §11.2, §11.7) --------------------------------------------------------------------------------
+
+it('issues one proforma with its payment terms, records it in K44 as an advance invoice, watches it, and sends nothing on a second run', function () {
+    $receipt = ($this->issue)();
+    $writes = ($this->posts)();
+    $again = ($this->issue)();
+    $proforma = ($this->proformas)()[0];
+    $document = $this->s['queries']->find($receipt['document_id']);
+    $reference = $this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder());
+
+    expect(($this->proformas)())->toHaveCount(1)
+        ->and($proforma)->toMatchArray([
+            'custom_id' => 'evo:default:shop:order:1001:proforma',
+            'taxable_fulfillment_due' => null,
+            'due' => 7,
+            'payment_method' => 'bank',
+            'proforma_followup_document' => 'tax_document',
+        ])
+        ->and($receipt)->toMatchArray(['proforma_id' => $proforma['id'], 'number' => $proforma['number'], 'variable_symbol' => $proforma['variable_symbol'],
+            'scenario' => 'tax_document', 'pdf' => 'stored'])
+        ->and($again)->toMatchArray(['proforma_id' => $proforma['id'], 'document_id' => $receipt['document_id']])
+        ->and($writes)->toBe(1)
+        ->and(($this->posts)())->toBe(1)
+        ->and([$document->kind, $document->number, $document->series, $document->dates->supply])->toBe([LegalDocument::ADVANCE_INVOICE, $proforma['number'], 'proforma:', null])
+        ->and($document->identifiers)->toBe(['payment_reference' => $proforma['variable_symbol']])
+        ->and($reference->metadata['proforma'])->toMatchArray(['variable_symbol' => $proforma['variable_symbol'], 'scenario' => 'tax_document',
+            'scenario_source' => 'vat_status', 'followup' => 'tax_document', 'variable_symbol_mode' => 'fakturoid'])
+        ->and($reference->metadata['proforma'])->not->toHaveKey('requested_variable_symbol')
+        // Watched for a payment on every pass, so a crash before the first one loses nothing.
+        ->and($this->s['opened']->getArrayCopy())->toBe([[$this->s['connection']->id(), $proforma['id']], [$this->s['connection']->id(), $proforma['id']]])
+        ->and(DB::table(IssueIntents::TABLE)->get()->map(fn ($r) => [$r->document_type, $r->status, (int) $r->document_id, $r->trigger, $r->actor])->all())
+        ->toBe([['proforma', 'issued', $proforma['id'], 'manual', 'console']]);
+});
+
+it('keeps the K44 proforma apart from an invoice of the same number', function () {
+    $proforma = ($this->issue)();
+    // Another order is invoiced; the K44 legal number of a proforma lives in its own series.
+    $invoice = $this->s['exporter']->export($this->s['connection'], ($this->order)(['localId' => '1002']), $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+
+    expect($this->s['queries']->find($proforma['document_id'])->series)->toBe('proforma:')
+        ->and($this->s['queries']->find($invoice['document_id'])->kind)->toBe(LegalDocument::INVOICE);
+});
+
+it('reads an issued proforma back by its id when the process stopped before the reference, never sending it again', function () {
+    $first = ($this->issue)();
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', OrderReferences::ROLE_PROFORMA)->delete();
+
+    $again = ($this->issue)();
+
+    expect(($this->posts)())->toBe(1)
+        ->and($again['proforma_id'])->toBe($first['proforma_id'])
+        ->and($again['document_id'])->toBe($first['document_id'])
+        ->and($this->s['orderRefs']->issuedProforma($this->s['connection'], fakturoidOrder())?->id)->toBe($first['proforma_id']);
+});
+
+it('finds the proforma a lost answer created by custom_id once the send window passed, without a second one', function () {
+    $order = ($this->order)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+
+    $lost = fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+    fakturoidTravel($this->fake, 30);
+    $early = fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+    fakturoidTravel($this->fake, 400);
+    $receipt = $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL);
+
+    expect($lost)->toBeInstanceOf(InDoubt::class)
+        ->and($early)->toBeInstanceOf(InDoubt::class)
+        ->and(($this->posts)())->toBe(1)
+        ->and(($this->proformas)())->toHaveCount(1)
+        ->and($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('raises PROFORMA_ORDER_CHANGED and waits when the order changed while a send was in doubt, and keeps the proforma Fakturoid has', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    // The buyer added an item meanwhile.
+    fakturoidTravel($this->fake, 30);
+    $changed = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+
+    $early = fakturoidCatch(fn () => ($this->issue)($changed));
+    $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0] ?? null;
+    fakturoidTravel($this->fake, 400);
+    $receipt = ($this->issue)($changed);
+
+    expect($early)->toBeInstanceOf(InDoubt::class)
+        ->and($review?->details)->toMatchArray(['changed' => ['total_minor'], 'sent_total_minor' => 12100, 'now_total_minor' => 24200, 'proforma' => 'in_doubt'])
+        ->and(($this->posts)())->toBe(1)
+        ->and(($this->proformas)())->toHaveCount(1)
+        ->and($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
+        ->and($this->s['queries']->find($receipt['document_id'])->totals->total->amount_minor)->toBe(12100);
+});
+
+it('recovers a proforma in doubt with the terms it was sent with, even after the advance scenario changed', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    ($this->setUp)(['advance' => ['scenario' => 'deposit']]);
+    fakturoidTravel($this->fake, 400);
+
+    $receipt = ($this->issue)();
+
+    expect($receipt['scenario'])->toBe('tax_document')
+        ->and(($this->proformas)())->toHaveCount(1)
+        ->and(fakturoidCatch(fn () => ($this->issue)(['localId' => '1002']))->errorCode)->toBe(OrderRefused::ADVANCE_SCENARIO_INVALID);
+});
+
+it('reviews an adopted proforma of another total than the order, beyond the rounding tolerance', function () {
+    $order = ($this->order)();
+    // A proforma with the order's custom_id made outside this package (no intent was ever sent).
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+    DB::table(IssueIntents::TABLE)->update(['total_minor' => null, 'currency' => null]);
+    $this->fake->merchant()->edit(($this->proformas)()[0]['id'], ['total' => 150.0]);
+    fakturoidTravel($this->fake, 400);
+
+    $receipt = $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL);
+
+    expect($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['proforma_total_minor' => 15000, 'order_total_minor' => 12100]);
+});
+
+it('gives the claim back when the create is refused, so the next attempt sends the current order', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    $this->fake->inject(Fault::accountBlocked(), 'POST', 'accounts/*/invoices.json');
+    $refused = fakturoidCatch(fn () => ($this->issue)());
+    $intent = DB::table(IssueIntents::TABLE)->first();
+
+    $receipt = ($this->issue)(['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]]);
+
+    expect($refused)->not->toBeInstanceOf(InDoubt::class)
+        ->and([$intent->sent_at, $intent->first_sent_at, $intent->total_minor])->toBe([null, null, null])
+        ->and(($this->reviews)())->toBe([])
+        ->and($this->s['queries']->find($receipt['document_id'])->totals->total->amount_minor)->toBe(24200);
+});
+
+// ---- Variable symbol (spec §11.6) -------------------------------------------------------------------------------
+
+it('takes the variable symbol from the order when asked, digits only and at most 10, else leaves it to Fakturoid', function (array $order, ?string $symbol) {
+    expect(VariableSymbol::decide(VariableSymbol::ORDER, fakturoidOrder($order)))->toBe($symbol)
+        ->and(VariableSymbol::decide(VariableSymbol::FAKTUROID, fakturoidOrder($order)))->toBeNull();
+})->with([
+    'digit reference' => [['reference' => '20261234'], '20261234'],
+    'leading zeros dropped' => [['reference' => '000123'], '123'],
+    'reference with letters, digit id' => [['reference' => 'DEMO-1001', 'localId' => '1001'], '1001'],
+    'eleven digits' => [['reference' => '12345678901', 'localId' => 'A-1'], null],
+    'no digits anywhere' => [['reference' => 'ABC', 'localId' => 'X-7'], null],
+    'only zeros' => [['reference' => '000', 'localId' => 'X-7'], null],
+]);
+
+it('sends the order\'s variable symbol and stores it with the order', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    $this->fake->switch('variable_symbol_strict');
+
+    $receipt = ($this->issue)(['reference' => '20261001']);
+    $reference = $this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder());
+
+    expect(($this->proformas)()[0]['variable_symbol'])->toBe('20261001')
+        ->and($receipt['variable_symbol'])->toBe('20261001')
+        ->and($reference->metadata['proforma'])->toMatchArray(['variable_symbol' => '20261001', 'requested_variable_symbol' => '20261001', 'variable_symbol_mode' => 'order'])
+        ->and($this->s['queries']->find($receipt['document_id'])->identifiers)->toBe(['payment_reference' => '20261001']);
+});
+
+it('raises VS_COLLISION and issues nothing when an unpaid Fakturoid document carries the symbol, and never changes it', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    // Another order's proforma, open in Fakturoid, has the symbol.
+    $other = ($this->issue)(['localId' => '2002', 'reference' => '777']);
+    $paidOrCancelled = ($this->issue)(['localId' => '2003', 'reference' => '888']);
+    $this->fake->merchant()->cancel($paidOrCancelled['proforma_id']);
+    ($this->settle)($paidOrCancelled['proforma_id'], 'cancelled');
+    $posts = ($this->posts)();
+
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'reference' => '777']));
+    $collision = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'console'));
+    $review = ($this->reviews)(ReviewRequired::VS_COLLISION)[0] ?? null;
+    $this->s['orders']->put(fakturoidOrder(['localId' => '1004', 'total' => 12100, 'reference' => '888']));
+    $free = $this->s['proformaActions']->issue('1004', 'Symbol of a cancelled proforma', 'console');
+
+    expect($collision)->toBeInstanceOf(ReviewRequired::class)
+        ->and($collision->errorCode)->toBe(ReviewRequired::VS_COLLISION)
+        ->and($review?->details)->toMatchArray(['variable_symbol' => '777', 'document_ids' => [$other['proforma_id']]])
+        ->and(($this->posts)())->toBe($posts + 1)
+        ->and($free['variable_symbol'])->toBe('888')
+        ->and(DB::table(IssueIntents::TABLE)->where('order_local_id', '1001')->value('sent_at'))->toBeNull();
+});
+
+it('finds a collision among its own proformas still in flight when Fakturoid\'s search does not show the symbol', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    $this->fake->switch('search_omits_variable_symbol');
+    // Its symbol comes from the local id, so the search finds it by nothing else either.
+    ($this->issue)(['localId' => '777', 'reference' => 'X-ONE']);
+
+    $collision = fakturoidCatch(fn () => ($this->issue)(['localId' => '1001', 'reference' => '777']));
+
+    expect($collision)->toBeInstanceOf(ReviewRequired::class)
+        ->and($collision->errorCode)->toBe(ReviewRequired::VS_COLLISION)
+        ->and($collision->details)->toMatchArray(['held' => 1, 'document_ids' => []])
+        ->and(($this->proformas)())->toHaveCount(1);
+});
+
+it('frees the symbol of a proforma the poller saw paid', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    $this->fake->switch('search_omits_variable_symbol');
+    $first = ($this->issue)(['localId' => '777', 'reference' => 'X-ONE']);
+    $this->fake->merchant()->pay($first['proforma_id']);
+    ($this->settle)($first['proforma_id'], 'paid');
+
+    $second = ($this->issue)(['localId' => '1001', 'reference' => '777']);
+
+    expect($second['variable_symbol'])->toBe('777');
+});
+
+it('keeps the proforma when Fakturoid answers another symbol than the one sent, and raises VS_MISMATCH', function () {
+    ($this->setUp)(['proforma' => ['variable_symbol' => 'order']]);
+    $this->fake->switch('variable_symbol_rewritten');
+
+    $receipt = ($this->issue)(['reference' => '777']);
+    $proforma = ($this->proformas)()[0];
+    $reference = $this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder());
+
+    expect($receipt['reviews'])->toBe([ReviewRequired::VS_MISMATCH])
+        ->and($receipt['variable_symbol'])->toBe($proforma['variable_symbol'])
+        ->and($reference->metadata['proforma'])->toMatchArray(['variable_symbol' => $proforma['variable_symbol'], 'requested_variable_symbol' => '777'])
+        ->and(($this->reviews)(ReviewRequired::VS_MISMATCH)[0]->details)->toMatchArray(['sent' => '777', 'issued' => $proforma['variable_symbol']]);
+});
+
+it('raises DOCUMENT_CHANGED_AFTER_ISSUE when the symbol of an issued proforma is changed in Fakturoid', function () {
+    $s = fakturoidInbound($this->fake, [], FakeFakturoid::ACCOUNT);
+    $receipt = $s['proformas']->issue($s['connection'], $s['orders']->put(fakturoidOrder(['total' => 12100])), $s['client'], ProformaExporter::MANUAL);
+    $this->fake->merchant()->edit($receipt['proforma_id'], ['variable_symbol' => '999']);
+
+    $id = $s['inboundQueue']->enqueue($s['connection'], $receipt['proforma_id']);
+    fakturoidWork($s);
+    $result = json_decode((string) DB::table('afina_jobs')->where('id', $id->value)->value('result'), true);
+    $review = array_values(array_filter($s['reviews']->open($s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE))[0];
+
+    expect($result['reviews'])->toBe([ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE])
+        ->and($review->details['fields'])->toBe(['variable_symbol']);
+});
+
+// ---- Advance scenario (spec §11.3) ------------------------------------------------------------------------------
+
+it('sends the follow-up document of the advance scenario, from the setting or the VAT status', function (string $slug, array $package, string $scenario, string $followup, string $source) {
+    ($this->setUp)($package, $slug);
+    $currency = $slug === FakeFakturoid::SK_ACCOUNT ? 'EUR' : 'CZK';
+
+    $receipt = ($this->issue)(['total' => 10000, 'currency' => $currency, 'lines' => [fakturoidLine(['currency' => $currency, 'pricesIncludeTax' => true])]]);
+
+    expect(($this->proformas)()[0]['proforma_followup_document'])->toBe($followup)
+        ->and($receipt['scenario'])->toBe($scenario)
+        ->and($this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder())->metadata['proforma'])->toMatchArray(['scenario_source' => $source]);
+})->with([
+    'CZ VAT payer' => [FakeFakturoid::ACCOUNT, [], 'tax_document', 'tax_document', 'vat_status'],
+    'not a VAT payer' => [FakeFakturoid::FREE_ACCOUNT, [], 'final_on_payment', 'final_invoice_paid', 'vat_status'],
+    'SK identified person' => [FakeFakturoid::SK_ACCOUNT, [], 'final_on_payment', 'final_invoice_paid', 'vat_status'],
+    'set by the accountant' => [FakeFakturoid::ACCOUNT, ['advance' => ['scenario' => 'final_on_payment']], 'final_on_payment', 'final_invoice_paid', 'setting'],
+    'manual' => [FakeFakturoid::ACCOUNT, ['advance' => ['scenario' => 'manual']], 'manual', 'none', 'setting'],
+]);
+
+it('refuses a proforma while no advance scenario applies: a VAT payer outside Czechia, or an unknown value', function (array $package, string $code) {
+    $this->fake->updateAccount(FakeFakturoid::SK_ACCOUNT, ['vat_mode' => 'vat_payer']);
+    ($this->setUp)($package, FakeFakturoid::SK_ACCOUNT);
+
+    $refused = fakturoidCatch(fn () => ($this->issue)(['currency' => 'EUR', 'lines' => [fakturoidLine(['currency' => 'EUR'])]]));
+
+    expect($refused)->toBeInstanceOf(OrderRefused::class)
+        ->and($refused->errorCode)->toBe($code)
+        ->and($refused->remedy())->not->toBeNull()
+        ->and(($this->posts)())->toBe(0)
+        ->and(DB::table(IssueIntents::TABLE)->count())->toBe(0);
+})->with([
+    'SK VAT payer, unset' => [[], OrderRefused::ADVANCE_SCENARIO_UNSET],
+    'unknown value' => [['advance' => ['scenario' => 'deposit']], OrderRefused::ADVANCE_SCENARIO_INVALID],
+]);
+
+it('stores the scenario with the config revision and a hash of what it depends on, so a later change leaves the proforma as issued', function () {
+    $receipt = ($this->issue)();
+    $terms = $this->s['orderRefs']->proforma($this->s['connection'], fakturoidOrder())->metadata['proforma'];
+
+    expect($terms['config_revision'])->toBe($this->s['connection']->configRevision())
+        ->and($terms['settings_hash'])->toStartWith('sha256:')
+        ->and(AdvanceScenario::effective($this->s['connection'], 'manual'))->toBe('manual')
+        ->and(AdvanceScenario::invalid('deposit'))->toBeTrue()
+        ->and(AdvanceScenario::invalid(null))->toBeFalse()
+        ->and($receipt['scenario'])->toBe('tax_document');
+});
+
+it('refuses a deposit proforma rather than one for the whole amount', function () {
+    ($this->setUp)(['proforma' => ['deposit_from_schedule' => true]]);
+    $schedule = [new PaymentInstallment('d1', 'deposit', new Money(3000, 'CZK'), '2026-12-10'), new PaymentInstallment('b1', 'balance', new Money(9100, 'CZK'), '2026-12-20')];
+    $order = ($this->order)(['paymentSchedule' => $schedule]);
+
+    $refused = fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+
+    expect($refused)->toBeInstanceOf(OrderRefused::class)
+        ->and($refused->errorCode)->toBe(OrderRefused::PROFORMA_DEPOSIT_UNSUPPORTED)
+        ->and(($this->posts)())->toBe(0);
+});
+
+// ---- Rule 4: a proforma or an invoice, not both ------------------------------------------------------------------
+
+it('issues no proforma next to an invoice, and no invoice next to a proforma that may exist', function () {
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+
+    $manual = fakturoidCatch(fn () => ($this->issue)());
+    $automatic = ($this->issue)([], ProformaExporter::ON_ORDER);
+
+    // A proforma in doubt (sent, answer lost) stops the invoice of order 1002 too.
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)(['localId' => '1002']));
+    $invoice = fakturoidCatch(fn () => $this->s['exporter']->export($this->s['connection'], ($this->order)(['localId' => '1002']), $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now()));
+
+    expect($manual)->toBeInstanceOf(OrderRefused::class)
+        ->and($manual->errorCode)->toBe(OrderRefused::ORDER_INVOICED)
+        ->and($automatic)->toBe(['skipped' => 'invoiced'])
+        ->and(($this->proformas)())->toHaveCount(1)
+        ->and($invoice)->toBeInstanceOf(ReviewRequired::class)
+        ->and($invoice->errorCode)->toBe(ReviewRequired::PROFORMA_OPEN);
+});
+
+it('refuses the proforma under the order lock when an invoice was sent between the check and the create', function () {
+    $order = ($this->order)();
+    // The invoice's intent is claimed by another worker right after this one looked.
+    $this->fake->route('GET', '/accounts/{slug}/invoices.json', function ($request) use ($order) {
+        static $once = false;
+
+        if (!$once && ($request->query['document_type'] ?? null) === 'proforma') {
+            $once = true;
+            $intent = $this->s['issueIntents']->open($this->s['connection'], $order, 'invoice', 'other-key', 'evo:default:shop:order:1001');
+            DB::table(IssueIntents::TABLE)->where('id', $intent->id)->update(['sent_at' => '2026-12-08 10:00:00']);
+        }
+
+        return \Elcreator\aFinaFakturoid\Testing\FakeResponse::json(200, []);
+    });
+
+    $refused = fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+
+    expect($refused)->toBeInstanceOf(OrderRefused::class)
+        ->and($refused->errorCode)->toBe(OrderRefused::ORDER_INVOICED)
+        ->and(($this->posts)())->toBe(0);
+});
+
+// ---- Routing ----------------------------------------------------------------------------------------------------
+
+it('leaves an order pinned to another connection to it, and pins the order before the create', function () {
+    $order = ($this->order)();
+    $this->s['router']->pin($order, new \Elcreator\aFinaFakturoid\Routing\RouteDecision('0192a4f0-7c1e-7d3a-9b1e-0000000000ee', 'rule'));
+    $skipped = $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL);
+    DB::table('afina_external_refs')->where('entity_type', 'order_route')->delete();
+
+    ($this->issue)();
+
+    expect($skipped)->toMatchArray(['skipped' => 'other_connection'])
+        ->and($this->s['router']->route($order))->toMatchObject(['connectionId' => $this->s['connection']->id(), 'pinned' => true]);
+});
+
+it('raises ROUTE_PIN_CONFLICT and issues nothing when another connection takes the pin between routing and issuing', function () {
+    $order = ($this->order)();
+    $other = '0192a4f0-7c1e-7d3a-9b1e-0000000000ee';
+    $taken = false;
+    DB::listen(function ($query) use (&$taken, $order, $other) {
+        if (!$taken && str_contains($query->sql, 'afina_external_refs') && in_array('order_route', $query->bindings, true)) {
+            $taken = true;
+            $this->s['router']->pin($order, new \Elcreator\aFinaFakturoid\Routing\RouteDecision($other, 'rule'));
+        }
+    });
+
+    $conflict = fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
+
+    expect($conflict)->toBeInstanceOf(ReviewRequired::class)
+        ->and($conflict->errorCode)->toBe(ReviewRequired::ROUTE_PIN_CONFLICT)
+        ->and(($this->posts)())->toBe(0);
+});
+
+// ---- Triggers (spec §11.2) --------------------------------------------------------------------------------------
+
+it('issues a proforma on_order for a bank transfer, from OrderCreated or a later OrderUpdated, and skips other methods', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('card', PaymentMethod::CARD)]);
+    $card = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    // The method came with an update of an order made before K45.
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $updated = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+    $again = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+
+    expect($card->receipt)->toBe(['skipped' => 'payment_method'])
+        ->and($updated->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($updated->receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
+        ->and($again->receipt['proforma_id'])->toBe($updated->receipt['proforma_id'])
+        ->and(($this->posts)())->toBe(1)
+        ->and(DB::table(IssueIntents::TABLE)->value('trigger'))->toBe('on_order');
+});
+
+it('matches proforma.methods as a list of codes or a map of codes to bank_transfer', function (mixed $methods, PaymentMethod $method, bool $qualifies) {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order', 'methods' => $methods]]);
+
+    expect(ProformaTrigger::qualifies($this->s['connection'], $this->s['settings'], fakturoidOrder(['paymentMethod' => $method])))->toBe($qualifies);
+})->with([
+    'no list, bank transfer' => [[], new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER), true],
+    'no list, card' => [[], new PaymentMethod('card', PaymentMethod::CARD), false],
+    'listed code' => [['invoice_pay'], new PaymentMethod('invoice_pay', PaymentMethod::OTHER), true],
+    'unlisted bank transfer' => [['invoice_pay'], new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER), false],
+    'map to bank_transfer' => [['qr' => 'bank_transfer', 'card' => 'card'], new PaymentMethod('qr', PaymentMethod::OTHER), true],
+    'map to something else' => [['qr' => 'bank_transfer', 'card' => 'card'], new PaymentMethod('card', PaymentMethod::CARD), false],
+]);
+
+it('skips a paid order on_order, and one whose payments cannot all be read', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'pay-1')];
+    $paid = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    $this->s['financeHolder']['finance'] = null;
+    $unknown = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+
+    expect($paid->receipt)->toBe(['skipped' => 'paid'])
+        ->and($unknown->receipt)->toBe(['skipped' => 'payments_unknown'])
+        ->and(($this->posts)())->toBe(0);
+});
+
+it('keeps proformas manual without the payment method on the kernel\'s snapshot', function () {
+    ProformaTrigger::$supportOverride = false;
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+
+    expect($outcome->receipt)->toBe(['skipped' => 'trigger'])
+        ->and(ProformaTrigger::effective('on_order'))->toBe('manual')
+        ->and(($this->posts)())->toBe(0);
+});
+
+it('refuses even a manual proforma while proforma.trigger is off', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'off']]);
+
+    $refused = fakturoidCatch(fn () => ($this->issue)());
+
+    expect($refused)->toBeInstanceOf(OrderRefused::class)
+        ->and($refused->errorCode)->toBe(OrderRefused::PROFORMA_DISABLED)
+        ->and(($this->posts)())->toBe(0);
+});
+
+// ---- By hand: ProformaActions and fakturoid:proforma ------------------------------------------------------------
+
+it('issues by hand with a reason and an actor, and records a review before throwing it', function () {
+    ($this->order)();
+
+    $noReason = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', '  ', 'console'));
+    $receipt = $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'manager:7');
+
+    expect($noReason)->toBeInstanceOf(\InvalidArgumentException::class)
+        ->and($receipt)->toMatchArray(['proforma_id' => ($this->proformas)()[0]['id'], 'connection_id' => $this->s['connection']->id()])
+        ->and(DB::table(IssueIntents::TABLE)->value('actor'))->toBe('manager:7');
+});
+
+it('issues a proforma by hand with fakturoid:proforma, and refuses without a reason', function () {
+    ($this->order)();
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ProformaCommand(), $input, $this->s['proformaActions']);
+
+    [$refused, $why] = $run(['order' => '1001']);
+    [$code, $out] = $run(['order' => '1001', '--reason' => 'Customer asked for a payment request']);
+    $proforma = ($this->proformas)()[0];
+
+    expect([$refused, $why])->toBe([1, 'Give the reason the proforma is issued by hand: --reason="…".'])
+        ->and($code)->toBe(0)
+        ->and($out)->toStartWith("Issued Fakturoid proforma {$proforma['number']} (id {$proforma['id']}), variable symbol {$proforma['variable_symbol']}, advance scenario tax_document, kept in aFina as document ");
+});
+
+it('prints the code and remedy of a refusal from fakturoid:proforma', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'off']]);
+    ($this->order)();
+
+    [$code, $out] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ProformaCommand(), ['order' => '1001', '--reason' => 'test'], $this->s['proformaActions']);
+
+    expect($code)->toBe(1)
+        ->and($out)->toContain('PROFORMA_DISABLED')
+        ->and($out)->toContain('Set proforma.trigger to manual or on_order');
+});
+
+it('bounds the custom_id of a proforma for a long order id, and keeps it apart from the invoice\'s', function () {
+    $long = fakturoidOrder(['localId' => str_repeat('9', 300)]);
+    $custom = \Elcreator\aFinaFakturoid\Support\CustomIds::proforma('default', $long);
+
+    expect(strlen($custom))->toBeLessThanOrEqual(\Elcreator\aFinaFakturoid\Support\CustomIds::MAX)
+        ->and($custom)->not->toBe(\Elcreator\aFinaFakturoid\Support\CustomIds::order('default', $long))
+        ->and(\Elcreator\aFinaFakturoid\Support\CustomIds::proforma('default', fakturoidOrder()))->toBe('evo:default:shop:order:1001:proforma');
+});

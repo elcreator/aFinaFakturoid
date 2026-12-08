@@ -86,8 +86,8 @@ return [
     ],
 
     'advance' => [
-        // final_on_payment|tax_document|manual. null: tax_document for a VAT payer, final_on_payment otherwise.
-        // The shop's accountant confirms it.
+        // final_on_payment|tax_document|manual. null: final_on_payment for a non-VAT payer, tax_document for a VAT
+        // payer with a Czech account, none (proformas refused) for a VAT payer elsewhere. The shop's accountant confirms it.
         'scenario' => null,
         'final_trigger' => 'on_status',
         'document_days' => 15,

@@ -49,6 +49,19 @@ it('registers payments.v1 for each connection that is not disabled, and orders.v
     expect($this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all()))->toBe([]);
 });
 
+it('registers orders.v1 where proformas are issued on_order, but not without the payment method on orders', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    $id = $this->s['connection']->id();
+
+    $with = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    \Elcreator\aFinaFakturoid\Proforma\ProformaTrigger::$supportOverride = false;
+    $without = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    \Elcreator\aFinaFakturoid\Proforma\ProformaTrigger::$supportOverride = null;
+
+    expect($with)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+        ->and($without)->toBe([PaymentsSubscriber::consumerId($id)]);
+});
+
 it('keeps a minimisation policy the site configured for the consumer', function () {
     $id = PaymentsSubscriber::consumerId($this->s['connection']->id());
     $this->config->set('cms.settings.aFina.minimisation.recipients', [$id => ['mode' => Minimiser::FULL]]);

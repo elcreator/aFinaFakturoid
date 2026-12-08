@@ -512,7 +512,7 @@ function fakturoidOrder(array $o = []): \Elcreator\aFina\Commerce\OrderSnapshot
         array_key_exists('customer', $o) ? $o['customer'] : fakturoidCustomer(),
         array_key_exists('billing', $o) ? $o['billing'] : fakturoidAddress(),
         array_key_exists('deliveryRequired', $o) ? $o['deliveryRequired'] : true,
-        null,
+        $o['paymentSchedule'] ?? null,
         null,
         $o['lang'] ?? null,
         $o['domain'] ?? null,
@@ -587,7 +587,8 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['router'] = new \Elcreator\aFinaFakturoid\Routing\Router($s['connections'], $s['references'], $s['settings']);
     $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews']);
     $s['poster'] = new \Elcreator\aFinaFakturoid\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock']);
-    $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock']);
+    $s['issueIntents'] = new \Elcreator\aFinaFakturoid\Invoice\IssueIntents();
+    $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents']);
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
@@ -603,9 +604,31 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
         $s['settings'],
         $s['clock'],
         static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'],
+        $s['issueIntents'],
     );
+    $s['opened'] = new \ArrayObject();
+    $s['states'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentStates();
+    $s['proformas'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaExporter(
+        $s['router'],
+        new \Elcreator\aFinaFakturoid\Subjects\SubjectResolver($s['references'], $s['runner'], $mappings, $s['settings'], $s['clock']),
+        new \Elcreator\aFinaFakturoid\Items\LineItems($mappings, $s['settings']),
+        new \Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder(new \Elcreator\aFinaFakturoid\Tax\TaxResolver($mappings, $s['settings']), $mappings, $s['settings']),
+        $s['issuer'],
+        $s['issueIntents'],
+        $s['orderRefs'],
+        $s['recorder'],
+        $s['reviews'],
+        $s['states'],
+        $s['settings'],
+        $s['clock'],
+        static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'],
+        static function (\Elcreator\aFina\Connections\Connection $connection, int $id) use ($s): void {
+            $s['opened'][] = [$connection->id(), $id];
+        },
+    );
+    $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings']);
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas']);
     $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB, $s['pdfJob']);
 

@@ -43,6 +43,13 @@ final class OrderRefused extends FakturoidException
     public const PAYMENT_ALLOCATION_UNKNOWN = 'PAYMENT_ALLOCATION_UNKNOWN';
     public const CURRENCY_MISMATCH = 'CURRENCY_MISMATCH';
 
+    // Proformas (spec §11).
+    public const ADVANCE_SCENARIO_UNSET = 'ADVANCE_SCENARIO_UNSET';
+    public const ADVANCE_SCENARIO_INVALID = 'ADVANCE_SCENARIO_INVALID';
+    public const ORDER_INVOICED = 'ORDER_INVOICED';
+    public const PROFORMA_DEPOSIT_UNSUPPORTED = 'PROFORMA_DEPOSIT_UNSUPPORTED';
+    public const PROFORMA_DISABLED = 'PROFORMA_DISABLED';
+
     public function retryable(): bool
     {
         return false;

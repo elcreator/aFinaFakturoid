@@ -124,6 +124,7 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\MappingsImportCommand::class,
         \Elcreator\aFinaFakturoid\Console\MappingsCheckCommand::class,
         \Elcreator\aFinaFakturoid\Console\InvoiceCommand::class,
+        \Elcreator\aFinaFakturoid\Console\ProformaCommand::class,
         \Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand::class,
         \Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand::class,
         \Elcreator\aFinaFakturoid\Console\PollCommand::class,

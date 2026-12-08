@@ -17,6 +17,8 @@ use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Settings;
 
@@ -42,6 +44,7 @@ final class InvoiceDelivery
         private readonly OutcomeMapper $mapper,
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
+        private readonly ?ProformaExporter $proformas = null,
     ) {
     }
 
@@ -130,7 +133,11 @@ final class InvoiceDelivery
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
     }
 
-    /** `orders.v1` (only under `on_status`): an order reaching one of `invoice.supply_statuses` issues its invoice. */
+    /**
+     * `orders.v1` (under `invoice.trigger=on_status` or `proforma.trigger=on_order`): an order whose payment method asks
+     * for a proforma gets one (OrderCreated, or OrderUpdated when the method came later, K45); otherwise an order
+     * reaching one of `invoice.supply_statuses` issues its invoice.
+     */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === self::SOURCE) {
@@ -138,8 +145,10 @@ final class InvoiceDelivery
         }
 
         $connection = $this->connections->get($connectionId);
+        $onStatus = (string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS;
+        $onOrder = $this->proformas !== null && ProformaTrigger::automatic($connection, $this->settings);
 
-        if ((string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) !== InvoiceExporter::ON_STATUS) {
+        if (!$onStatus && !$onOrder) {
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
@@ -161,6 +170,14 @@ final class InvoiceDelivery
 
             if ($order->source !== $event->source) {
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
+            }
+
+            if ($onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order)) {
+                return DeliveryOutcome::succeeded($this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER));
+            }
+
+            if (!$onStatus) {
+                return DeliveryOutcome::succeeded(['skipped' => 'payment_method']);
             }
 
             if (!$this->orders->supplied($connection, $order)) {

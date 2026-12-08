@@ -21,6 +21,12 @@ final class CustomIds
         return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}");
     }
 
+    /** `evo:<site>:<source>:order:<localId>:proforma`, the custom_id of an order's proforma (one per order, spec §11.7). */
+    public static function proforma(string $site, OrderSnapshot $order): string
+    {
+        return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}:proforma");
+    }
+
     /**
      * A custom_id of at most MAX bytes: as it is when it fits, else its readable start and the SHA-256 of the whole
      * value, so two long ids with the same start stay apart.

@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Minimisation\Minimiser;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Contracts\Config\Repository;
 
@@ -16,7 +17,7 @@ use Illuminate\Contracts\Config\Repository;
  * connection's environment (aFina delivers a test event to test consumers only):
  *
  * - `payments.v1` always;
- * - `orders.v1` only where `invoice.trigger` is `on_status`.
+ * - `orders.v1` only where `invoice.trigger` is `on_status` or proformas are issued `on_order` (with K45).
  *
  * A connection that is not usable yet keeps its events: the delivery waits (inactive) until it is fixed. Each
  * consumer gets the allowlist of spec §26.2 unless the site configured a policy for its id.
@@ -53,7 +54,8 @@ final class Consumers
             $registry->register($payments, $connection->id(), $connection->environment());
             $ids[] = $payments->id();
 
-            if ((string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS) {
+            if ((string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS
+                || ProformaTrigger::automatic($connection, $this->settings)) {
                 $orders = new OrdersSubscriber($connection->id(), $this->delivery);
                 self::allow($config, $orders->id(), self::ORDERS_ALLOW);
                 $registry->register($orders, $connection->id(), $connection->environment());

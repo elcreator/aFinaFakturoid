@@ -91,6 +91,21 @@ All notable changes to this package are recorded here. The format follows
   and the switches `webhook_retry_new_key`, `events_omit_related_objects`, `index_omits_payments`,
   `payments_keep_updated_at` and `webhooks_unapproved`.
 
+- Proformas (spec §11): `ProformaExporter` issues one per order and connection, by hand (`fakturoid:proforma
+  <order> --reason=…`, `ProformaActions` for the later MCP tool and manager button) or `on_order` for a bank
+  transfer where aFina carries the payment method on orders (K45). The advance scenario (`advance.scenario`, by VAT
+  status for a non-VAT payer or a Czech VAT payer, refused as `ADVANCE_SCENARIO_UNSET` elsewhere) sends
+  `proforma_followup_document` and is stored with the proforma. `proforma.variable_symbol=order` sends the order's
+  number as the variable symbol (digits only, at most 10); a symbol used by another unpaid document is the review
+  `VS_COLLISION`, another symbol answered `VS_MISMATCH`. The proforma is recorded in K44 as an `advance_invoice` in
+  its own series with its PDF and is watched for its payment at once. No proforma next to an invoice
+  (`ORDER_INVOICED`) and no invoice next to a proforma, both checked again under the order's lock. A send in doubt
+  of a changed order is the review `PROFORMA_ORDER_CHANGED`. Table `fakturoid_issue_intents` keeps each create
+  intent with the `custom_id` of its first attempt. The connection check reports `advance_scenario_invalid` and
+  `payment_method_unknown`.
+- `FakeFakturoid`: `invoices/search.json`, `proforma_followup_document` and the switches
+  `search_omits_variable_symbol`, `variable_symbol_rewritten` and `variable_symbol_strict`.
+
 ### Changed
 
 - `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
