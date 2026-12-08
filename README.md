@@ -469,11 +469,14 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a
   partial one too (job `fakturoid.taxdoc`, `create_tax_document.json`); one Fakturoid issued itself is taken as it
   is. Each is recorded in aFina's legal documents as a `tax_invoice`. `fakturoid_advances` keeps per payment its
-  tax document, the deadline by the account's country (CZ `paid_on` + 15 days, LB-CZ-VAT-28-8; SK the later of
-  `paid_on` + 15 days and the month end, LB-SK-VAT-73-1B; none elsewhere; `advance.document_deadlines` overrides
+  tax document, the deadline by the account's country (CZ `paid_on` + 15 days, LB-CZ-VAT-28-8; SK, by the
+  day of receipt, the later of `paid_on` + 15 days and the month end before 2027 (LB-SK-VAT-73-1B), `paid_on` + 15
+  days from 2027-01-01 (LB-SK-VAT-85O-6) and `paid_on` + 10 days from 2030-07-01 (LB-SK-VAT-73-2030); none
+  elsewhere; `advance.document_deadlines` overrides
   it per country, see [docs/legal-basis.md](docs/legal-basis.md)) and a status (`awaiting_document`, `documented`, `not_required` for a non-VAT payer, `overdue`).
 - **Deadlines.** `fakturoid:advances` runs every hour: `ADVANCE_DOCUMENT_DUE` `advance.alert_days` before the
-  deadline and `ADVANCE_DOCUMENT_OVERDUE` after it, each once. By default only for a business buyer (an IČO, DIČ or
+  deadline and `ADVANCE_DOCUMENT_OVERDUE` after it, each once; either closes by itself once the tax document is
+  recorded, one Fakturoid issued itself included. By default only for a business buyer (an IČO, DIČ or
   VAT id, or marked a company), as the duty covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72);
   `advance.deadline_alerts = all` alerts for every buyer. A consumer's tax document is still issued. The same pass
   retries tax documents and held payments.

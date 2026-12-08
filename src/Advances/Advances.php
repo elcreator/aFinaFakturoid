@@ -42,13 +42,22 @@ final class Advances
     /**
      * The deadline of a tax document for a received payment by the account's country, unless
      * `advance.document_deadlines` overrides it: `days` from the day after receipt, or with `or_month_end` the later
-     * of that day and the last day of the month of receipt. Other countries have none (docs/legal-basis.md).
+     * of that day and the last day of the month of receipt. A country's regimes are dated by the day of receipt
+     * (`from`, inclusive; the latest that has begun applies). Other countries have none (docs/legal-basis.md).
      */
     public const DEADLINES = [
-        // LB-CZ-VAT-28-8
-        'CZ' => ['days' => 15, 'or_month_end' => false],
-        // LB-SK-VAT-73-1B; 10 days without the month end from 2030-07-01 (385/2025 Z. z.), not applied yet.
-        'SK' => ['days' => 15, 'or_month_end' => true],
+        'CZ' => [
+            // LB-CZ-VAT-28-8
+            ['from' => null, 'days' => 15, 'or_month_end' => false],
+        ],
+        'SK' => [
+            // LB-SK-VAT-73-1B
+            ['from' => null, 'days' => 15, 'or_month_end' => true],
+            // LB-SK-VAT-85O-6: the transitional regime of 385/2025 Z. z., to 2030-06-30.
+            ['from' => '2027-01-01', 'days' => 15, 'or_month_end' => false],
+            // LB-SK-VAT-73-2030: 385/2025 Z. z., čl. I body 36–40.
+            ['from' => '2030-07-01', 'days' => 10, 'or_month_end' => false],
+        ],
     ];
 
     public function __construct(private readonly ?string $db = null)
@@ -155,21 +164,31 @@ final class Advances
     {
         $country = strtoupper((string) (AccountSnapshots::stored($connection)['country'] ?? ''));
 
-        return self::deadline(self::rule($country, (array) $settings->get($connection, 'advance.document_deadlines', [])), $paidOn);
+        return self::deadline(self::rule($country, (array) $settings->get($connection, 'advance.document_deadlines', []), $paidOn), $paidOn);
     }
 
     /**
-     * The deadline rule of a country: its entry in `advance.document_deadlines` when there is one (null there: no
-     * deadline), else the built-in one.
+     * The deadline rule of a country for a payment received on `$paidOn`: its entry in `advance.document_deadlines`
+     * when there is one (null there: no deadline), whatever the day; else the built-in regime of that day.
      *
      * @param array<array-key, mixed> $overrides `advance.document_deadlines`
      * @return array{days: int, or_month_end: bool}|null
      */
-    public static function rule(string $country, array $overrides): ?array
+    public static function rule(string $country, array $overrides, string $paidOn): ?array
     {
         $overrides = array_change_key_case($overrides, CASE_UPPER);
         $country = strtoupper($country);
-        $rule = array_key_exists($country, $overrides) ? $overrides[$country] : (self::DEADLINES[$country] ?? null);
+        $rule = null;
+
+        if (array_key_exists($country, $overrides)) {
+            $rule = $overrides[$country];
+        } else {
+            foreach (self::DEADLINES[$country] ?? [] as $regime) {
+                if ($regime['from'] === null || $paidOn >= $regime['from']) {
+                    $rule = $regime;
+                }
+            }
+        }
 
         if ($country === '' || !is_array($rule) || !is_numeric($rule['days'] ?? null) || (int) $rule['days'] < 0) {
             return null;

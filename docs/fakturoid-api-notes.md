@@ -120,7 +120,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Bank pairing | The fake pairs a transfer by variable symbol to the one unpaid, uncancelled proforma or invoice carrying it, only to a bank account with `pairing`, for the exact remaining amount; the payment carries `variable_symbol` and `bank_account_id`, and a proforma issues its follow-up document as for an API payment (`FakeMerchant::bankTransfer()`, `/__fake/merchant` action `bank_transfer`) | Pairing rules are Fakturoid's and not documented (switch `pairing_partial_amounts`) |
 | `proforma_followup_document` on a payment | Not sent by the package with `mark_document_as_paid`; the proforma's own value decides | The page says the field needs `mark_document_as_paid=true`; what Fakturoid does with the field alone is not documented |
 | `invoices/search.json` fields | The docs now list `variable_symbol` among the searched fields | `proforma.vs_search_verified` stays the owner's switch until checked on the test account |
-| Deadline of a tax document | By the account's country: CZ `paid_on` + 15 days, SK the later of `paid_on` + 15 days and the month end, none elsewhere; `advance.document_deadlines` overrides it | LB-CZ-VAT-28-8, LB-SK-VAT-73-1B in [legal-basis.md](legal-basis.md) |
+| Deadline of a tax document | By the account's country: CZ `paid_on` + 15 days, SK by the day of receipt: the later of `paid_on` + 15 days and the month end before 2027, `paid_on` + 15 days from 2027, `paid_on` + 10 days from 2030-07-01; none elsewhere; `advance.document_deadlines` overrides it | LB-CZ-VAT-28-8, LB-SK-VAT-73-1B, LB-SK-VAT-85O-6, LB-SK-VAT-73-2030 in [legal-basis.md](legal-basis.md) |
 
 ## Assumptions of the connection (FK02)
 

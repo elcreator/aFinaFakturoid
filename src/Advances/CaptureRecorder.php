@@ -469,6 +469,17 @@ final class CaptureRecorder
             $this->advances->update($db, (int) $row->id, $changes);
         }
 
+        // Documented (perhaps by Fakturoid itself): a deadline alert raised for it has nothing left to ask.
+        if ($common['status'] === Advances::DOCUMENTED && $row->alerted !== null) {
+            foreach ([AdvanceDeadlines::DUE, AdvanceDeadlines::OVERDUE] as $code) {
+                $open = $this->reviews->findOpen($connection->id(), $code, 'fakturoid_payment:' . $payment['id']);
+
+                if ($open !== null) {
+                    $this->reviews->resolve($open->id, 'afinafakturoid', 'The tax document is recorded.');
+                }
+            }
+        }
+
         if ($common['status'] === Advances::AWAITING || $common['status'] === Advances::OVERDUE) {
             $this->queueTaxDocument($connection, $target, $scenario, $common['status'], $payment);
         }

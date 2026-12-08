@@ -135,8 +135,10 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
-- The deadline of a tax document for a received payment follows the account's country: CZ 15 days, SK 15 days or
-  the end of the month of receipt, whichever is later, none elsewhere; `advance.document_deadlines` overrides it per
+- The deadline of a tax document for a received payment follows the account's country and the day of receipt:
+  CZ 15 days; SK 15 days or the end of the month of receipt, whichever is later, before 2027, 15 days from
+  2027-01-01 and 10 days from 2030-07-01; none elsewhere. A deadline alert closes by itself once the tax document
+  is recorded; `advance.document_deadlines` overrides it per
   country. Deadline alerts apply to business buyers only unless `advance.deadline_alerts` is `all`. The legal basis
   of each rule is in `docs/legal-basis.md`. `advance.document_days`, added earlier in this release, is removed
   and ignored: set `advance.document_deadlines`, e.g. `['CZ' => ['days' => 10]]`, instead.

@@ -228,7 +228,7 @@ it('computes the deadline by calendar days, and leaves it unknown outside Czechi
 });
 
 it('applies each country\'s deadline: CZ 15 days, SK 15 days or the month end whichever is later, none elsewhere', function () {
-    $due = static fn (string $country, string $paidOn, array $overrides = []) => Advances::deadline(Advances::rule($country, $overrides), $paidOn);
+    $due = static fn (string $country, string $paidOn, array $overrides = []) => Advances::deadline(Advances::rule($country, $overrides, $paidOn), $paidOn);
 
     expect($due('CZ', '2026-03-10'))->toBe('2026-03-25')
         ->and($due('CZ', '2026-03-25'))->toBe('2026-04-09')
@@ -241,6 +241,20 @@ it('applies each country\'s deadline: CZ 15 days, SK 15 days or the month end wh
         ->and($due('SK', '2026-03-05', ['SK' => ['days' => 15]]))->toBe('2026-03-20')
         ->and($due('SK', '2026-03-05', ['SK' => null]))->toBeNull()
         ->and($due('CZ', '2026-03-05', ['CZ' => ['days' => -1]]))->toBeNull();
+});
+
+it('dates the Slovak regimes by the day of receipt: month end until 2026, plain 15 days from 2027, 10 days from 2030-07-01', function () {
+    $due = static fn (string $country, string $paidOn, array $overrides = []) => Advances::deadline(Advances::rule($country, $overrides, $paidOn), $paidOn);
+
+    expect($due('SK', '2026-12-05'))->toBe('2026-12-31')
+        ->and($due('SK', '2026-12-31'))->toBe('2027-01-15')
+        ->and($due('SK', '2027-01-01'))->toBe('2027-01-16')
+        ->and($due('SK', '2027-01-05'))->toBe('2027-01-20')
+        ->and($due('SK', '2030-06-30'))->toBe('2030-07-15')
+        ->and($due('SK', '2030-07-01'))->toBe('2030-07-11')
+        ->and($due('CZ', '2030-07-01'))->toBe('2030-07-16')
+        // The site's override wins over every regime.
+        ->and($due('SK', '2031-01-05', ['SK' => ['days' => 15, 'or_month_end' => true]]))->toBe('2031-01-31');
 });
 
 it('accepts only real calendar dates written as Y-m-d', function (mixed $value, bool $valid) {
@@ -417,6 +431,53 @@ it('never issues a tax document after its deadline, even from a job queued in ti
         ->and($posts())->toBe(1)
         ->and(($this->rows)()[0]->status)->toBe('documented')
         ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toBe([]);
+});
+
+it('sends nothing when the deadline passes between the job\'s start and the POST', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)(['customer' => fakturoidCustomer(['companyId' => '12345678'])]);
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::rateLimited(), 'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json');
+    ($this->bank)(21.00, '2026-12-08');
+    ($this->sync)();
+    // The retry starts before the deadline; the read of the proforma right before the POST happens after it.
+    fakturoidFreeze($this->fake, '2026-12-23T21:00:00Z');
+    $this->fake->route('GET', '/accounts/{slug}/invoices/{id}.json', function (\Elcreator\aFinaFakturoid\Testing\FakeRequest $r) {
+        fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+
+        return \Elcreator\aFinaFakturoid\Testing\FakeResponse::json(200, $this->fake->record('invoices', (int) $r->params['id']));
+    });
+    $this->fake->clearJournal();
+    $started = DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::TYPE)->whereIn('status', ['queued', 'retry'])->count();
+    fakturoidWork($this->s, 10);
+
+    expect($started)->toBe(1)
+        ->and($this->fake->calls('GET', 'accounts/*/invoices/' . $this->proformaId . '.json'))->not->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json'))->toBe([])
+        ->and(($this->rows)()[0])->toMatchArray(['status' => 'overdue', 'tax_document_id' => null])
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toHaveCount(1);
+});
+
+it('closes the deadline alert of a payment once its tax document is recorded, also one Fakturoid issued itself', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)(['customer' => fakturoidCustomer(['companyId' => '12345678'])]);
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::refused('document', 'Tax document cannot be created'),
+        'POST', 'accounts/*/invoices/*/payments/*/create_tax_document.json');
+    $paymentId = ($this->bank)(21.00, '2026-12-08');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $deadlines = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+    $deadlines->run();
+    $raised = ($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE);
+    // Issued in Fakturoid by a person, not by the package.
+    $this->s['client']->post("invoices/{$this->proformaId}/payments/{$paymentId}/create_tax_document.json");
+    ($this->sync)();
+
+    expect($raised)->toHaveCount(1)
+        ->and(($this->rows)()[0]->status)->toBe('documented')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE))->toBe([])
+        ->and($this->s['reviews']->find($raised[0]->id)?->status)->toBe('resolved');
 });
 
 it('issues a late tax document by itself where no deadline applies: a consumer buyer with alerts for businesses only', function () {

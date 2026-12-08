@@ -149,15 +149,45 @@ package that are not listed here will be covered by a later backfill.
 - **Counting:** either alternative is allowed, so the later one is the outer limit: 15 calendar days from the day
   after receipt, or the last day of the month of receipt. A payment received on 5 March is due on 31 March; one
   received on 25 March is due on 9 April. No weekend extension is assumed.
-- **Scheduled change:** zákon č. 385/2025 Z. z. changes the period to 10 days and drops the month-end alternative
-  from 2030-07-01 (https://static.slov-lex.sk/static/SK/ZZ/2025/385/20300701.print.html). This change is not
-  applied yet.
+- **Applies in the package to:** payments received before 2027-01-01. Later ones follow LB-SK-VAT-85O-6, and from
+  2030-07-01 LB-SK-VAT-73-2030.
 - **Version relied on:** consolidated text in force from 2026-01-01 (§ 73 as rewritten by zákon č. 102/2024 Z. z.)
 - **Checked:** 2026-12-08
 - **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf
-- **From 2027-01-01:** the consolidated text in force from 2027-01-01 adds § 85o ods. 6 for mandatory domestic
-  e-invoices: generally 15 days from the supply or from receipt of an advance, with a separate rule for summary
-  invoices in ods. 7. It is not applied yet; see the owner questions.
+- **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
+  `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
+  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
+
+### LB-SK-VAT-85O-6: deadline in the transitional e-invoicing regime, 2027-01-01 to 2030-06-30
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 222/2004 Z. z., o dani z pridanej hodnoty, as amended by zákon č. 385/2025 Z. z.
+- **Provision:** § 85o ods. 6 (summary invoices: ods. 7)
+- **Summary:** for the mandatory domestic e-invoices of the transitional regime (B2B under § 85o ods. 2–3), the
+  invoice is made out generally within 15 days from the supply or from receipt of an advance. There is no month-end
+  alternative.
+- **Decision (owner, 2026-12-08):** outside that scope § 73 ods. 1 písm. b) still applies, but this earlier deadline
+  is the safe choice, so the package uses it for every Slovak payment received from 2027-01-01 to 2030-06-30:
+  `paid_on` + 15 days. A site may override it with `advance.document_deadlines`.
+- **Version relied on:** consolidated text in force from 2027-01-01
+- **Checked:** 2026-12-08
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html
+- **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
+  `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
+  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
+
+### LB-SK-VAT-73-2030: 10-day deadline from 2030-07-01
+
+- **Jurisdiction:** SK
+- **Act:** Zákon č. 385/2025 Z. z., amending zákon č. 222/2004 Z. z.
+- **Provision:** čl. I body 36–40 (amending § 73), in force from 2030-07-01
+- **Summary:** the 15-day period of § 73 becomes 10 days and the month-end alternative is dropped. The package applies
+  `paid_on` + 10 days to Slovak payments received from 2030-07-01. A site may override it with
+  `advance.document_deadlines`.
+- **Version relied on:** the published act and its commencement provision
+- **Checked:** 2026-12-08
+- **Source:** https://static.slov-lex.sk/static/SK/ZZ/2025/385/vyhlasene_znenie.print.html;
+  https://static.slov-lex.sk/static/SK/ZZ/2025/385/20300701.print.html
 - **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
   `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
   README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
@@ -228,9 +258,5 @@ package that are not listed here will be covered by a later backfill.
 
 ## Owner questions
 
-1. LB-SK-VAT-73-1B: from 2027-01-01, § 85o ods. 6 gives mandatory domestic e-invoices 15 days from receipt of an
-   advance, apparently without the month-end alternative. Should the built-in Slovak rule become plain 15 days from
-   that date (a dated rule), or does § 73 ods. 1 písm. b) still apply to these tax documents?
-2. Slovakia: should a Slovak VAT payer get a default advance scenario (LB-SK-VAT-19-4)? Until then Slovak
-   accounts issue no proformas under a VAT payer's default; the deadline rule above applies once a scenario is set.
-3. LB-SK-VAT-73-1B: who switches the rule to 10 days on 2030-07-01? A dated rule in code, or an owner card then?
+1. Slovakia: should a Slovak VAT payer get a default advance scenario (LB-SK-VAT-19-4)? Until then Slovak
+   accounts issue no proformas under a VAT payer's default; the deadline rules above apply once a scenario is set.
