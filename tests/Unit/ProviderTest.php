@@ -120,6 +120,33 @@ it('registers the console commands on boot', function () {
     expect($provider->registered)->toBe([\Elcreator\aFinaFakturoid\Console\AccountsCommand::class, \Elcreator\aFinaFakturoid\Console\DoctorCommand::class]);
 });
 
+it('mounts the Connect page and the OAuth callback as a manager routing module on boot', function () {
+    $app = new class () extends Container {
+        public array $modules = [];
+
+        public function registerRoutingModule($name, $file, $icon = 'fa fa-cube', $hidden = false)
+        {
+            $this->modules[] = [$name, basename($file), $icon];
+
+            return md5($name);
+        }
+    };
+    $app->instance('config', new Repository());
+    $provider = new class ($app) extends aFinaFakturoidServiceProvider {
+        public function commands($commands)
+        {
+        }
+    };
+
+    $provider->boot();
+    $routes = (string) file_get_contents(fakturoidPath('routes/manager.php'));
+
+    expect($app->modules)->toBe([['aFinaFakturoid', 'manager.php', aFinaFakturoidServiceProvider::MODULE_ICON]])
+        ->and($routes)->toContain("Route::get('/oauth/callback'")
+        ->and($routes)->toContain("Route::post('/connections/{id}/connect'")
+        ->and($routes)->not->toContain('withoutMiddleware');
+});
+
 it('registers nothing and logs nothing before the kernel tables exist', function () {
     $app = fakturoidBoot(migrate: false);
     $logger = fakturoidLogger();

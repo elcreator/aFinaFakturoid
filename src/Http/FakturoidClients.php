@@ -7,7 +7,8 @@ namespace Elcreator\aFinaFakturoid\Http;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
-use Elcreator\aFinaFakturoid\Auth\ClientCredentialsTokens;
+use Elcreator\aFinaFakturoid\Auth\AuthorizationCodeTokens;
+use Elcreator\aFinaFakturoid\Auth\OAuthEndpoint;
 use Elcreator\aFinaFakturoid\Quota\ConnectionGuard;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
 use Elcreator\aFinaFakturoid\Support\Settings;
@@ -16,13 +17,13 @@ use Illuminate\Http\Client\Factory;
 use Psr\Log\LoggerInterface;
 
 /**
- * Builds the client of a connection: its settings (with the connection's `overrides`), the client-credentials
- * grant cached in its credentials, and the guard with its throttle, quota and status.
+ * Builds the client of a connection: its settings (with the connection's `overrides`), the access grant refreshed
+ * from its OAuth authorization and cached in its credentials, and the guard with its throttle, quota and status.
  */
 final class FakturoidClients
 {
     /** Credential keys whose values are kept out of every message. */
-    private const SECRET_KEYS = ['client_id', 'client_secret', 'access_token', 'webhook_token'];
+    private const SECRET_KEYS = ['client_id', 'client_secret', 'refresh_token', 'access_token', 'webhook_token'];
 
     public function __construct(
         private readonly ConnectionRepository $connections,
@@ -47,23 +48,18 @@ final class FakturoidClients
         ], $connection->environment(), array_values(array_intersect_key($credentials, array_flip(self::SECRET_KEYS))));
     }
 
-    /** @param bool $anyStatus true only for the connection check: it may ask for a grant in any status */
-    public function tokens(Connection $connection, bool $anyStatus = false): ClientCredentialsTokens
+    /** Fakturoid's OAuth endpoints with the connection's User-Agent and timeouts. */
+    public function endpoint(Connection $connection): OAuthEndpoint
     {
         $config = $this->config($connection, false);
 
-        return new ClientCredentialsTokens(
-            $this->connections,
-            $connection->id(),
-            $this->http,
-            $config->baseUrl,
-            $config->userAgent,
-            $this->quota->clock(),
-            $this->logger,
-            $anyStatus,
-            $config->timeout,
-            $config->connectTimeout,
-        );
+        return new OAuthEndpoint($this->http, $config->baseUrl, $config->userAgent, $this->logger, $config->timeout, $config->connectTimeout);
+    }
+
+    /** @param bool $anyStatus true only for the connection check: it may refresh the grant in any status */
+    public function tokens(Connection $connection, bool $anyStatus = false): AuthorizationCodeTokens
+    {
+        return new AuthorizationCodeTokens($this->connections, $connection->id(), $this->endpoint($connection), $this->quota->clock(), $anyStatus);
     }
 
     public function forConnection(Connection $connection, ?TokenProvider $tokens = null, bool $withSlug = true): FakturoidClient

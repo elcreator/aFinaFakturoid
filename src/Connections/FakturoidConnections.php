@@ -44,6 +44,11 @@ final class FakturoidConnections
         return $connection->provider() === self::PROVIDER ? $connection : null;
     }
 
+    public function repository(): ConnectionRepository
+    {
+        return $this->connections;
+    }
+
     /** @return list<Connection> sorted by account slug, then environment */
     public function all(): array
     {

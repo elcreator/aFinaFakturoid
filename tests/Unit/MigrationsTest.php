@@ -38,7 +38,11 @@ function fakturoidReview(array $override = []): array
 }
 
 it('ships the table migration and the quota warning day, and creates the four §22 tables with their columns', function () {
-    expect(array_map('basename', fakturoidMigrations()))->toBe(['2026_12_08_100001_create_fakturoid_tables.php', '2026_12_08_100002_add_fakturoid_quota_warned_on.php']);
+    expect(array_map('basename', fakturoidMigrations()))->toBe([
+        '2026_12_08_100001_create_fakturoid_tables.php',
+        '2026_12_08_100002_add_fakturoid_quota_warned_on.php',
+        '2026_12_08_100003_create_fakturoid_oauth_states.php',
+    ]);
 
     ($this->migration)()->up();
 
@@ -74,6 +78,22 @@ it('adds the warning day to the quota table, harmlessly twice and reversibly', f
     $warned()->down();
 
     expect(Schema::getColumnListing('fakturoid_quota'))->toEqualCanonicalizing(['id', 'connection_id', 'month', 'used', 'limit', 'synced_at']);
+});
+
+it('creates the OAuth state table with one row per state hash, harmlessly twice and reversibly', function () {
+    $states = fn () => require fakturoidPath('database/migrations/2026_12_08_100003_create_fakturoid_oauth_states.php');
+    $states()->up();
+    $states()->up();
+    $row = ['state_hash' => str_repeat('a', 64), 'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'user_id' => 1,
+        'redirect_uri' => 'https://shop.example.test/manager/cb', 'expires_at' => '2026-12-08 10:10:00', 'created_at' => '2026-12-08 10:00:00'];
+    DB::table('fakturoid_oauth_states')->insert($row);
+
+    expect(Schema::getColumnListing('fakturoid_oauth_states'))->toEqualCanonicalizing(['id', 'state_hash', 'connection_id', 'user_id', 'redirect_uri', 'expires_at', 'consumed_at', 'created_at'])
+        ->and(fn () => DB::table('fakturoid_oauth_states')->insert($row))->toThrow(QueryException::class);
+
+    $states()->down();
+
+    expect(Schema::hasTable('fakturoid_oauth_states'))->toBeFalse();
 });
 
 it('holds no column for personal data', function () {

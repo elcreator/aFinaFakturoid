@@ -4,15 +4,20 @@
 
 namespace Elcreator\aFinaFakturoid;
 
+use Elcreator\aFina\Connections\ConnectionManager;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
+use Elcreator\aFinaFakturoid\Auth\Authorization;
+use Elcreator\aFinaFakturoid\Auth\OAuthStates;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnectionSource;
 use Elcreator\aFinaFakturoid\Console\AccountsCommand;
 use Elcreator\aFinaFakturoid\Console\DoctorCommand;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Manager\ManagerGate;
+use Elcreator\aFinaFakturoid\Manager\ManagerUrls;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Http\Client\Factory;
@@ -33,6 +38,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
     /** Connector, connection provider and Finance internal source id. */
     public const PROVIDER = 'fakturoid';
 
+    public const MODULE_ICON = 'fa fa-file-invoice';
+
     public function register(): void
     {
         $this->mergePackageConfig();
@@ -50,6 +57,16 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(AccountSnapshots::class),
             $app->bound('log') ? $app->make('log') : null,
         ));
+        $this->app->singleton(OAuthStates::class, static fn ($app) => new OAuthStates($app->make(QuotaBudget::class)->clock()));
+        $this->app->singleton(ManagerUrls::class, static fn () => new ManagerUrls());
+        $this->app->singleton(ManagerGate::class, static fn () => new ManagerGate());
+        $this->app->singleton(Authorization::class, static fn ($app) => new Authorization(
+            $app->make(FakturoidClients::class),
+            $app->make(OAuthStates::class),
+            $app->make(ConnectionManager::class),
+            $app->make(ManagerUrls::class),
+            $app->bound('log') ? $app->make('log') : null,
+        ));
 
         // The Fakturoid kind in aFina's Connections tab, `afina:connection:*` commands and agent tools.
         $this->whenResolved(ConnectionSources::class, static fn (ConnectionSources $sources, Container $app) => $sources->add(
@@ -63,6 +80,11 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([AccountsCommand::class, DoctorCommand::class]);
+
+        // The Connect page and the OAuth callback; registerRoutingModule() wraps them in `mgr` and the module ACL.
+        if (method_exists($this->app, 'registerRoutingModule')) {
+            $this->app->registerRoutingModule(self::NAME, dirname(__DIR__) . '/routes/manager.php', self::MODULE_ICON);
+        }
     }
 
     /** Runs $callback on the kernel singleton now if it exists, else as soon as it is first built. */

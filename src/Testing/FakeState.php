@@ -9,11 +9,17 @@ namespace Elcreator\aFinaFakturoid\Testing;
  */
 final class FakeState
 {
-    /** @var array<string, array{secret: string}> OAuth clients by client_id */
+    /** @var array<string, array{secret: string, redirect_uri?: ?string}> OAuth apps by client_id */
     public array $clients = [];
 
     /** @var array<string, array{client_id: string, expires_at: int}> access tokens */
     public array $tokens = [];
+
+    /** @var array<string, array{client_id: string, redirect_uri: string, expires_at: int}> unused authorization codes */
+    public array $codes = [];
+
+    /** @var array<string, array{client_id: string}> refresh tokens that are not revoked */
+    public array $grants = [];
 
     /** @var array<string, mixed> the user of the credentials (user.json without `accounts`) */
     public array $user = [];

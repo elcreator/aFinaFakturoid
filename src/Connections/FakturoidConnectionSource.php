@@ -14,6 +14,7 @@ use Elcreator\aFinaFakturoid\Account\Plans;
 use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotConnected;
 use Elcreator\aFinaFakturoid\Exceptions\NotFound;
 use Elcreator\aFinaFakturoid\Exceptions\PolicyRefused;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
@@ -30,8 +31,9 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * fields bound after connect. No manifest of the same id is registered, as the kernel's own source answers first
  * and would shadow this one.
  *
- * `check()` is read-only at Fakturoid and runs the steps of §5.5 in order. It never reports `active` for a
- * connection that needed new credentials without a grant requested from Fakturoid now.
+ * `check()` is read-only at Fakturoid and runs the steps of §5.5 in order: the OAuth app's client id and secret,
+ * then the authorization the manager gave with Connect (`pending_auth` until then), then the rest. It never reports
+ * `active` for a connection outside active and degraded without refreshing its authorization at Fakturoid now.
  */
 final class FakturoidConnectionSource implements ValidatingConnectionSource
 {
@@ -120,33 +122,36 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource
         $missing = array_values(array_filter(self::SECRETS, static fn (string $key) => trim((string) ($credentials[$key] ?? '')) === ''));
 
         if ($missing !== []) {
-            return new ConnectionCheck('pending_auth', Lang::get('check_missing_client'), ['client' => false, 'missing' => implode(', ', $missing)]);
+            return new ConnectionCheck('pending_auth', Lang::get('check_missing_client'), ['client' => false, 'authorization' => false, 'missing' => implode(', ', $missing)]);
         }
 
         $needsReauth = $connection->status() === 'needs_reauth';
+        $refused = ['client' => true, 'authorization' => true, 'access' => false];
 
         try {
             $tokens = $clients->tokens($connection, true);
-            // Outside active and degraded a cached grant proves nothing: the stored client is tried now.
+            // Outside active and degraded a cached grant proves nothing: the stored authorization is refreshed now.
             in_array($connection->status(), ['active', 'degraded'], true) ? $tokens->token() : $tokens->renew();
+        } catch (NotConnected) {
+            return new ConnectionCheck('pending_auth', Lang::get('check_not_connected'), ['client' => true, 'authorization' => false, 'missing' => 'authorization']);
         } catch (AuthFailed) {
-            return new ConnectionCheck('needs_reauth', Lang::get('check_client_refused'), ['client' => true, 'access' => false]);
+            return new ConnectionCheck('needs_reauth', Lang::get('check_authorization_refused'), $refused);
         } catch (RateLimited|Transient $e) {
             return $needsReauth
-                ? new ConnectionCheck('needs_reauth', Lang::get('check_reauth_unverified', ['error' => $e->getMessage()]), ['client' => true, 'access' => false])
-                : new ConnectionCheck('degraded', Lang::get('check_unreachable', ['error' => $e->getMessage()]), ['client' => true, 'access' => false]);
+                ? new ConnectionCheck('needs_reauth', Lang::get('check_reauth_unverified', ['error' => $e->getMessage()]), $refused)
+                : new ConnectionCheck('degraded', Lang::get('check_unreachable', ['error' => $e->getMessage()]), $refused);
         } catch (FakturoidException $e) {
-            return ConnectionCheck::failed($e->getMessage(), ['client' => true, 'access' => false]);
+            return ConnectionCheck::failed($e->getMessage(), $refused);
         }
 
-        $checks = ['client' => true, 'access' => true];
+        $checks = ['client' => true, 'authorization' => true, 'access' => true];
 
         try {
             $clients->snapshots()->refresh($connection, $clients->forConnection($connection, $tokens));
         } catch (NotFound|PolicyRefused) {
             return ConnectionCheck::failed(Lang::get('check_account_slug', ['slug' => $slug, 'id' => $connection->id()]), $checks + ['account' => false]);
         } catch (AuthFailed) {
-            return new ConnectionCheck('needs_reauth', Lang::get('check_client_refused'), ['client' => true, 'access' => false]);
+            return new ConnectionCheck('needs_reauth', Lang::get('check_authorization_refused'), $refused);
         } catch (AccountBlocked) {
             return new ConnectionCheck('degraded', Lang::get('check_degraded', ['slug' => $slug, 'codes' => self::ACCOUNT_BLOCKED]),
                 $checks + ['account' => true, 'codes' => self::ACCOUNT_BLOCKED]);
@@ -214,7 +219,9 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource
             $codes[] = self::QUOTA_EXHAUSTED;
         }
 
-        if (self::proformasEnabled($settings->forConnection($connection)) && ($settings->get($connection, 'advance.scenario') ?? '') === '') {
+        $scenario = self::advanceScenario($connection, $settings->get($connection, 'advance.scenario'));
+
+        if (self::proformasEnabled($settings->forConnection($connection)) && $scenario === null) {
             $codes[] = self::ADVANCE_SCENARIO_UNSET;
         }
 
@@ -228,7 +235,26 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource
             'quota_used' => $usage['used'],
             'quota_limit' => $usage['limit'],
             'orders_left' => $usage['orders_left'],
+            'advance_scenario' => $scenario,
         ]];
+    }
+
+    /**
+     * The advance scenario in effect (spec §11.3): the setting when set, else by the account's VAT status, a tax
+     * document per received payment for a VAT payer and the paid final invoice otherwise. Null while the VAT status
+     * is unknown. The shop's accountant confirms it.
+     */
+    public static function advanceScenario(Connection $connection, mixed $setting): ?string
+    {
+        if (is_string($setting) && $setting !== '') {
+            return $setting;
+        }
+
+        return match (AccountSnapshots::vatPayer($connection)) {
+            true => 'tax_document',
+            false => 'final_on_payment',
+            null => null,
+        };
     }
 
     /**

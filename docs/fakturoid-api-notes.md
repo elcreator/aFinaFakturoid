@@ -36,8 +36,11 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 | Topic | What the package does | Why |
 |---|---|---|
-| A new access grant and the old one (A.4) | One cached grant per connection, in its credentials, shared by every process; renewed five minutes before expiry under the connection's row lock; never one grant per worker | Whether a new client-credentials grant revokes the previous one is not documented (the PHP library's README and the changelog disagree). With one shared grant the answer does not matter |
-| `invalid_client` | A 401, or any answer with `error: invalid_client`, from `oauth/token` means the client is refused | The token endpoint's error bodies are not documented beyond OAuth2 |
+| Flow (A.4) | Authorization code: authorize at `/api/v3/oauth` (`client_id`, `redirect_uri`, `response_type=code`, `state`), exchange at `POST /api/v3/oauth/token` with HTTP Basic and `grant_type=authorization_code`, `code`, `redirect_uri`; refresh with `grant_type=refresh_token` | Verified against /api/v3/authorization on 2026-12-08: the code lives 5 minutes, the refresh token does not expire and is not rotated (the refresh answer has none), `oauth/revoke` takes `token` |
+| A rotated refresh token | Stored if a refresh ever answers one | Not documented; costs nothing |
+| A new access grant and the old one | One cached access grant per connection, in its credentials, shared by every process; refreshed five minutes before expiry under the connection's row lock; never one per worker | Whether a new access grant revokes the previous one is not documented. With one shared grant the answer does not matter |
+| Token endpoint errors | A 401, or `error` `invalid_grant`, `invalid_client` or `unauthorized_client` in any answer, means "connect again" (`needs_reauth`); other 400s are client errors | The page documents no error bodies; these are OAuth2's (RFC 6749). The fake answers a refused code or refresh grant with 400 `invalid_grant` and a refused app with 401 `invalid_client` |
+| Redirect URL | The manager module's callback; Fakturoid requires an exact match and refuses `localhost` | Documented |
 | Grant requests and the monthly quota | `oauth/token` is not counted in the package's monthly count | Not documented; Fakturoid's own `api_calls_used` corrects the count either way |
 | `plan` strings (A.40) | Read leniently ("Na každý den" → `na_kazdy_den`, any string with "test" → test account); unknown strings fall back to `api_calls_limit` (3,000, 20,000 and 10,000 name a plan, 1,500 does not) | The values are not documented |
 | Features of a developer test account | Assumed to have all features (webhooks, pairing, inventory, Peppol) | Not documented |

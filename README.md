@@ -5,7 +5,7 @@ to the shop only through aFina: orders through the kernel's order ports, money t
 mappings, operations and webhooks through the kernel.
 
 > **Status: early development.** The package skeleton, the Fakturoid HTTP client, a fake Fakturoid for tests and the
-> Fakturoid connection (credentials, account snapshot, health check, monthly quota) exist. Nothing here is ready for
+> Fakturoid connection (OAuth connect, account snapshot, health check, monthly quota) exist. Nothing here is ready for
 > production use yet.
 
 Documentation lives in [docs/](docs/).
@@ -21,7 +21,7 @@ tab, in the `afina:connection:*` commands and in the agent tools like any other.
 | `label` | setting | Optional name in the manager |
 | `account_slug` | setting, required | The account part of your Fakturoid address (`app.fakturoid.cz/<slug>`). It is also the connection's **account key**: create the connection with the slug as its account, and one account has at most one connection per environment. `fakturoid:accounts` lists the slugs your credentials can use |
 | `contact_email` | setting, required | Your own technical contact. Fakturoid requires it in the `User-Agent` of every request. Never a customer's address |
-| `client_id` | secret, required | Fakturoid: **Settings → User account → API access**. Create the API client there |
+| `client_id` | secret, required | Of your own OAuth app in Fakturoid: **Settings → User account → API access**, an integration for the authorization code flow whose redirect URL is the one the aFinaFakturoid module page shows |
 | `client_secret` | secret, required | Shown next to the client id. Stored encrypted |
 | `webhook_token` | secret, optional | What Fakturoid sends with each webhook; generated when webhooks are installed |
 | `vat_payer` | `auto`, `yes`, `no` | `auto` reads the account's VAT mode |
@@ -30,9 +30,12 @@ tab, in the `afina:connection:*` commands and in the agent tools like any other.
 The settings are checked before anything is stored: the slug is lower-case letters, digits and dashes, the email is
 valid, and `test` is refused on a live connection. A secret passed as a setting is refused by the kernel.
 
-### Creating a connection
+### Creating and connecting
 
-Every way goes through the kernel's `ConnectionManager`; the package has no creation commands of its own.
+A connection is created with its settings and the OAuth app's client id and secret, then **connected**: a manager
+with the aFina permission `afina_manage` opens **Modules → aFinaFakturoid**, clicks **Connect** and approves the app
+on Fakturoid's page. Until then the connection is `pending_auth` and nothing is sent for it. Creating goes through
+the kernel's `ConnectionManager` every way; connecting needs the manager, whatever way created the connection.
 
 - **Manager:** aFina → Connections → New → Fakturoid, then fill in the form.
 - **Console:** settings as options, secrets only from standard input or environment variables (never arguments):
@@ -56,41 +59,55 @@ Every way goes through the kernel's `ConnectionManager`; the package has no crea
   ]],
   ```
 
-  The sync keeps what the package stores itself (the account snapshot and the cached access grant).
+  The sync keeps what the package stores itself (the account snapshot and the authorization from Connect).
 
 ### What the check does
 
 "Test connection", every save and `fakturoid:doctor` run the same read-only steps:
 
-1. client id and secret present, else `pending_auth` with what is missing;
-2. an access grant from Fakturoid; refused credentials give `needs_reauth`;
-3. `account.json` of the slug; a slug the credentials cannot use gives `error` with a pointer to `fakturoid:accounts`;
-4. a bank account exists;
-5. what the plan offers: webhooks, bank pairing, inventory, Peppol;
-6. what is left of the monthly quota.
+1. the OAuth app's client id and secret present, else `pending_auth` with what is missing;
+2. the authorization from Connect present, else `pending_auth` (`missing: authorization`);
+3. an access grant refreshed from it; a revoked authorization or a refused app gives `needs_reauth`;
+4. `account.json` of the slug; a slug the authorization cannot use gives `error` with a pointer to `fakturoid:accounts`;
+5. a bank account exists;
+6. what the plan offers: webhooks, bank pairing, inventory, Peppol;
+7. what is left of the monthly quota.
 
 The result is `active`, or `degraded` with codes: `no_bank_account`, `no_webhooks`, `no_pairing`, `no_inventory`
 (only when `items.mode` is `sku` or `items.require_inventory` is on), `quota_low`, `quota_exhausted`,
-`advance_scenario_unset` (only when proformas are issued automatically or for payment methods) and
-`account_blocked`. When Fakturoid does not answer, the connection stays usable as `degraded`. A connection that needs
-new credentials becomes active again only after Fakturoid has granted access with the stored client in that check.
+`advance_scenario_unset` (only when proformas are issued automatically or for payment methods, `advance.scenario`
+is not set and the account's VAT status is unknown) and `account_blocked`. The check also shows the advance scenario
+in effect: `tax_document` for a VAT payer, `final_on_payment` otherwise, unless `advance.scenario` says otherwise.
+When Fakturoid does not answer, the connection stays usable as `degraded`. A connection that needs to be connected
+again becomes active only after its authorization was refreshed at Fakturoid in that check.
 
-While running, a 401 that a renewal does not fix moves an active connection to `needs_reauth`, and a 402 (account
-blocked for an unpaid Fakturoid invoice) to `degraded`. Paused and disabled connections are never moved and never
-called.
+While running, a refused refresh (the owner revoked the access in Fakturoid) or a 401 that a refresh does not fix
+moves an active connection to `needs_reauth`, and a 402 (account blocked for an unpaid Fakturoid invoice) to
+`degraded`. Only active and degraded connections send requests; paused and disabled ones are never moved.
 
-### Why client credentials
+### Connecting: the authorization code flow
 
-The package uses OAuth2 client credentials: the shop's owner creates an API client in their own Fakturoid account
-and the shop uses it for that account only. This is the single-tenant case the flow is meant for. Access grants
-last two hours and are renewed five minutes before they expire, once for all processes; one grant per connection is
-kept, never one per worker, since it is not documented whether a new grant revokes the previous one.
+The package uses Fakturoid's OAuth2 authorization code flow, which Fakturoid asks for in integrations used by many
+accounts, such as a shop plugin; access through client credentials can be removed there. Each shop registers its own
+OAuth app in its Fakturoid account, with the redirect URL of its own manager:
 
-Fakturoid recommends the authorization code flow for multi-tenant applications and warns that client credentials
-there can lead to removal of access. A hosted relay serving many merchants' accounts from one application would be
-that case: it would need the authorization code flow with an application registered by the relay's operator, and
-webhook management via the API then needs Fakturoid's approval. The package keeps a seam for it (the client asks a
-`TokenProvider` for its grant), but does not implement it.
+`https://<your site>/<manager>/modules/<md5 of "aFinaFakturoid">/oauth/callback`
+
+The module page and `fakturoid:doctor` print it. Fakturoid refuses `localhost` as a redirect URL; for development map
+a domain to your machine in the hosts file.
+
+- **Connect** sends the browser to Fakturoid with a one-time `state`: random, stored only as a hash, bound to the
+  connection, the manager who clicked and the redirect URL, valid for 10 minutes, usable once.
+- The callback runs inside the manager (session, module access, `afina_manage`) and only for the manager who
+  started. It exchanges the code within Fakturoid's 5 minutes and stores the refresh grant (it does not expire) and
+  the first access grant encrypted with the connection, then tests the connection.
+- Access grants last two hours and are refreshed five minutes before they expire, once for all processes; one
+  grant per connection is kept, never one per worker.
+- A refused refresh moves the connection to `needs_reauth`; **Connect again** fixes it. A new secret of the same app
+  keeps the authorization; another app needs a new connect.
+
+A future hosted relay reuses the same flow with its own registered app. The client asks a `TokenProvider` for its
+grant, so another source of grants can be plugged in.
 
 ### Why a package connection source
 
@@ -102,11 +119,11 @@ and would hide this one.
 
 ### Console
 
-- `php artisan fakturoid:accounts <connection id or slug>`: the accounts the credentials can use, with slug, name
-  and company id. Nothing about the user behind the credentials is shown.
+- `php artisan fakturoid:accounts <connection id or slug>`: the accounts the authorization can use, with slug,
+  name and company id. Nothing about the user behind it is shown.
 - `php artisan fakturoid:doctor [<connection id or slug>]`: tests one or every Fakturoid connection and prints the
-  check's steps and codes, the plan, the quota (used, limit, the estimate of orders left, the poll interval) and
-  the environment.
+  check's steps and codes, the plan, the quota (used, limit, the estimate of orders left, the poll interval), the
+  environment and the redirect URL to register.
 
 ## Plans and quotas
 
@@ -117,6 +134,9 @@ and would hide this one.
 | Na každý den | 3,000 | yes | yes | no | yes |
 | Na maximum | 20,000 | yes | yes | yes | yes |
 | Developer test account | 10,000 | assumed yes | assumed yes | assumed yes | assumed yes |
+
+The package works from **Zdarma** up, with Zdarma's limits: 1,500 requests a month, 5 subjects (customers), no
+webhooks (Fakturoid is polled) and no bank pairing, so payments are marked by hand. **Na každý den** is recommended.
 
 Fakturoid does not stop the API at the limit: a one-off overage is tolerated, repeated overage is billed or needs a
 plan change. The package counts every request it sends per connection and calendar month (in

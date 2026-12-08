@@ -134,11 +134,26 @@ it('activates Na maximum and Na každý den with a paired bank account', functio
 
 it('degrades on inventory and the advance scenario only when the settings need them', function () {
     $s = fakturoidServices($this->fake, ['items' => ['mode' => 'sku'], 'proforma' => ['trigger' => 'on_order']]);
+    $this->fake->updateAccount(FakeFakturoid::ACCOUNT, ['vat_mode' => null]);
 
     $connection = fakturoidConnection($s);
 
     expect($s['manager']->lastCheck($connection->id())['checks']['codes'])->toBe('no_inventory,advance_scenario_unset');
 });
+
+it('takes the advance scenario from the VAT status unless it is set', function (array $config, array $package, ?string $scenario) {
+    $s = fakturoidServices($this->fake, ['proforma' => ['trigger' => 'on_order']] + $package);
+
+    $connection = fakturoidConnection($s, $config);
+    $checks = $s['manager']->lastCheck($connection->id())['checks'];
+
+    expect($checks['advance_scenario'])->toBe($scenario)
+        ->and($checks['codes'])->not->toContain('advance_scenario_unset');
+})->with([
+    'VAT payer' => [['vat_payer' => 'yes'], [], 'tax_document'],
+    'not a VAT payer' => [['vat_payer' => 'no'], [], 'final_on_payment'],
+    'set by the accountant' => [['vat_payer' => 'yes'], ['advance' => ['scenario' => 'manual']], 'manual'],
+]);
 
 it('reads overrides of one connection over the package settings', function () {
     $connection = fakturoidConnection($this->s);
@@ -253,7 +268,7 @@ it('keeps the snapshot through an owner save and writes it again only when it ch
         ->and(AccountSnapshots::stored($changed)['plan'])->toBe('Na maximum');
 });
 
-it('keeps the snapshot and the cached grant through afina:connections:sync', function () {
+it('keeps the snapshot and the authorization through afina:connections:sync', function () {
     $env = ['FK_ID' => FakeFakturoid::CLIENT_ID, 'FK_SECRET' => FakeFakturoid::CLIENT_SECRET];
     $sync = new ConnectionConfigSync($this->s['repo'], $this->s['manager'], fn (string $name) => $env[$name] ?? null);
     $entry = ['key' => 'fakturoid-main', 'provider' => 'fakturoid', 'environment' => 'live', 'account_key' => 'demo-shop',
@@ -261,7 +276,9 @@ it('keeps the snapshot and the cached grant through afina:connections:sync', fun
         'credentials_env' => ['client_id' => 'FK_ID', 'client_secret' => 'FK_SECRET']];
 
     $first = $sync->sync([$entry]);
-    $connection = $this->s['repo']->getByConfigKey('fakturoid-main');
+    $pending = $this->s['repo']->getByConfigKey('fakturoid-main');
+    fakturoidGrant($this->s, $pending);
+    $connection = $this->s['manager']->test($pending->id())->connection;
     $credentials = $this->s['repo']->credentials($connection->id());
     $entry['config']['label'] = 'Main shop';
     $second = $sync->sync([$entry]);
@@ -269,14 +286,15 @@ it('keeps the snapshot and the cached grant through afina:connections:sync', fun
     $kept = $this->s['repo']->credentials($connection->id());
 
     expect($first['created'])->toBe(['fakturoid-main'])
+        ->and($pending->status())->toBe('pending_auth')
         ->and($connection->status())->toBe('active')
         ->and($connection->managedBy())->toBe('config')
         ->and(AccountSnapshots::stored($connection))->not->toBeNull()
-        ->and($credentials)->toHaveKeys(['access_token', 'expires_at', 'token_for'])
+        ->and($credentials)->toHaveKeys(['refresh_token', 'grant_client', 'access_token', 'expires_at'])
         ->and($second['updated'])->toBe(['fakturoid-main'])
         ->and($after->config()['label'])->toBe('Main shop')
         ->and(AccountSnapshots::stored($after))->toBe(AccountSnapshots::stored($connection))
-        ->and([$kept['access_token'], $kept['expires_at']])->toBe([$credentials['access_token'], $credentials['expires_at']])
+        ->and([$kept['refresh_token'], $kept['access_token'], $kept['expires_at']])->toBe([$credentials['refresh_token'], $credentials['access_token'], $credentials['expires_at']])
         ->and($sync->sync([$entry])['unchanged'])->toBe(['fakturoid-main']);
 });
 

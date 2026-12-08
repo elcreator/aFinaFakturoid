@@ -8,10 +8,10 @@ use Elcreator\aFinaFakturoid\Http\TokenProvider;
 use Illuminate\Http\Client\Factory;
 
 /**
- * A TokenProvider that fetches tokens from the fake's `oauth/token` with client credentials, kept in memory. Tests
- * and the fake demo only; the real provider with a cache under the connection's row lock comes in FK02.
+ * A TokenProvider that refreshes access tokens at the fake's `oauth/token` with the seeded refresh grant, kept in
+ * memory. Tests and the fake demo only; connections use AuthorizationCodeTokens.
  */
-final class FakeClientCredentials implements TokenProvider
+final class FakeRefreshTokens implements TokenProvider
 {
     private ?string $token = null;
 
@@ -24,6 +24,7 @@ final class FakeClientCredentials implements TokenProvider
         private readonly string $baseUrl = 'https://' . FakeFakturoid::HOST . FakeFakturoid::API_PREFIX,
         private readonly string $clientId = FakeFakturoid::CLIENT_ID,
         private readonly string $clientSecret = FakeFakturoid::CLIENT_SECRET,
+        private readonly string $refreshToken = FakeFakturoid::REFRESH_TOKEN,
     ) {
     }
 
@@ -34,7 +35,7 @@ final class FakeClientCredentials implements TokenProvider
             $this->token = (string) $this->http
                 ->withBasicAuth($this->clientId, $this->clientSecret)
                 ->withHeaders(['User-Agent' => $this->userAgent, 'Accept' => 'application/json'])
-                ->post(rtrim($this->baseUrl, '/') . '/oauth/token', ['grant_type' => 'client_credentials'])
+                ->post(rtrim($this->baseUrl, '/') . '/oauth/token', ['grant_type' => 'refresh_token', 'refresh_token' => $this->refreshToken])
                 ->throw()
                 ->json('access_token');
         }

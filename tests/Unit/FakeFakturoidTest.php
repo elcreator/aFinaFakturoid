@@ -16,22 +16,63 @@ beforeEach(function () {
     $this->acct = '/accounts/' . FakeFakturoid::ACCOUNT;
 });
 
-it('issues a client-credentials token for the seeded client and refuses anything else', function () {
+it('runs the authorization code flow: authorize, exchange once, refresh, revoke', function () {
     $ua = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')', 'Content-Type' => 'application/json'];
     $basic = fn (string $secret) => $ua + ['Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . $secret)];
+    $redirect = 'https://shop.example.test/manager/oauth/callback';
+    $this->fake->client(FakeFakturoid::CLIENT_ID, FakeFakturoid::CLIENT_SECRET, $redirect);
 
-    $ok = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials'], $basic(FakeFakturoid::CLIENT_SECRET));
-    $wrong = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials'], $basic('nope'));
-    $grant = ($this->call)('POST', '/oauth/token', ['grant_type' => 'authorization_code'], $basic(FakeFakturoid::CLIENT_SECRET));
-    $user = ($this->call)('GET', '/user.json', [], $ua + ['Authorization' => 'Bearer ' . $ok->data()['access_token']]);
+    $authorize = ($this->call)('GET', '/oauth?' . http_build_query(['client_id' => FakeFakturoid::CLIENT_ID, 'redirect_uri' => $redirect, 'response_type' => 'code', 'state' => 'st-1']), [], $ua);
+    parse_str((string) parse_url($authorize->headers['Location'], PHP_URL_QUERY), $back);
+    $foreign = ($this->call)('GET', '/oauth?' . http_build_query(['client_id' => FakeFakturoid::CLIENT_ID, 'redirect_uri' => 'https://evil.example.test/cb', 'response_type' => 'code']), [], $ua);
+    $exchange = fn (string $code, string $secret = FakeFakturoid::CLIENT_SECRET) => ($this->call)('POST', '/oauth/token', ['grant_type' => 'authorization_code', 'code' => $code, 'redirect_uri' => $redirect], $basic($secret));
+    $ok = $exchange($back['code']);
+    $again = $exchange($back['code']);
+    $wrongSecret = $exchange($this->fake->authorizationCode($redirect), 'nope');
+    $expiredCode = $this->fake->authorizationCode($redirect);
+    $this->fake->advance(FakeFakturoid::CODE_TTL);
+    $expired = $exchange($expiredCode);
+    $refresh = fn () => ($this->call)('POST', '/oauth/token', ['grant_type' => 'refresh_token', 'refresh_token' => $ok->data()['refresh_token']], $basic(FakeFakturoid::CLIENT_SECRET));
+    $refreshed = $refresh();
+    $credentials = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials'], $basic(FakeFakturoid::CLIENT_SECRET));
+    $user = ($this->call)('GET', '/user.json', [], $ua + ['Authorization' => 'Bearer ' . $refreshed->data()['access_token']]);
+    $revoked = ($this->call)('POST', '/oauth/revoke', ['token' => $ok->data()['refresh_token']], $basic(FakeFakturoid::CLIENT_SECRET));
+    $afterRevoke = $refresh();
+    $userAfter = ($this->call)('GET', '/user.json', [], $ua + ['Authorization' => 'Bearer ' . $refreshed->data()['access_token']]);
 
-    expect($ok->status)->toBe(200)
+    expect($authorize->status)->toBe(302)
+        ->and(str_starts_with($authorize->headers['Location'], $redirect . '?'))->toBeTrue()
+        ->and($back['state'])->toBe('st-1')
+        ->and($foreign->status)->toBe(400)
+        ->and($ok->status)->toBe(200)
         ->and($ok->data())->toMatchArray(['token_type' => 'Bearer', 'expires_in' => 7200])
-        ->and($ok->data())->not->toHaveKey('refresh_token')
-        ->and($wrong->status)->toBe(401)
-        ->and($wrong->data()['error'])->toBe('invalid_client')
-        ->and($grant->status)->toBe(400)
-        ->and($user->status)->toBe(200);
+        ->and($ok->data())->toHaveKey('refresh_token')
+        ->and([$again->status, $again->data()['error']])->toBe([400, 'invalid_grant'])
+        ->and([$wrongSecret->status, $wrongSecret->data()['error']])->toBe([401, 'invalid_client'])
+        ->and($expired->status)->toBe(400)
+        ->and($refreshed->status)->toBe(200)
+        ->and($refreshed->data())->not->toHaveKey('refresh_token')
+        ->and([$credentials->status, $credentials->data()['error']])->toBe([400, 'unsupported_grant_type'])
+        ->and($user->status)->toBe(200)
+        ->and($revoked->status)->toBe(200)
+        ->and([$afterRevoke->status, $afterRevoke->data()['error']])->toBe([400, 'invalid_grant'])
+        ->and($userAfter->status)->toBe(401);
+});
+
+it('refuses the refresh grant after the owner revoked the access, or once by an injected fault', function () {
+    $ua = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')', 'Content-Type' => 'application/json',
+        'Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET)];
+    $refresh = fn () => ($this->call)('POST', '/oauth/token', ['grant_type' => 'refresh_token', 'refresh_token' => FakeFakturoid::REFRESH_TOKEN], $ua);
+    $this->fake->inject(Fault::grantRevoked(), 'POST', 'oauth/token');
+
+    $faulted = $refresh();
+    $fine = $refresh();
+    $this->fake->revokeGrants();
+    $revoked = $refresh();
+
+    expect([$faulted->status, $faulted->data()['error']])->toBe([400, 'invalid_grant'])
+        ->and($fine->status)->toBe(200)
+        ->and([$revoked->status, $revoked->data()['error']])->toBe([400, 'invalid_grant']);
 });
 
 it('refuses a request without a well-formed User-Agent with 400 (A.2)', function (?string $agent) {
@@ -281,7 +322,7 @@ it('applies a write whose answer it then loses, and duplicates a create by custo
 it('journals method, path, masked body, status and time, and never a token or the Authorization header', function () {
     $headers = ['User-Agent' => 'aFinaFakturoid (' . FAKTUROID_TEST_CONTACT . ')', 'Content-Type' => 'application/json',
         'Authorization' => 'Basic ' . base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET)];
-    $token = ($this->call)('POST', '/oauth/token', ['grant_type' => 'client_credentials', 'client_secret' => FakeFakturoid::CLIENT_SECRET], $headers)->data()['access_token'];
+    $token = ($this->call)('POST', '/oauth/token', ['grant_type' => 'refresh_token', 'refresh_token' => FakeFakturoid::REFRESH_TOKEN, 'client_secret' => FakeFakturoid::CLIENT_SECRET], $headers)->data()['access_token'];
     ($this->call)('POST', $this->acct . '/subjects.json?access_token=' . $token, ['name' => 'Jana Example', 'webhook_token' => 'wh-secret-value'],
         ['Authorization' => 'Bearer ' . $token] + $headers);
 
@@ -290,12 +331,13 @@ it('journals method, path, masked body, status and time, and never a token or th
 
     expect($calls)->toHaveCount(2)
         ->and($calls[0]->toArray())->toMatchArray(['method' => 'POST', 'path' => '/api/v3/oauth/token', 'status' => 200, 'auth' => 'basic', 'at' => '2026-12-08T09:00:00.000+00:00'])
-        ->and($calls[0]->body)->toBe(['grant_type' => 'client_credentials', 'client_secret' => FakeFakturoid::MASK])
+        ->and($calls[0]->body)->toBe(['grant_type' => 'refresh_token', 'refresh_token' => FakeFakturoid::MASK, 'client_secret' => FakeFakturoid::MASK])
         ->and($calls[1]->auth)->toBe('bearer')
         ->and($calls[1]->query['access_token'])->toBe(FakeFakturoid::MASK)
         ->and($calls[1]->body['webhook_token'])->toBe(FakeFakturoid::MASK)
         ->and($journal)->not->toContain($token)
         ->and($journal)->not->toContain(FakeFakturoid::CLIENT_SECRET)
+        ->and($journal)->not->toContain(FakeFakturoid::REFRESH_TOKEN)
         ->and($journal)->not->toContain(base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET))
         ->and($journal)->not->toContain('wh-secret-value')
         ->and(stripos($journal, 'authorization'))->toBeFalse();

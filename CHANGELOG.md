@@ -19,12 +19,22 @@ All notable changes to this package are recorded here. The format follows
 - The Fakturoid connection kind in the aFina kernel (`FakturoidConnectionSource`): the fields of the connection,
   validation before a save, and a read-only check (credentials, access, account, bank account, plan features,
   quota) with `pending_auth`, `degraded` codes and `needs_reauth`. `FakturoidConnections::find()` by account slug.
-- OAuth2 client credentials (`ClientCredentialsTokens`): one cached access grant per connection in its encrypted
-  credentials, renewed five minutes before expiry under the connection's row lock; refused credentials move the
-  connection to `needs_reauth`.
+- Connecting with the OAuth2 authorization code flow: the module **Modules → aFinaFakturoid** (Connect, the
+  redirect URL to register) and its callback inside the manager, with a one-time `state` bound to the connection and
+  the manager (table `fakturoid_oauth_states`). `AuthorizationCodeTokens` refreshes one cached access grant per
+  connection from the stored refresh grant under the connection's row lock; a revoked authorization moves the
+  connection to `needs_reauth`. `pending_auth` until connected.
 - The account snapshot (plan, limit, VAT mode, currency, bank accounts, number formats) as the connection's
   undeclared setting `account`, written only when it changes.
 - The monthly request quota (`QuotaBudget`, table `fakturoid_quota` plus its new `warned_on` column): an atomic count
   per connection and month, raised to Fakturoid's own count hourly, `quota.on_exhausted` `continue` or `defer`, the
   poll interval and the estimate of orders left. A long 429 throttles the connection.
 - Console: `fakturoid:accounts` and `fakturoid:doctor`.
+- Defaults: `proforma.variable_symbol` is `fakturoid`; an unset `advance.scenario` means `tax_document` for a VAT
+  payer and `final_on_payment` otherwise.
+
+### Changed
+
+- `FakeFakturoid` serves the authorization code flow (`/oauth`, `oauth/token` with `authorization_code` and
+  `refresh_token`, `oauth/revoke`) instead of client credentials, with a seeded refresh grant, `revokeGrants()` and
+  the fault `grantRevoked()`. `FakeClientCredentials` is now `FakeRefreshTokens`.

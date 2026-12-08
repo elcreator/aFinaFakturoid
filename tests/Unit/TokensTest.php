@@ -2,12 +2,15 @@
 
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use Elcreator\aFinaFakturoid\Auth\ClientCredentialsTokens;
+use Elcreator\aFinaFakturoid\Auth\AuthorizationCodeTokens;
+use Elcreator\aFinaFakturoid\Auth\OAuthEndpoint;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
 use Elcreator\aFinaFakturoid\Exceptions\ConfigurationError;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
+use Elcreator\aFinaFakturoid\Exceptions\NotConnected;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
 
 beforeEach(function () {
@@ -18,23 +21,26 @@ beforeEach(function () {
     $this->connection = fakturoidConnection($this->s);
     $this->grants = fn () => count($this->fake->calls('POST', 'oauth/token'));
     $this->stored = fn () => $this->s['repo']->credentials($this->connection->id());
+    $this->clearAccess = fn () => $this->s['repo']->replaceCredentials($this->connection->id(), $this->s['repo']->get($this->connection->id())->credentialsRevision(), ['access_token' => null, 'expires_at' => null]);
 });
 
-it('requests a grant once and serves it from the cache after that', function () {
+it('refreshes once with the stored refresh grant and serves the access grant from the cache after that', function () {
     $tokens = $this->s['clients']->tokens($this->connection);
-    $this->s['repo']->replaceCredentials($this->connection->id(), $this->s['repo']->get($this->connection->id())->credentialsRevision(), ['access_token' => null, 'expires_at' => null, 'token_for' => null]);
+    ($this->clearAccess)();
     $this->fake->clearJournal();
 
     $first = $tokens->token();
     $second = $tokens->token();
+    $call = $this->fake->calls('POST', 'oauth/token')[0];
 
     expect($first)->toBe($second)
         ->and(($this->grants)())->toBe(1)
-        ->and(($this->stored)())->toMatchArray(['access_token' => $first, 'expires_at' => (string) ($this->fake->now()->getTimestamp() + 7200)])
-        ->and($this->fake->calls('POST', 'oauth/token')[0]->auth)->toBe('basic');
+        ->and($call->auth)->toBe('basic')
+        ->and($call->body)->toMatchArray(['grant_type' => 'refresh_token', 'refresh_token' => FakeFakturoid::MASK])
+        ->and(($this->stored)())->toMatchArray(['access_token' => $first, 'expires_at' => (string) ($this->fake->now()->getTimestamp() + 7200), 'refresh_token' => FakeFakturoid::REFRESH_TOKEN]);
 });
 
-it('renews 5 minutes before the grant expires, not earlier', function () {
+it('refreshes 5 minutes before the access grant expires, not earlier', function () {
     $tokens = $this->s['clients']->tokens($this->connection);
     $first = $tokens->token();
     $this->fake->clearJournal();
@@ -49,7 +55,20 @@ it('renews 5 minutes before the grant expires, not earlier', function () {
         ->and(($this->grants)())->toBe(1);
 });
 
-it('lets two processes share one grant: one request between them', function () {
+it('refreshes on expiry and goes on with the business call', function () {
+    $client = $this->s['clients']->forConnection($this->connection);
+    $client->get('invoices.json');
+    fakturoidTravel($this->fake, 7200);
+    $this->fake->clearJournal();
+
+    $response = $client->get('invoices.json');
+
+    expect($response->status)->toBe(200)
+        ->and(($this->grants)())->toBe(1)
+        ->and(array_map(fn ($c) => $c->status, $this->fake->calls('GET', 'accounts/*/invoices.json')))->toBe([200]);
+});
+
+it('lets two processes share one access grant: one refresh between them', function () {
     $this->fake->clearJournal();
     fakturoidTravel($this->fake, 7200);
     $a = $this->s['clients']->tokens($this->connection);
@@ -61,7 +80,7 @@ it('lets two processes share one grant: one request between them', function () {
     expect($fromA)->toBe($fromB)->and(($this->grants)())->toBe(1);
 });
 
-it('clears the stored grant on invalidate only if it is still the one handed out', function () {
+it('clears the stored access grant on invalidate only if it is still the one handed out', function () {
     $a = $this->s['clients']->tokens($this->connection);
     $b = $this->s['clients']->tokens($this->connection);
     $old = $a->token();
@@ -76,10 +95,11 @@ it('clears the stored grant on invalidate only if it is still the one handed out
     expect($new)->not->toBe($old)
         ->and($fromB)->toBe($new)
         ->and(($this->grants)())->toBe(1)
-        ->and(($this->stored)()['access_token'])->toBe($new);
+        ->and(($this->stored)()['access_token'])->toBe($new)
+        ->and(($this->stored)()['refresh_token'])->toBe(FakeFakturoid::REFRESH_TOKEN);
 });
 
-it('answers a 401 on a business call with exactly one renewal and one repeat', function () {
+it('answers a 401 on a business call with exactly one refresh and one repeat', function () {
     $client = $this->s['clients']->forConnection($this->connection);
     $client->get('account.json');
     $this->fake->expireTokens()->clearJournal();
@@ -92,21 +112,33 @@ it('answers a 401 on a business call with exactly one renewal and one repeat', f
         ->and($this->s['repo']->get($this->connection->id())->status())->toBe('active');
 });
 
-it('moves the connection to needs_reauth on invalid_client', function () {
+it('moves the connection to needs_reauth when the owner revoked the access in Fakturoid', function (string $how) {
+    $how === 'revoked' ? $this->fake->revokeGrants() : $this->fake->inject(Fault::grantRevoked(), 'POST', 'oauth/token');
+    ($this->clearAccess)();
+
+    $e = fakturoidCatch(fn () => $this->s['clients']->forConnection($this->connection)->get('invoices.json'));
+    $connection = $this->s['repo']->get($this->connection->id());
+
+    expect($e)->toBeInstanceOf(AuthFailed::class)
+        ->and([$connection->status(), $connection->statusReason()])->toBe(['needs_reauth', 'invalid_grant'])
+        ->and((new OutcomeMapper())->map($e)->code)->toBe('inactive')
+        ->and($this->fake->calls('GET', 'accounts/*/invoices.json'))->toBe([])
+        ->and(($this->stored)())->not->toHaveKey('access_token')
+        ->and(($this->stored)()['refresh_token'])->toBe(FakeFakturoid::REFRESH_TOKEN);
+})->with(['revoked', 'injected fault']);
+
+it('moves the connection to needs_reauth when Fakturoid refuses the app', function () {
     $this->fake->client(FakeFakturoid::CLIENT_ID, 'rotated-in-fakturoid-0001');
     fakturoidTravel($this->fake, 7200);
 
     $e = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
-    $connection = $this->s['repo']->get($this->connection->id());
 
     expect($e)->toBeInstanceOf(AuthFailed::class)
-        ->and($connection->status())->toBe('needs_reauth')
-        ->and($connection->statusReason())->toBe('invalid_client')
-        ->and((new OutcomeMapper())->map($e)->code)->toBe('inactive');
+        ->and($this->s['repo']->get($this->connection->id())->status())->toBe('needs_reauth');
 });
 
 it('moves the connection to needs_reauth on a second 401 of a business call', function () {
-    // Grants the API never accepts: the renewal after the first 401 is refused again.
+    // Grants the API never accepts: the refresh after the first 401 is refused again.
     $refused = new \Elcreator\aFinaFakturoid\Http\StaticTokenProvider('fake-access-never-valid-1', 'fake-access-never-valid-2');
 
     $e = fakturoidCatch(fn () => $this->s['clients']->forConnection($this->connection, $refused)->get('invoices.json'));
@@ -116,10 +148,10 @@ it('moves the connection to needs_reauth on a second 401 of a business call', fu
         ->and($this->s['repo']->get($this->connection->id())->statusReason())->toBe('access_refused');
 });
 
-it('asks no grant for a disabled connection and never moves it', function () {
+it('refreshes nothing for a disabled connection and never moves it', function () {
     $this->s['manager']->disable($this->connection->id());
     fakturoidTravel($this->fake, 7200);
-    $this->fake->client(FakeFakturoid::CLIENT_ID, 'rotated-in-fakturoid-0001')->clearJournal();
+    $this->fake->revokeGrants()->clearJournal();
 
     $inactive = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
     $refused = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection, true)->token());
@@ -131,7 +163,7 @@ it('asks no grant for a disabled connection and never moves it', function () {
         ->and($this->s['repo']->get($this->connection->id())->status())->toBe('disabled');
 });
 
-it('refuses without a client id and secret, sending nothing', function () {
+it('refuses without the OAuth app, sending nothing', function () {
     $this->s['repo']->replaceCredentials($this->connection->id(), $this->s['repo']->get($this->connection->id())->credentialsRevision(), ['client_secret' => null, 'access_token' => null]);
     $this->fake->clearJournal();
 
@@ -143,35 +175,44 @@ it('refuses without a client id and secret, sending nothing', function () {
         ->and($this->fake->calls())->toBe([]);
 });
 
-it('never answers a new secret with the grant of the old one', function () {
-    $old = ($this->stored)()['access_token'];
-    $this->fake->client(FakeFakturoid::CLIENT_ID, 'new-secret-for-tests-0002');
+it('waits as not connected without a refresh grant, sending nothing', function () {
+    $connection = fakturoidConnection($this->s, accountKey: 'other-key', config: ['account_slug' => 'other-key'], connect: false);
+    $this->fake->clearJournal();
 
-    $saved = $this->s['manager']->setCredentials($this->connection->id(), ['client_secret' => 'new-secret-for-tests-0002']);
+    $e = fakturoidCatch(fn () => $this->s['clients']->tokens($connection)->token());
 
-    expect($saved->connection->status())->toBe('active')
-        ->and(($this->stored)()['access_token'])->not->toBe($old);
+    expect($e)->toBeInstanceOf(NotConnected::class)
+        ->and((new OutcomeMapper())->map($e)->code)->toBe('inactive')
+        ->and($e->remedy())->toBe('aFinaFakturoid::global.remedy_not_connected')
+        ->and($this->fake->calls())->toBe([]);
 });
 
-it('lifts needs_reauth only with a grant requested now, even while a cached one is still valid', function () {
-    $this->s['repo']->transitionStatus($this->connection->id(), 'needs_reauth', 'access_refused');
-    $this->fake->client(FakeFakturoid::CLIENT_ID, null)->clearJournal();
+it('keeps the authorization for a new secret of the same app, and asks for a new connect for another app', function () {
+    $this->fake->client(FakeFakturoid::CLIENT_ID, 'new-secret-for-tests-0002');
+    $secret = $this->s['manager']->setCredentials($this->connection->id(), ['client_secret' => 'new-secret-for-tests-0002']);
+    $this->fake->client('another-app-0002', 'another-secret-0002');
+    $other = $this->s['manager']->setCredentials($this->connection->id(), ['client_id' => 'another-app-0002', 'client_secret' => 'another-secret-0002']);
+
+    expect($secret->connection->status())->toBe('active')
+        ->and($other->connection->status())->toBe('pending_auth')
+        ->and($other->check->checks)->toMatchArray(['client' => true, 'authorization' => false, 'missing' => 'authorization']);
+});
+
+it('lifts needs_reauth only with a refresh done now, even while a cached access grant is still valid', function () {
+    $this->s['repo']->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant');
+    $this->fake->revokeGrants(FakeFakturoid::CLIENT_ID)->clearJournal();
+    // The cached access grant is still stored; only a refresh can prove the authorization.
+    $this->fake->issueToken();
 
     $still = $this->s['manager']->test($this->connection->id());
 
     expect($still->connection->status())->toBe('needs_reauth')
         ->and(($this->grants)())->toBe(1);
-
-    $this->fake->client(FakeFakturoid::CLIENT_ID, 'new-secret-for-tests-0002');
-    $fixed = $this->s['manager']->setCredentials($this->connection->id(), ['client_secret' => 'new-secret-for-tests-0002']);
-
-    expect($fixed->connection->status())->toBe('active')
-        ->and(($this->grants)())->toBe(2);
 });
 
-it('keeps needs_reauth when the new client cannot be verified for an outage', function () {
-    $this->s['repo']->transitionStatus($this->connection->id(), 'needs_reauth', 'access_refused');
-    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::serverError(503), 'POST', 'oauth/token');
+it('keeps needs_reauth when the authorization cannot be verified for an outage', function () {
+    $this->s['repo']->transitionStatus($this->connection->id(), 'needs_reauth', 'invalid_grant');
+    $this->fake->inject(Fault::serverError(503), 'POST', 'oauth/token');
 
     $saved = $this->s['manager']->test($this->connection->id());
 
@@ -179,11 +220,10 @@ it('keeps needs_reauth when the new client cannot be verified for an outage', fu
         ->and($saved->check->message)->toContain('could not be verified');
 });
 
-it('keeps the grant, the secret and the Authorization header out of logs, checks, status reasons and the fake journal', function () {
-    $this->fake->client(FakeFakturoid::CLIENT_ID, 'rotated-in-fakturoid-0001');
+it('keeps the grants, the secret and the Authorization header out of logs, checks, status reasons and the fake journal', function () {
+    $this->fake->inject(Fault::grantRevoked(), 'POST', 'oauth/token');
     fakturoidTravel($this->fake, 7200);
     fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
-    $this->fake->client(FakeFakturoid::CLIENT_ID, FakeFakturoid::CLIENT_SECRET);
     $this->s['manager']->test($this->connection->id());
     $grant = ($this->stored)()['access_token'];
     $this->s['clients']->forConnection($this->s['repo']->get($this->connection->id()))->get('invoices.json');
@@ -199,6 +239,7 @@ it('keeps the grant, the secret and the Authorization header out of logs, checks
 
     expect($grant)->toStartWith('fake-access-')
         ->and($everything)->not->toContain($grant)
+        ->and($everything)->not->toContain(FakeFakturoid::REFRESH_TOKEN)
         ->and($everything)->not->toContain(FakeFakturoid::CLIENT_SECRET)
         ->and($everything)->not->toContain(base64_encode(FakeFakturoid::CLIENT_ID . ':' . FakeFakturoid::CLIENT_SECRET))
         ->and($everything)->not->toContain('Bearer ')
@@ -206,5 +247,5 @@ it('keeps the grant, the secret and the Authorization header out of logs, checks
 });
 
 it('documents the renewal margin and the default lifetime', function () {
-    expect([ClientCredentialsTokens::RENEW_BEFORE, ClientCredentialsTokens::DEFAULT_TTL])->toBe([300, 7200]);
+    expect([AuthorizationCodeTokens::RENEW_BEFORE, OAuthEndpoint::DEFAULT_TTL])->toBe([300, 7200]);
 });

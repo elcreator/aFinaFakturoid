@@ -11,13 +11,14 @@ use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Manager\ManagerUrls;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Illuminate\Console\Command;
 
 /**
  * Tests Fakturoid connections through the kernel (the same check as "Test connection", recorded with the
- * connection) and prints its steps with their codes, the plan, the monthly quota and the environment. Never prints
- * secrets or personal data.
+ * connection) and prints its steps with their codes, the plan, the monthly quota, the environment and the redirect
+ * URL to register in the Fakturoid OAuth app. Never prints secrets or personal data.
  */
 class DoctorCommand extends Command
 {
@@ -25,8 +26,11 @@ class DoctorCommand extends Command
 
     protected $description = 'Test Fakturoid connections and show their readiness: check steps, plan, quota and environment.';
 
-    public function handle(FakturoidConnections $connections, ConnectionManager $manager, FakturoidClients $clients): int
+    private ManagerUrls $urls;
+
+    public function handle(FakturoidConnections $connections, ConnectionManager $manager, FakturoidClients $clients, ?ManagerUrls $urls = null): int
     {
+        $this->urls = $urls ?? new ManagerUrls();
         $wanted = (string) ($this->argument('connection') ?? '');
 
         if ($wanted !== '') {
@@ -97,6 +101,7 @@ class DoctorCommand extends Command
         }
 
         $this->line("  environment: {$current->environment()}, Fakturoid host: {$host}");
+        $this->line('  ' . Lang::get('console_redirect_uri', ['uri' => $this->urls->callback()]));
 
         return in_array($current->status(), ['active', 'degraded'], true);
     }

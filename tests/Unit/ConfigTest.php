@@ -24,7 +24,7 @@ it('ships the §21 defaults', function () {
         ->and($config['invoice'])->toBe(['trigger' => 'on_payment', 'taxable_date' => 'payment_date', 'supply_statuses' => [], 'due_days' => 14,
             'note' => [], 'lock_after_paid' => false, 'cancel_mode' => 'correction'])
         ->and($config['payments'])->toBe(['thank_you_email' => false])
-        ->and($config['proforma'])->toBe(['trigger' => 'manual', 'methods' => [], 'variable_symbol' => 'order', 'due_days' => 7, 'email' => false, 'deposit_from_schedule' => false])
+        ->and($config['proforma'])->toBe(['trigger' => 'manual', 'methods' => [], 'variable_symbol' => 'fakturoid', 'due_days' => 7, 'email' => false, 'deposit_from_schedule' => false])
         ->and($config['advance'])->toBe(['scenario' => null, 'final_trigger' => 'on_status', 'document_days' => 15, 'alert_days' => 3])
         ->and($config['refunds'])->toBe(['mode' => 'lines', 'line_name' => ['en' => 'Refund']])
         ->and($config['peppol'])->toBe(['supplier_sk_vat_payer' => null, 'excluded_scenarios' => [], 'block_on_unknown' => false, 'status_alert_days' => 2])
