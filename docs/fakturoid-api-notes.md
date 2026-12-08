@@ -20,6 +20,9 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `index_omits_payments` | off | Whether rows of `invoices.json` carry `payments` | The index rows carry them, so the poller syncs from the index | Only the detail has them: the poller queues `fakturoid.inbound` for a changed row |
 | `payments_keep_updated_at` | off | Whether a payment moves the invoice's `updated_at` | It does | It does not: `updated_since` misses payments; a full payment still has its `invoice_paid` event, a partial one is found by the daily reconcile, which reads up to 20 open documents again |
 | `pdf_marks_paid` | off | Whether the PDF of an invoice changes once it is paid (a paid stamp or the payment) | The PDF stays as issued | The bytes of a paid invoice's PDF differ |
+| `search_omits_variable_symbol` | off | Which fields `invoices/search.json?query=` searches | The number, the variable symbol, the client's name, the order number and the note, as a substring | Not the variable symbol: only the package's own intents reveal a collision |
+| `variable_symbol_rewritten` | off | Whether Fakturoid keeps a `variable_symbol` sent with a document (A.14) | It keeps it | It derives the symbol from the number anyway: the package raises `VS_MISMATCH` and keeps the one answered |
+| `variable_symbol_strict` | off | Whether Fakturoid refuses a `variable_symbol` that is not 1 to 10 digits (A.14) | Any string is kept | 422 `errors.variable_symbol` (the package never sends one) |
 | `vat_per_rate_summary` | off | Whether Fakturoid rounds VAT per line or once per rate summary | VAT per line, as the package predicts | VAT per rate: the total can differ from the order's by a minor unit, which the package reports as `drift_minor` |
 | `webhook_retry_new_key` | off | Whether a retried webhook delivery keeps its `Idempotency-Key` (A.26) | The key stays, so the kernel's receipt drops the repeat | Each retry has a new key: the job's deduplication key `doc:<invoice id>` folds the repeats |
 | `webhooks_unapproved` | off | How Fakturoid answers webhook management for an OAuth app it has not approved (A.25) | Webhooks are allowed on paid plans | 403 `{"error": "forbidden"}` (assumed body), mapped to `POLICY_REFUSED` |
@@ -94,6 +97,17 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | Removed invoice | A 404 on the detail | Not documented for deleted documents |
 | Payments by hand | Same shape as API payments, `created_at` included | Assumed |
 
+## Assumptions of proformas (FK07)
+
+| Topic | What the package and the fake do | Why |
+|---|---|---|
+| Looking a proforma up by `custom_id` | `GET invoices.json?custom_id=…&document_type=proforma`; only rows of type `proforma` count | The filters are documented (A.11); whether they combine is not |
+| `invoices/search.json` | `query` as a case-insensitive substring of the number, variable symbol, client name, order number and note; 40 a page, oldest first. The package keeps only exact symbol matches that are neither paid nor cancelled | The endpoint is listed; its fields and order are not documented (switch `search_omits_variable_symbol`) |
+| `proforma_followup_document` | `final_invoice_paid`, `final_invoice`, `tax_document` or `none`; the fake refuses another value with 422 and defaults to `final_invoice_paid` | A.19; the default is assumed |
+| Variable symbol of a proforma | Without one sent, the digits of the number; the package treats leading zeros as insignificant | Derivation documented loosely (A.14), the rest not (switches `variable_symbol_rewritten`, `variable_symbol_strict`) |
+| A proforma's number series | The fake numbers proformas `P<year>-<seq>` apart from invoices; K44 keeps them in the series `proforma:<number format>`, as K44's legal number is unique without the kind | Numbering is the account's setting |
+| Slovak advance rules | No default advance scenario for a VAT payer outside Czechia | The Czech rules (§20a, §28 ZDPH) are not assumed for other countries |
+
 ## Assumptions of the connection (FK02)
 
 | Topic | What the package does | Why |
@@ -113,8 +127,8 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 
 ## Not served yet
 
-Added by later cards: `proforma_followup_document`, tax documents, final
-invoices and the bank pairing simulator (FK07, FK08), cancel rules, `fire.json`, corrections and payment removal
+Added by later cards: tax documents, final invoices and the bank pairing simulator
+(FK08), cancel rules, `fire.json`, corrections and payment removal
 (FK09). Subject updates (`PATCH subjects/{id}.json`) are not served: the package never changes a contact.
 
 ## Control endpoints of the HTTP mode

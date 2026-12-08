@@ -29,24 +29,33 @@ beforeEach(function () {
     ($this->setUp)();
 });
 
-it('registers payments.v1 for each connection that is not disabled, and orders.v1 only under on_status', function () {
+it('registers payments.v1 and orders.v1 for each connection that is not disabled, whatever the triggers', function () {
     $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
     $id = $this->s['connection']->id();
 
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id)])
+    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
         ->and($this->s['subscriptions']->subscriber("afinafakturoid/{$id}/payments.v1"))->toBeInstanceOf(PaymentsSubscriber::class)
         ->and($this->config->get('cms.settings.aFina.minimisation.recipients')["afinafakturoid/{$id}/payments.v1"])
-        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW, 'mask' => []]);
-
-    ($this->setUp)(['invoice' => ['trigger' => 'on_status']]);
-    $ids = $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
-
-    expect($ids)->toBe([PaymentsSubscriber::consumerId($id), OrdersSubscriber::consumerId($id)])
+        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::PAYMENTS_ALLOW, 'mask' => []])
+        ->and($this->config->get('cms.settings.aFina.minimisation.recipients')[OrdersSubscriber::consumerId($id)])
+        ->toBe(['mode' => Minimiser::ALLOWLIST, 'allow' => Consumers::ORDERS_ALLOW, 'mask' => []])
         ->and(strlen(OrdersSubscriber::consumerId($id)))->toBeLessThanOrEqual(128);
 
     $this->s['repo']->transitionStatus($id, 'disabled');
 
     expect($this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all()))->toBe([]);
+});
+
+it('skips an order event early when no trigger asks for it and no proforma of the order may exist', function () {
+    $event = new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null,
+        '2026-12-08T09:00:00.000Z', '2026-12-08T09:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+    $s = fakturoidExport($this->fake);
+    $calls = count($this->fake->calls());
+
+    $outcome = $s['delivery']->order($s['connection']->id(), $event);
+
+    expect($outcome->receipt)->toBe(['skipped' => 'trigger'])
+        ->and($this->fake->calls())->toHaveCount($calls);
 });
 
 it('keeps a minimisation policy the site configured for the consumer', function () {
@@ -137,4 +146,30 @@ it('takes captures that carry a gateway connection id, and acknowledges a paymen
         ->and(DB::table('afina_deliveries')->pluck('remote_receipt')->map(fn ($r) => json_decode((string) $r, true))->filter(fn ($r) => isset($r['skipped']))->values()->all())
         ->toBe([['skipped' => 'no_order']])
         ->and($this->fake->records('invoices'))->toHaveCount(1);
+});
+
+it('parks the capture of a held proforma in the worker and posts it on the next run once the review is closed', function () {
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $this->s['orders']->put(fakturoidOrder(['total' => 12100])), $this->s['client'], 'manual', 'console'));
+    fakturoidTravel($this->fake, 400);
+    $changed = $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'lines' => [fakturoidLine(['name' => 'Water filter, large'])]]));
+    $held = $this->s['proformas']->issue($this->s['connection'], $changed, $this->s['client'], 'manual', 'console');
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new DeliveryWorker($this->s['subscriptions'], new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+
+    $this->s['publisher']->publish(PaymentEvents::captured('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa', '2026-12-08T09:30:00.000Z', new Money(12100, 'CZK'), 'final', 'card',
+        'ch_1', 'live', [new PaymentAllocation('shop', '1001', 12100)], [], 'card', 'fact-1', [], false, ['captured_at' => '2026-12-08T09:30:00.000Z']));
+    $worker();
+    $parked = DB::table('afina_deliveries')->value('status');
+    $this->s['reviews']->resolve($this->s['reviews']->open($this->s['connection']->id())[0]->id, 'manager:7', 'Checked: same goods');
+    $worker();
+    $proforma = $this->fake->record('invoices', $held['proforma_id']);
+
+    expect($held['held'])->toBe(['payload'])
+        ->and($parked)->toBe('parked')
+        ->and(DB::table('afina_deliveries')->value('status'))->toBe('succeeded')
+        ->and($proforma['payments'])->toHaveCount(1)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))->toBe([]);
 });

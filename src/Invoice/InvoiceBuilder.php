@@ -34,7 +34,10 @@ use Illuminate\Contracts\Events\Dispatcher;
  *   prices.
  * - The lines add up to the order total exactly: a difference within the tolerance becomes a visible rounding line,
  *   a larger one is the review TOTAL_MISMATCH, never a silent adjustment.
- * - Never `number` or `variable_symbol`: Fakturoid owns both.
+ * - Never `number`; `variable_symbol` only on a proforma whose symbol the package chose (spec §11.6), added after
+ *   the payload hook together with `proforma_followup_document`.
+ * - A proforma (spec §11.7) has no date of taxable supply, `due` from `proforma.due_days`, `payment_method=bank`
+ *   and the number format mapped under `proforma`.
  */
 final class InvoiceBuilder
 {
@@ -48,6 +51,9 @@ final class InvoiceBuilder
 
     /** The resolved tax treatment and exchange rate, which the payload hook may not change, add or remove. */
     private const TAX_FIELDS = ['vat_price_mode', 'oss', 'transferred_tax_liability', 'supply_code', 'exchange_rate'];
+
+    /** The payment method the package resolved (a proforma's is `bank`), which the payload hook may not change, add or remove. */
+    private const PAYMENT_FIELDS = ['payment_method', 'custom_payment_method'];
 
     /** The buyer fields of an invoice; Fakturoid fills a missing one from the subject. */
     private const CLIENT_FIELDS = ['client_name', 'client_street', 'client_city', 'client_zip', 'client_country', 'client_registration_no', 'client_vat_no', 'client_local_vat_no'];
@@ -100,7 +106,16 @@ final class InvoiceBuilder
             $payload += array_fill_keys(self::CLIENT_FIELDS, '');
         }
 
-        return new InvoiceDraft($this->hook($connection, $order, $facts, $payload), $order->total, $rounding, $exchange);
+        $payload = $this->hook($connection, $order, $facts, $payload);
+
+        // A proforma's payment terms come after the hook and replace whatever it set: the resolved scenario wins.
+        if ($context->documentType === 'proforma') {
+            unset($payload['proforma_followup_document']);
+            $payload = array_merge($payload, array_filter(['variable_symbol' => $context->variableSymbol, 'proforma_followup_document' => $context->followupDocument],
+                static fn ($v) => $v !== null));
+        }
+
+        return new InvoiceDraft($payload, $order->total, $rounding, $exchange);
     }
 
     /**
@@ -279,7 +294,7 @@ final class InvoiceBuilder
         $zone = $this->settings->timeZone($connection);
         $trigger = $context->trigger ?? (string) $this->settings->get($connection, 'invoice.trigger', 'on_payment');
         $reference = Buyer::text($order->reference) ?? $order->localId;
-        $method = $this->mappings->paymentMethod($connection, $order, $context->paymentMethodCode);
+        $method = $context->documentType === 'proforma' ? [] : $this->mappings->paymentMethod($connection, $order, $context->paymentMethodCode);
         $currencyKey = 'currency:' . $order->currency;
         $countryMap = (array) $this->settings->get($connection, 'subjects.country_map', []);
         $country = Buyer::country($order, $countryMap);
@@ -287,20 +302,28 @@ final class InvoiceBuilder
         $note = $this->label($connection, 'invoice.note', $order->lang, null);
         $address = $order->billingAddress;
 
+        $site = (string) $this->settings->get(null, 'site', 'default');
+        $proforma = $context->documentType === 'proforma';
+
         $header = [
-            'custom_id' => CustomIds::order((string) $this->settings->get(null, 'site', 'default'), $order),
+            'custom_id' => $context->customId ?? ($proforma ? CustomIds::proforma($site, $order) : CustomIds::order($site, $order)),
             'subject_id' => $context->subjectId,
-            'document_type' => 'invoice',
+            'document_type' => $context->documentType,
             'order_number' => self::cut($reference),
             'issued_on' => $context->now->setTimezone($zone)->format('Y-m-d'),
-            'taxable_fulfillment_due' => $this->taxableDate($connection, $order, $context)->setTimezone($zone)->format('Y-m-d'),
-            'due' => $trigger === 'on_payment' ? 0 : max(0, (int) $this->settings->get($connection, 'invoice.due_days', 14)),
+            // A proforma is a payment request, not a tax document: no date of taxable supply.
+            'taxable_fulfillment_due' => $proforma ? null : $this->taxableDate($connection, $order, $context)->setTimezone($zone)->format('Y-m-d'),
+            'due' => match (true) {
+                $proforma => max(0, (int) $this->settings->get($connection, 'proforma.due_days', 7)),
+                $trigger === 'on_payment' => 0,
+                default => max(0, (int) $this->settings->get($connection, 'invoice.due_days', 14)),
+            },
             'round_total' => false,
             'currency' => $order->currency,
-            'payment_method' => $method['payment_method'] ?? null,
-            'custom_payment_method' => $method['custom_payment_method'] ?? null,
+            'payment_method' => $proforma ? 'bank' : ($method['payment_method'] ?? null),
+            'custom_payment_method' => $proforma ? null : ($method['custom_payment_method'] ?? null),
             'language' => $this->mappings->language($connection, $order->lang, $order->source),
-            'number_format_id' => $this->mappings->value($connection, MappingDomains::NUMBER_FORMAT, [$currencyKey, 'invoice'], $order->source, false)['number_format_id'] ?? null,
+            'number_format_id' => $this->mappings->value($connection, MappingDomains::NUMBER_FORMAT, $proforma ? ['proforma'] : [$currencyKey, 'invoice'], $order->source, false)['number_format_id'] ?? null,
             'bank_account_id' => $this->mappings->value($connection, MappingDomains::BANK_ACCOUNT, [$currencyKey], $order->source)['bank_account_id'] ?? null,
             'client_name' => self::cut(Buyer::name($order)),
             'client_street' => self::cut(Buyer::street($order)),
@@ -396,7 +419,7 @@ final class InvoiceBuilder
             throw $fail('left no lines');
         }
 
-        foreach (self::TAX_FIELDS as $field) {
+        foreach ([...self::TAX_FIELDS, ...self::PAYMENT_FIELDS] as $field) {
             if (array_key_exists($field, $after) !== array_key_exists($field, $payload) || ($after[$field] ?? null) !== ($payload[$field] ?? null)) {
                 throw $fail("changed {$field}");
             }

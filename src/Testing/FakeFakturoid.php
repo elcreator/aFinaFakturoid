@@ -74,6 +74,16 @@ final class FakeFakturoid
         // A.25: webhooks of an OAuth app need Fakturoid's approval. On: the app is not approved (403 `forbidden`, an
         // assumed body).
         'webhooks_unapproved' => false,
+        // A.14: Fakturoid documents no rule for variable_symbol. On: one that is not 1 to 10 digits is 422.
+        'variable_symbol_strict' => false,
+        // A.14: whether a sent variable_symbol is kept. On: Fakturoid derives it from the number anyway.
+        'variable_symbol_rewritten' => false,
+        // Whether invoices/search.json searches the variable symbol. On: it does not, so only the package's own
+        // intents reveal a collision.
+        'search_omits_variable_symbol' => false,
+        // A.36: whether Fakturoid issues a tax document for a partial payment of a `tax_document` proforma. On: one per
+        // payment; off: only for the payment that pays the proforma in full.
+        'tax_document_on_partial_payment' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */

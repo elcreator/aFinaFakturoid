@@ -204,6 +204,40 @@ it('takes the advance scenario from the VAT status unless it is set', function (
     'set by the accountant' => [['vat_payer' => 'yes'], ['advance' => ['scenario' => 'manual']], 'manual'],
 ]);
 
+it('reports an unknown advance scenario, where the scenario came from, and on_order without the payment method on orders', function () {
+    $invalid = fakturoidServices($this->fake, ['advance' => ['scenario' => 'deposit']]);
+    $checks = $invalid['manager']->lastCheck(fakturoidConnection($invalid)->id())['checks'];
+
+    expect($checks['codes'])->toBe('advance_scenario_invalid')
+        ->and($checks['advance_scenario'])->toBeNull()
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('code_advance_scenario_invalid'))->toBeTrue();
+
+    \Elcreator\aFinaFakturoid\Proforma\ProformaTrigger::$supportOverride = false;
+
+    try {
+        $s = fakturoidServices($this->fake, ['proforma' => ['trigger' => 'on_order']]);
+        $checks = $s['manager']->lastCheck(fakturoidConnection($s, ['account_slug' => FakeFakturoid::FREE_ACCOUNT, 'vat_payer' => 'yes'])->id())['checks'];
+    } finally {
+        \Elcreator\aFinaFakturoid\Proforma\ProformaTrigger::$supportOverride = null;
+    }
+
+    // The free plan adds its own codes.
+    expect(explode(',', $checks['codes']))->toContain('payment_method_unknown')
+        ->and($checks['advance_scenario_source'])->toBe('vat_status')
+        ->and($checks['proforma_trigger'])->toBe('manual')
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('code_payment_method_unknown'))->toBeTrue();
+});
+
+it('has no advance scenario by default for a VAT payer outside Czechia', function () {
+    $this->fake->updateAccount(FakeFakturoid::SK_ACCOUNT, ['vat_mode' => 'vat_payer']);
+    $s = fakturoidServices($this->fake, ['proforma' => ['trigger' => 'on_order']]);
+
+    $checks = $s['manager']->lastCheck(fakturoidConnection($s, ['account_slug' => FakeFakturoid::SK_ACCOUNT])->id())['checks'];
+
+    expect($checks['advance_scenario'])->toBeNull()
+        ->and($checks['codes'])->toContain('advance_scenario_unset');
+});
+
 it('reads overrides of one connection over the package settings', function () {
     $connection = fakturoidConnection($this->s);
     $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', 'invoicing', 'live', 'demo-shop', $connection->status(),
@@ -358,4 +392,15 @@ it('counts proformas as enabled only when they are issued automatically or for p
 
 it('has no delete blockers of its own', function () {
     expect((new FakturoidConnectionSource(fn () => $this->s['clients']))->deleteBlockers(fakturoidConnection($this->s)))->toBe([]);
+});
+
+it('reports vs_check_unavailable while order-mode variable symbols wait for a verified search, and not for Fakturoid\'s', function () {
+    $id = fakturoidConnection(fakturoidServices($this->fake), ['vat_payer' => 'no'])->id();
+    $codes = fn (array $proforma): array => explode(',', (string) fakturoidServices($this->fake, ['proforma' => $proforma])['manager']->test($id)->check->checks['codes']);
+
+    expect($codes(['variable_symbol' => 'order']))->toContain('vs_check_unavailable')
+        ->and($codes(['variable_symbol' => 'order', 'vs_search_verified' => true]))->not->toContain('vs_check_unavailable')
+        ->and($codes(['variable_symbol' => 'fakturoid']))->not->toContain('vs_check_unavailable')
+        ->and($codes(['variable_symbol' => 'order', 'trigger' => 'off']))->not->toContain('vs_check_unavailable')
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('code_vs_check_unavailable'))->toBeTrue();
 });

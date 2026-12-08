@@ -15,8 +15,8 @@ use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 /**
  * The documents of an order in one connection, as kernel references (spec §4.2 rule 4): at most one invoice and one
  * proforma per order and connection, told apart by the role. Fakturoid keeps every document type under `invoices`,
- * so the entity is `invoice` for both. The invoice's metadata is the issued invoice (IssuedInvoice) and the id of its
- * K44 document.
+ * so the entity is `invoice` for both. The metadata is the issued document (IssuedInvoice, under `invoice` for both)
+ * and the id of its K44 document; a proforma's also its terms under `proforma` (variable symbol, advance scenario).
  */
 final class OrderReferences
 {
@@ -24,6 +24,8 @@ final class OrderReferences
     public const ENTITY = 'invoice';
     public const ROLE_INVOICE = 'invoice';
     public const ROLE_PROFORMA = 'proforma';
+    /** A tax document of a proforma payment, one reference per document: `tax_document:<id>`. */
+    public const ROLE_TAX_DOCUMENT = 'tax_document';
 
     public function __construct(private readonly ExternalReferenceRepository $references)
     {
@@ -32,7 +34,18 @@ final class OrderReferences
     /** The order's invoice in the connection, null before it is issued. */
     public function invoice(Connection $connection, OrderSnapshot $order): ?IssuedInvoice
     {
-        $reference = $this->references->find($this->query($connection, $order, self::ROLE_INVOICE));
+        return $this->issued($connection, $order, self::ROLE_INVOICE);
+    }
+
+    /** The order's proforma in the connection as Fakturoid issued it, null before it is attached. */
+    public function issuedProforma(Connection $connection, OrderSnapshot $order): ?IssuedInvoice
+    {
+        return $this->issued($connection, $order, self::ROLE_PROFORMA);
+    }
+
+    private function issued(Connection $connection, OrderSnapshot $order, string $role): ?IssuedInvoice
+    {
+        $reference = $this->references->find($this->query($connection, $order, $role));
 
         if ($reference === null) {
             return null;
@@ -43,13 +56,14 @@ final class OrderReferences
         // Fakturoid's id is the reference itself; the metadata only completes it.
         return $invoice->id === (int) $reference->externalId ? $invoice
             : new IssuedInvoice((int) $reference->externalId, $invoice->number, $invoice->status, $invoice->currency ?: $order->currency, $invoice->totalMinor,
-                $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->dueOn, $invoice->numberFormatId, $invoice->adopted, $invoice->createdAt, $invoice->exchangeRate);
+                $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->dueOn, $invoice->numberFormatId, $invoice->adopted, $invoice->createdAt, $invoice->exchangeRate,
+                $invoice->variableSymbol);
     }
 
-    /** The id of the invoice's K44 document, once recorded. */
-    public function documentId(Connection $connection, OrderSnapshot $order): ?string
+    /** The id of the K44 document of the order's invoice (or of its document of `$role`), once recorded. */
+    public function documentId(Connection $connection, OrderSnapshot $order, string $role = self::ROLE_INVOICE): ?string
     {
-        $id = $this->references->find($this->query($connection, $order, self::ROLE_INVOICE))?->metadata['document_id'] ?? null;
+        $id = $this->references->find($this->query($connection, $order, $role))?->metadata['document_id'] ?? null;
 
         return is_string($id) && $id !== '' ? $id : null;
     }
@@ -57,10 +71,23 @@ final class OrderReferences
     /** Binds the invoice to the order; again with the K44 document id once it is recorded. */
     public function attachInvoice(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, ?string $documentId = null): ExternalReference
     {
-        $documentId ??= $this->documentId($connection, $order);
+        return $this->attachDocument($connection, $order, self::ROLE_INVOICE, $invoice, $documentId);
+    }
 
-        return $this->references->attach(new ReferenceBinding($this->query($connection, $order, self::ROLE_INVOICE), (string) $invoice->id,
-            array_filter(['invoice' => $invoice->toArray(), 'document_id' => $documentId], static fn ($v) => $v !== null)));
+    /**
+     * Binds the document of `$role` to the order. The kernel replaces the metadata whole, so what an earlier attach
+     * stored (the K44 document id, a proforma's terms) is carried over unless given anew in `$extra`.
+     *
+     * @param array<string, mixed> $extra more metadata, such as `proforma` (variable symbol, advance scenario)
+     */
+    public function attachDocument(Connection $connection, OrderSnapshot $order, string $role, IssuedInvoice $invoice, ?string $documentId = null, array $extra = []): ExternalReference
+    {
+        $query = $this->query($connection, $order, $role);
+        $stored = $this->references->find($query)?->metadata ?? [];
+        $documentId ??= is_string($stored['document_id'] ?? null) && $stored['document_id'] !== '' ? $stored['document_id'] : null;
+        $metadata = array_merge(array_diff_key($stored, ['invoice' => 1, 'document_id' => 1]), $extra, ['invoice' => $invoice->toArray(), 'document_id' => $documentId]);
+
+        return $this->references->attach(new ReferenceBinding($query, (string) $invoice->id, array_filter($metadata, static fn ($v) => $v !== null)));
     }
 
     /** The order's proforma in the connection (issued from FK07 on). */

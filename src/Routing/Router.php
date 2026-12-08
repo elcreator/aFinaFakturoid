@@ -8,11 +8,14 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceException;
 use Elcreator\aFina\References\ReferenceQuery;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Quota\ConnectionGuard;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Settings;
 
 /**
@@ -103,6 +106,30 @@ final class Router
         $stored = $this->references->attach(new ReferenceBinding($this->pinQuery($order), $decision->connectionId, ['connection_id' => $decision->connectionId, 'rule' => $decision->rule]));
 
         return new RouteDecision($stored->externalId, (string) ($stored->metadata['rule'] ?? $decision->rule), true);
+    }
+
+    /**
+     * Pins the order to the connection before one of its documents is created, and makes sure a pin exists when one
+     * is found (an older version pinned only after the create). A pin to another connection is a review, never moved,
+     * and nothing is issued. `$rule` names the pin when the order was not routed here by a rule.
+     *
+     * @throws ReviewRequired ROUTE_PIN_CONFLICT
+     */
+    public function ensurePinned(Connection $connection, OrderSnapshot $order, RouteDecision $route, string $rule): void
+    {
+        if (!$route->pinned) {
+            try {
+                $route = $this->pin($order, new RouteDecision($connection->id(), $route->isFor($connection) ? $route->rule : $rule));
+            } catch (ReferenceException) {
+                // Another connection pinned the order since it was routed.
+                $route = $this->route($order);
+            }
+        }
+
+        if (!$route->isFor($connection)) {
+            throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} is pinned to Fakturoid connection {$route->connectionId}, not this one; nothing was issued here and the pin was not moved.",
+                SubjectResolver::orderKey($order), ['order_local_id' => $order->localId, 'connection_id' => $connection->id(), 'pinned_connection_id' => $route->connectionId]);
+        }
     }
 
     /**

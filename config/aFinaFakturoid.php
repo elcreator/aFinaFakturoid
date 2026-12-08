@@ -80,14 +80,17 @@ return [
         'methods' => [],
         // fakturoid: the number Fakturoid gives. order: the order number when it is 1 to 10 digits, else fakturoid.
         'variable_symbol' => 'fakturoid',
+        // order needs this true: Fakturoid documents no exact filter by variable symbol, and whether its full-text
+        // search finds one is not verified (A.41). Until it is, order-mode proformas are refused (VS_CHECK_UNAVAILABLE).
+        'vs_search_verified' => false,
         'due_days' => 7,
         'email' => false,
         'deposit_from_schedule' => false,
     ],
 
     'advance' => [
-        // final_on_payment|tax_document|manual. null: tax_document for a VAT payer, final_on_payment otherwise.
-        // The shop's accountant confirms it.
+        // final_on_payment|tax_document|manual. null: final_on_payment for a non-VAT payer, tax_document for a VAT
+        // payer with a Czech account, none (proformas refused) for a VAT payer elsewhere. The shop's accountant confirms it.
         'scenario' => null,
         'final_trigger' => 'on_status',
         'document_days' => 15,

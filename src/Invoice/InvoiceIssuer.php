@@ -22,10 +22,12 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Database\ConnectionInterface;
 
 /**
- * `invoice.create` (spec §18): one invoice per order and connection, through the OperationRunner with adoption by
- * `custom_id`. Fakturoid has no idempotency key and issues and numbers an invoice as it is created (A.12), so:
+ * `invoice.create` and `proforma.create` (spec §18): one document of each type per order and connection, through the
+ * OperationRunner with adoption by `custom_id`. Fakturoid has no idempotency key and issues and numbers a document as
+ * it is created (A.12), so:
  *
  * - the effect first looks the custom_id up: one invoice adopts it, several are the review IN_DOUBT_AMBIGUOUS and
  *   nothing is created, none creates it;
@@ -35,45 +37,82 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * - a definite refusal (422, 403) leaves the operation pending, so the same key creates the invoice once the cause is
  *   fixed, and is thrown as it is.
  *
- * The operation's body is the custom_id only: the payload changes between attempts (the date of issue).
+ * The operation's body is the custom_id (and the type of a proforma): the payload changes between attempts (the
+ * date of issue). The custom_id is the intent's (IssueIntents), fixed by the first attempt.
  */
 final class InvoiceIssuer
 {
     public const SCOPE = 'fakturoid.invoice.write';
 
-    /** The last error of an operation whose lookup found several invoices. */
-    private const SEVERAL = 'IN_DOUBT_AMBIGUOUS: several invoices carry the custom_id';
+    public const INVOICE = 'invoice';
+    public const PROFORMA = 'proforma';
+
+    /** The last error of an operation whose lookup found several documents. */
+    private const SEVERAL = 'IN_DOUBT_AMBIGUOUS: several documents carry the custom_id';
+
+    private readonly IssueIntents $intents;
 
     public function __construct(
         private readonly OperationRunner $runner,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        ?IssueIntents $intents = null,
     ) {
+        $this->intents = $intents ?? new IssueIntents();
     }
 
-    /** @throws FakturoidException ReviewRequired, InDoubt, Transient or Fakturoid's refusal */
-    public function issue(Connection $connection, OrderSnapshot $order, InvoiceDraft $draft, FakturoidClient $client): IssuedInvoice
+    /**
+     * The invoice of the order. `$guard` runs right before the POST under the order's lock and throws to stop it
+     * (rule 4: no invoice next to a proforma that may exist).
+     *
+     * @param \Closure(ConnectionInterface): void|null $guard
+     * @throws FakturoidException ReviewRequired, InDoubt, Transient or Fakturoid's refusal
+     */
+    public function issue(Connection $connection, OrderSnapshot $order, InvoiceDraft $draft, FakturoidClient $client, ?\Closure $guard = null): IssuedInvoice
     {
-        $customId = (string) $draft->payload['custom_id'];
-        $key = self::key('afinafakturoid/' . $connection->id() . '/invoice.create/order-' . $order->source . '-' . $order->localId);
+        $key = self::invoiceKey($connection, $order);
+        $intent = $this->intents->open($connection, $order, self::INVOICE, $key, (string) $draft->payload['custom_id']);
+
+        return $this->create($connection, $order, $draft->payload, $client, $intent, ['total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency], $guard);
+    }
+
+    /**
+     * Creates the document of the intent through the OperationRunner, with adoption by the intent's custom_id (the one
+     * its first attempt sent). In the effect, when the lookup finds nothing: `$beforeSend` (requests allowed, no lock;
+     * a FakturoidException it throws stops the send), then IssueIntents::claim() records `$claim` under the order's
+     * lock after `$guard`, then the POST. An attempt that does not leave gives its claim back.
+     *
+     * @param array<string, mixed> $payload the body; its custom_id is replaced by the intent's
+     * @param array{variable_symbol?: ?string, total_minor?: ?int, currency?: ?string, terms?: array<string, mixed>} $claim
+     * @param \Closure(ConnectionInterface): void|null $guard
+     * @param \Closure(): void|null $beforeSend
+     * @throws FakturoidException ReviewRequired, InDoubt, Transient or Fakturoid's refusal
+     */
+    public function create(Connection $connection, OrderSnapshot $order, array $payload, FakturoidClient $client, IssueIntent $intent, array $claim = [],
+        ?\Closure $guard = null, ?\Closure $beforeSend = null): IssuedInvoice
+    {
+        $type = $intent->documentType;
+        $customId = $intent->customId;
+        $payload['custom_id'] = $customId;
         $request = new OperationRequest(
-            idempotencyKey: $key,
+            idempotencyKey: $intent->operationKey,
             class: OperationClass::NORMAL_WRITE,
-            body: ['custom_id' => $customId],
+            // An invoice's body stays the custom_id alone: operations recorded before the proforma keep their hash.
+            body: ['custom_id' => $customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]),
             scope: self::SCOPE,
             connectionId: $connection->id(),
             environment: $connection->environment(),
             accountKey: $connection->accountKey(),
-            target: 'invoice:' . substr(hash('sha256', $customId), 0, 32),
+            target: $type . ':' . substr(hash('sha256', $customId), 0, 32),
             recovery: RecoveryStrategy::QUERY,
         );
 
         $refused = null;
         $result = $this->runner->run(
             $request,
-            function () use ($client, $draft, $customId, $order, &$refused): array {
+            function () use ($client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused): array {
                 try {
-                    $found = $this->lookup($client, $customId);
+                    $found = $this->lookup($client, $customId, $type);
                 } catch (FakturoidException $e) {
                     $refused = $e; // a failed read wrote nothing
 
@@ -81,7 +120,7 @@ final class InvoiceIssuer
                 }
 
                 if (count($found) > 1) {
-                    $refused = $this->ambiguous($order, $found);
+                    $refused = $this->ambiguous($order, $found, $type);
 
                     throw new OperationNotSentException(self::SEVERAL);
                 }
@@ -91,7 +130,20 @@ final class InvoiceIssuer
                 }
 
                 try {
-                    return IssuedInvoice::fromApi($client->post('invoices.json', $draft->payload)->data, $order->currency)->toArray();
+                    if ($beforeSend !== null) {
+                        $beforeSend();
+                    }
+
+                    $previous = $this->intents->claim($intent, $claim, $guard ?? static function (): void {
+                    }, $this->clock->now());
+                } catch (FakturoidException $e) {
+                    $refused = $e;
+
+                    throw new OperationNotSentException($e->getMessage());
+                }
+
+                try {
+                    return IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency)->toArray();
                 } catch (InDoubt $e) {
                     throw $e;
                 } catch (Transient $e) {
@@ -100,19 +152,24 @@ final class InvoiceIssuer
                     }
 
                     $refused = $e;
+                    $this->intents->restore($intent, $previous);
 
                     throw new OperationNotSentException($e->getMessage());
                 } catch (FakturoidException $e) {
                     $refused = $e;
+                    $this->intents->restore($intent, $previous);
 
                     throw new OperationNotSentException($e->getMessage());
                 }
             },
-            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $customId, $context),
+            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $customId, $type, $context),
         );
 
         if ($result->succeeded() && (int) ($result->result['id'] ?? 0) > 0) {
-            return IssuedInvoice::fromArray((array) $result->result);
+            $issued = IssuedInvoice::fromArray((array) $result->result);
+            $this->intents->issued($intent, $issued->id, $issued->variableSymbol);
+
+            return $issued;
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {
@@ -120,46 +177,60 @@ final class InvoiceIssuer
         }
 
         if (str_starts_with((string) $result->error, 'IN_DOUBT_AMBIGUOUS')) {
-            throw $this->ambiguous($order, $this->lookup($client, $customId));
+            throw $this->ambiguous($order, $this->lookup($client, $customId, $type), $type);
         }
 
         if ($result->state === OperationState::RUNNING || $result->state === OperationState::PENDING) {
-            throw new Transient(Transient::UNKNOWN, 'Another worker is issuing the invoice of this order right now.', null, false);
+            throw new Transient(Transient::UNKNOWN, "Another worker is issuing the {$type} of this order right now.", null, false);
         }
 
-        throw new InDoubt('Whether Fakturoid issued the invoice is not known yet; it is looked up by custom_id before anything is sent again.');
+        throw new InDoubt("Whether Fakturoid issued the {$type} is not known yet; it is looked up by custom_id before anything is sent again.");
     }
 
     /** Lowercase ASCII up to 191 bytes; a longer key keeps its readable start and a hash (spec §18.1). */
+    /** The operation key of the order's invoice (the same since FK05, so creates recorded before the intents match). */
+    public static function invoiceKey(Connection $connection, OrderSnapshot $order): string
+    {
+        return self::key('afinafakturoid/' . $connection->id() . '/invoice.create/order-' . $order->source . '-' . $order->localId);
+    }
+
     public static function key(string $key): string
     {
         return strlen($key) <= 191 ? $key : substr($key, 0, 191 - 35) . '/h-' . substr(hash('sha256', $key), 0, 32);
     }
 
-    /** @return list<array<string, mixed>> invoices (not proformas or other documents) carrying the custom_id */
-    private function lookup(FakturoidClient $client, string $customId): array
+    /** @return list<array<string, mixed>> documents of the type in Fakturoid carrying the custom_id */
+    public function documents(FakturoidClient $client, string $customId, string $type): array
     {
+        return $this->lookup($client, $customId, $type);
+    }
+
+    /** @return list<array<string, mixed>> documents of the type carrying the custom_id (an invoice: also one without a type) */
+    private function lookup(FakturoidClient $client, string $customId, string $type): array
+    {
+        $query = ['custom_id' => $customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]);
+
         return array_values(array_filter(
-            $client->get('invoices.json', ['custom_id' => $customId])->data,
+            $client->get('invoices.json', $query)->data,
             static fn ($i) => is_array($i) && is_numeric($i['id'] ?? null) && ($i['custom_id'] ?? $customId) === $customId
-                && in_array($i['document_type'] ?? 'invoice', ['invoice', null], true),
+                && ($i['document_type'] ?? self::INVOICE) === $type,
         ));
     }
 
     /** @param list<array<string, mixed>> $found */
-    private function ambiguous(OrderSnapshot $order, array $found): ReviewRequired
+    private function ambiguous(OrderSnapshot $order, array $found, string $type): ReviewRequired
     {
         $ids = array_map(static fn (array $i) => (int) $i['id'], $found);
 
-        return new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, count($ids) . ' Fakturoid invoices carry the custom_id of the order (' . implode(', ', array_slice($ids, 0, 10)) . '); none was adopted and none created.',
+        return new ReviewRequired(ReviewRequired::IN_DOUBT_AMBIGUOUS, count($ids) . " Fakturoid {$type}s carry the custom_id of the order (" . implode(', ', array_slice($ids, 0, 10)) . '); none was adopted and none created.',
             SubjectResolver::orderKey($order), ['invoice_ids' => array_slice($ids, 0, 20)]);
     }
 
     /** Nothing is decided before the last send is older than the HTTP timeout plus the margin (§18.2). */
-    private function recover(Connection $connection, FakturoidClient $client, string $customId, OperationContext $context): Recovery
+    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context): Recovery
     {
         try {
-            $found = $this->lookup($client, $customId);
+            $found = $this->lookup($client, $customId, $type);
         } catch (FakturoidException $e) {
             return Recovery::inconclusive($e->errorCode);
         }

@@ -687,3 +687,33 @@ it('has an English message and remedy for every tax and invoice code', function 
 
     expect($missing)->toBe([]);
 });
+
+it('sends the resolved follow-up document of a proforma whatever a listener set', function () {
+    $this->events = new Dispatcher(new Container());
+    $this->events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $e) {
+        $e->payload['proforma_followup_document'] = 'none';
+    });
+    $builder = ($this->builder)(FakeFakturoid::ACCOUNT);
+    $context = new InvoiceContext(subjectId: $this->subjectId, now: new DateTimeImmutable('2026-12-08T10:00:00Z'), documentType: 'proforma',
+        customId: 'evo:default:shop:order:1001:proforma', followupDocument: 'tax_document');
+
+    $draft = $builder->build($this->connection, fakturoidOrder(['total' => 12100]), $context);
+
+    expect($draft->payload['proforma_followup_document'])->toBe('tax_document')
+        ->and($draft->payload['payment_method'])->toBe('bank');
+});
+
+it('refuses a listener that changes or adds the payment method of a proforma or an invoice', function (string $type) {
+    $this->events = new Dispatcher(new Container());
+    $this->events->listen(InvoicePayloadEvent::NAME, function (InvoicePayloadEvent $e) {
+        $e->payload['payment_method'] = 'cash';
+    });
+    $builder = ($this->builder)(FakeFakturoid::ACCOUNT);
+    $context = new InvoiceContext(subjectId: $this->subjectId, now: new DateTimeImmutable('2026-12-08T10:00:00Z'), paymentDate: new DateTimeImmutable('2026-12-08T09:00:00Z'),
+        documentType: $type, followupDocument: $type === 'proforma' ? 'tax_document' : null);
+
+    $error = fakturoidCatch(fn () => $builder->build($this->connection, fakturoidOrder(['total' => 12100]), $context));
+
+    expect($error->errorCode)->toBe('PAYLOAD_HOOK_INVALID')
+        ->and($error->getMessage())->toContain('changed payment_method');
+})->with(['proforma', 'invoice']);

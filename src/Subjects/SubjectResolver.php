@@ -65,14 +65,8 @@ final class SubjectResolver
     /** @throws FakturoidException ReviewRequired, OrderRefused, InDoubt or a client error */
     public function resolve(Connection $connection, OrderSnapshot $order, FakturoidClient $client): SubjectMatch
     {
-        if (in_array($this->settings->get($connection, 'subjects.mode', 'per_customer'), ['catch_all', 'single'], true) && !Buyer::isCompany($order)) {
-            $id = $this->settings->get($connection, 'subjects.catch_all_subject_id');
-
-            if (!is_numeric($id) || (int) $id < 1) {
-                throw new OrderRefused(OrderRefused::CATCH_ALL_SUBJECT, 'subjects.mode is catch_all, but subjects.catch_all_subject_id names no Fakturoid contact.');
-            }
-
-            return new SubjectMatch((int) $id, SubjectMatch::CATCH_ALL);
+        if (($shared = $this->catchAll($connection, $order)) !== null) {
+            return $shared;
         }
 
         [$localType, $localId, $customId] = $this->identity($order);
@@ -102,6 +96,33 @@ final class SubjectResolver
         }
 
         return $this->attach($local, $this->create($connection, $order, $client, $customId), SubjectMatch::CREATED, $customId);
+    }
+
+    /**
+     * The match a rebuild for comparison uses, with no API call and no write: the shared contact when it applies, else
+     * a placeholder (`subject_id` is left out of what is compared, and any other id builds the same payload).
+     *
+     * @throws OrderRefused CATCH_ALL_SUBJECT
+     */
+    public function offline(Connection $connection, OrderSnapshot $order): SubjectMatch
+    {
+        return $this->catchAll($connection, $order) ?? new SubjectMatch(PHP_INT_MAX, SubjectMatch::REFERENCE);
+    }
+
+    /** @throws OrderRefused CATCH_ALL_SUBJECT */
+    private function catchAll(Connection $connection, OrderSnapshot $order): ?SubjectMatch
+    {
+        if (!in_array($this->settings->get($connection, 'subjects.mode', 'per_customer'), ['catch_all', 'single'], true) || Buyer::isCompany($order)) {
+            return null;
+        }
+
+        $id = $this->settings->get($connection, 'subjects.catch_all_subject_id');
+
+        if (!is_numeric($id) || (int) $id < 1) {
+            throw new OrderRefused(OrderRefused::CATCH_ALL_SUBJECT, 'subjects.mode is catch_all, but subjects.catch_all_subject_id names no Fakturoid contact.');
+        }
+
+        return new SubjectMatch((int) $id, SubjectMatch::CATCH_ALL);
     }
 
     /**

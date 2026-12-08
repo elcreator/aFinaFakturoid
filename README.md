@@ -77,7 +77,8 @@ the kernel's `ConnectionManager` every way; connecting needs the manager, whatev
 The result is `active`, or `degraded` with codes: `no_bank_account`, `no_webhooks`, `no_pairing`, `no_inventory`
 (only when `items.mode` is `sku` or `items.require_inventory` is on), `quota_low`, `quota_exhausted`,
 `advance_scenario_unset` (only when proformas are issued automatically or for payment methods, `advance.scenario`
-is not set and the account's VAT status is unknown) and `account_blocked`. The check also shows the advance scenario
+is not set and the account's VAT status is unknown), `vs_check_unavailable` (`proforma.variable_symbol` is `order`
+and `proforma.vs_search_verified` is not set) and `account_blocked`. The check also shows the advance scenario
 in effect: `tax_document` for a VAT payer, `final_on_payment` otherwise, unless `advance.scenario` says otherwise.
 When Fakturoid does not answer, the connection stays usable as `degraded`. A connection that needs to be connected
 again becomes active only after its authorization was refreshed at Fakturoid in that check.
@@ -300,8 +301,9 @@ each line's rate; an added line only at a rate the invoice already has, or 0 und
 ## Issuing invoices and payments
 
 Each Fakturoid connection that is not disabled has a consumer of aFina's payment events,
-`afinafakturoid/<connection>/payments.v1`, and under the `on_status` trigger one of order events,
-`…/orders.v1`. Each gets the smallest minimisation allowlist that works unless you configured one for its id
+`afinafakturoid/<connection>/payments.v1`, and one of order events, `…/orders.v1`, whatever the triggers: an order
+whose proforma may exist is recovered and held from its events even when no trigger reads orders, and an order event
+with nothing to do is skipped before the order is read. Each gets the smallest minimisation allowlist that works unless you configured one for its id
 (`Delivery\Consumers::PAYMENTS_ALLOW`, `ORDERS_ALLOW`). A payment of no order (an empty `allocations`) is
 acknowledged and skipped. A policy of your own must allow `/allocations` whole: aFina drops an empty list allowed
 only by its members, and a view without `allocations`, or with an allocation missing a member, fails with
@@ -342,7 +344,8 @@ only by its members, and a view without `allocations`, or with an allocation mis
   is already paid the one unclaimed payment of the same amount and date is adopted; several are
   `IN_DOUBT_AMBIGUOUS`, none is the review `ALREADY_PAID`.
 - **Loops.** The package ignores its own events and captures whose provider is Fakturoid (those come from
-  Fakturoid's side), and issues no invoice for an order that has a Fakturoid proforma (review `PROFORMA_OPEN`).
+  Fakturoid's side), and issues no invoice for an order that has a Fakturoid proforma: its captures are posted on
+  the proforma (below), and any other way to an invoice is the review `PROFORMA_OPEN`.
 - **Legal record.** The invoice is recorded in aFina's legal documents with what Fakturoid issued: number, number
   format, dates in `fakturoid.timezone`, Fakturoid's totals, the order and every payment as links. Its PDF is
   fetched right after issuing, before any payment is posted, and kept as the legal original; for a Slovak account
@@ -357,6 +360,94 @@ only by its members, and a view without `allocations`, or with an allocation mis
 - A refused order (deleted, cancelled per `orders.cancelled_statuses`, unknown, another environment) fails its
   delivery with a remedy. When Fakturoid's total differs from the order's (its VAT rounding), the delivery's receipt
   shows `drift_minor`; the issued invoice is never changed.
+
+## Proformas
+
+A proforma (Fakturoid's payment request, `document_type=proforma`) asks the buyer to pay by bank transfer before
+the shop delivers. One is issued per order and connection, never next to an invoice of the order: an order with an
+invoice, or one being issued, gets no proforma (`ORDER_INVOICED`), and an order with a proforma that may exist gets
+no invoice (review `PROFORMA_OPEN`); both checks run again under the order's lock right before the create.
+
+- **Trigger** (`proforma.trigger`): `manual` (default) issues it by hand only:
+  `php artisan fakturoid:proforma <order> --reason="…"` (the MCP tool and the manager button follow in a later
+  release and use the same `Proforma\ProformaActions`). `on_order` also issues it when an order is created, or
+  updated, with a payment method `proforma.methods` names: a list of the shop's method codes, or a map of codes to
+  `bank_transfer`; with no list, any method of kind `bank_transfer`. It needs aFina 0.1.7 or later with the payment
+  method on orders (K45); without it the trigger stays manual and the connection check reports
+  `payment_method_unknown`. An order already paid by another provider, or whose payments cannot all be read, gets no
+  automatic proforma; under `invoice.trigger=on_status` it is left to the invoice. `off` refuses even a manual one (`PROFORMA_DISABLED`).
+- **Advance scenario** (`advance.scenario`), which the shop's accountant confirms: `final_on_payment` (Fakturoid
+  issues the paid final invoice once the proforma is paid, `proforma_followup_document=final_invoice_paid`),
+  `tax_document` (a tax document per received payment, then the final settlement invoice) or `manual` (`none`: you
+  issue the documents). Empty follows the VAT status: a non-VAT payer gets `final_on_payment`, a VAT payer with a
+  Czech account `tax_document`. A VAT payer with an account in another country (Slovakia) has none until the
+  setting is filled in: proformas are refused with `ADVANCE_SCENARIO_UNSET`, and where they are issued
+  automatically the check reports `advance_scenario_unset`. An unknown value is `ADVANCE_SCENARIO_INVALID`. The scenario, where it came from, the
+  connection's config revision and a hash of the settings it depends on are kept with the proforma, so a later change
+  never changes one already issued; a proforma whose send is in doubt is recovered with the terms it was sent with.
+  `proforma.deposit_from_schedule` with a deposit in the order's payment schedule is refused
+  (`PROFORMA_DEPOSIT_UNSUPPORTED`) rather than issued for the whole amount.
+- **Variable symbol** (`proforma.variable_symbol`): `fakturoid` (default) lets Fakturoid derive it from the number.
+  `order` sends the order's reference when it is all digits, else its local id when that is, without leading zeros
+  and at most 10 digits; anything else falls back to Fakturoid's. Before the create the symbol is searched in
+  Fakturoid and among the package's own proformas being issued: one used by another document that is neither paid
+  nor cancelled is the review `VS_COLLISION`, and no proforma is issued; the symbol is never replaced silently.
+  Fakturoid documents no exact filter by variable symbol, and whether its full-text search (`invoices/search.json`)
+  covers the symbol is not documented. So `order` fails closed: a proforma that would carry the order's symbol is
+  refused with `VS_CHECK_UNAVAILABLE` (nothing is sent; the connection check shows `vs_check_unavailable`) until
+  `proforma.vs_search_verified` is `true`. Set it only once a search on the account has found a document by its
+  symbol. **Known risk:** if the search does not index the symbol after all, a document created outside the package
+  with the same symbol is not found; the package's own proformas are still checked locally.
+  If Fakturoid answers another symbol than the one sent, the proforma stands with the review `VS_MISMATCH`. The
+  symbol Fakturoid issued is kept with the order's reference and as the K44 identifier `payment_reference`; a later
+  change in Fakturoid is the review `DOCUMENT_CHANGED_AFTER_ISSUE`.
+- **Payload**: as an invoice's, without a date of taxable supply, `due` from `proforma.due_days`,
+  `payment_method=bank` and the number format mapped under `proforma`.
+- **Safe to retry.** The create intent (table `fakturoid_issue_intents`) keeps the `custom_id` of the first attempt
+  (`evo:<site>:<source>:order:<id>:proforma`); the route is pinned before the create (`ROUTE_PIN_CONFLICT` for a pin
+  held by another connection); a lost answer is looked up by that `custom_id` once the send window has passed and
+  adopted when exactly one proforma carries it. A proforma that may exist always comes first: nothing about the order
+  as it is now (routing, the trigger, the payment method, a payment or an invoice, the scenario, a failed build, or a
+  cancelled or deleted order, a changed route or `orders.commerce_source`) stops its lookup, by hand or from an
+  order event or a capture. An order the shop no longer knows, or now names under another source, is looked up from
+  what the intent stored and held (`order_source_changed`), never issued again; every entry point finds it by the
+  same rule (the intent of the order's source, else the only one of its id), and intents under several other
+  sources or connections are the review `PROFORMA_AMBIGUOUS`. Any
+  difference makes the attempt a lookup only: the proforma is adopted, never sent again. Proven absent after the send
+  window, the order is treated as new, every check of a new order (the trigger, the payment method, a payment)
+  included.
+- **Hold gate.** Every way to a recorded proforma (created, adopted, recovered, issued before its reference, already
+  referenced) and every payment on it goes through one gate. It compares the order with what the intent stored before
+  the send: the order rebuilt with the stored date, symbol and scenario (SHA-256 fingerprint of the payload, total,
+  currency, symbol), a fingerprint of the buyer, the payment method, the total Fakturoid answered, a build that fails
+  (`unbuildable` with its code), and the order's state (cancelled, deleted, unknown, paid elsewhere, a check that
+  fails). A difference is kept on the intent with the review `PROFORMA_ORDER_CHANGED` (field names and codes only):
+  the proforma is still recorded as issued, but no payment is posted on it until the review is closed. A review
+  closed on that difference accepts it; a later, different one raises a new review, and a hold whose review is open
+  stays even when the order goes back to an accepted state. The gate writes nothing to Fakturoid and looks no contact
+  up; an error that may pass (rate limit, outage) is retried, never taken for a difference. A settings change that
+  alters the rebuilt payload (such as `proforma.due_days`) holds open proformas too.
+- **Payload hook.** A listener of the payload event cannot change the follow-up document of a proforma (the resolved
+  one is sent), its variable symbol, `custom_id`, `subject_id`, `document_type`, or the payment method of a proforma
+  or an invoice (`PAYLOAD_HOOK_INVALID`).
+- **Legal record.** The proforma is recorded in aFina's legal documents as an `advance_invoice` in its own series
+  (`proforma:<number format>`), without a date of supply, as Fakturoid issued it, with its PDF in the role stored for
+  the buyer it was issued to (never the order's buyer later), and is watched for its payment by webhooks and polling
+  from the moment it exists.
+- **Payments on the proforma.** A capture of an order with a proforma (card payment after the payment request) is
+  posted as a payment on the proforma with the scenario's `proforma_followup_document`, under the rules of invoice
+  payments (one payment per capture, net of refunds made before it is posted, recovery of a lost answer); partial
+  captures are partial payments, and no invoice is issued for them. A held proforma parks the payment on its review
+  (`AWAITING_REVIEW`; closing the review wakes it), and a proforma whose legal document is gone parks it with the
+  review `LEGAL_DOCUMENT_MISSING`. A proforma proven absent leaves the capture to the invoice.
+- **Follow-up documents.** When the proforma's sync sees what Fakturoid issued after a payment, the job
+  `fakturoid.followup` records it in aFina's legal documents as Fakturoid issued it: the paid final invoice
+  (`final_invoice_paid`, `related_id` = the proforma) as an `invoice`, which becomes the order's invoice so no second
+  one is issued, and the tax document of a payment (`tax_document`) as a `tax_invoice`. Each is then watched by the
+  poller as the proforma is, so the daily reconcile finds one changed or deleted in Fakturoid without a webhook
+  (`DOCUMENT_CHANGED_AFTER_ISSUE`); one recorded in K44 but not yet watched (the job stopped in between) is watched
+  on the proforma's next sync. Issuing tax documents and the
+  final settlement invoice of the `tax_document` scenario themselves is a later step.
 
 ## Inbound: webhooks and polling
 

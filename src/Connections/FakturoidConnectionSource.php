@@ -4,6 +4,9 @@
 
 namespace Elcreator\aFinaFakturoid\Connections;
 
+use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
+use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
+use Elcreator\aFinaFakturoid\Proforma\VariableSymbol;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionCheck;
 use Elcreator\aFina\Connections\ConnectionField;
@@ -57,6 +60,9 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
     public const QUOTA_LOW = 'quota_low';
     public const QUOTA_EXHAUSTED = 'quota_exhausted';
     public const ADVANCE_SCENARIO_UNSET = 'advance_scenario_unset';
+    public const ADVANCE_SCENARIO_INVALID = 'advance_scenario_invalid';
+    public const PAYMENT_METHOD_UNKNOWN = 'payment_method_unknown';
+    public const VS_CHECK_UNAVAILABLE = 'vs_check_unavailable';
     public const ACCOUNT_BLOCKED = 'account_blocked';
 
     /** @var \Closure(): FakturoidClients */
@@ -261,10 +267,23 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             $codes[] = self::QUOTA_EXHAUSTED;
         }
 
-        $scenario = self::advanceScenario($connection, $settings->get($connection, 'advance.scenario'));
+        $setting = $settings->get($connection, 'advance.scenario');
+        $scenario = self::advanceScenario($connection, $setting);
 
-        if (self::proformasEnabled($settings->forConnection($connection)) && $scenario === null) {
+        if (AdvanceScenario::invalid($setting)) {
+            $codes[] = self::ADVANCE_SCENARIO_INVALID;
+        } elseif (self::proformasEnabled($settings->forConnection($connection)) && $scenario === null) {
             $codes[] = self::ADVANCE_SCENARIO_UNSET;
+        }
+
+        // `on_order` needs the payment method on the order snapshot (K45); without it proformas stay manual.
+        if ($settings->get($connection, 'proforma.trigger') === ProformaTrigger::ON_ORDER && !ProformaTrigger::supported()) {
+            $codes[] = self::PAYMENT_METHOD_UNKNOWN;
+        }
+
+        if ($settings->get($connection, 'proforma.trigger', 'manual') !== ProformaTrigger::OFF && VariableSymbol::mode($connection, $settings) === VariableSymbol::ORDER
+            && !VariableSymbol::searchVerified($connection, $settings)) {
+            $codes[] = self::VS_CHECK_UNAVAILABLE;
         }
 
         return [$codes, [
@@ -278,25 +297,19 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             'quota_limit' => $usage['limit'],
             'orders_left' => $usage['orders_left'],
             'advance_scenario' => $scenario,
+            'advance_scenario_source' => $scenario === null ? null : (is_string($setting) && $setting !== '' ? AdvanceScenario::FROM_SETTING : AdvanceScenario::FROM_VAT_STATUS),
+            'proforma_trigger' => ProformaTrigger::effective($settings->get($connection, 'proforma.trigger')),
         ]];
     }
 
     /**
-     * The advance scenario in effect (spec §11.3): the setting when set, else by the account's VAT status, a tax
-     * document per received payment for a VAT payer and the paid final invoice otherwise. Null while the VAT status
-     * is unknown. The shop's accountant confirms it.
+     * The advance scenario in effect (spec §11.3, AdvanceScenario::effective()): the setting when it is valid, else by
+     * the account's VAT status. Null while it is unset, invalid or does not follow from the VAT status. The shop's
+     * accountant confirms it.
      */
     public static function advanceScenario(Connection $connection, mixed $setting): ?string
     {
-        if (is_string($setting) && $setting !== '') {
-            return $setting;
-        }
-
-        return match (AccountSnapshots::vatPayer($connection)) {
-            true => 'tax_document',
-            false => 'final_on_payment',
-            null => null,
-        };
+        return AdvanceScenario::effective($connection, $setting);
     }
 
     /**

@@ -37,6 +37,9 @@ use Illuminate\Support\Facades\DB;
  *   PAYMENT_REMOVED or PAYMENT_CHANGED; payments beyond the document's total are POSSIBLE_DUPLICATE_PAYMENT, again
  *   whenever the overpaid sum changes.
  *   Nothing is captured here (FK08). A review is raised when its set of payments changes, not on every poll.
+ * - **Follow-up documents** of a proforma (its paid final invoice, the tax documents of its payments) that K44 does not
+ *   hold yet are handed to `$followups`, which queues FollowupJob for each: no HTTP inside the transaction. One K44
+ *   holds already but `fakturoid_documents` does not watch (the job stopped between the two) is watched from here.
  */
 final class DocumentSync
 {
@@ -50,6 +53,9 @@ final class DocumentSync
         private readonly DocumentStates $states,
         private readonly Clock $clock,
         private readonly Settings $settings,
+        /** @var \Closure(InboundTarget, list<int>): void|null */
+        private readonly ?\Closure $followups = null,
+        private readonly ?InboundTargets $targets = null,
     ) {
     }
 
@@ -98,6 +104,28 @@ final class DocumentSync
             if (is_array($invoice['payments'] ?? null)) {
                 $payments = $this->payments($connection, $target, $invoice['payments'], $current, $payments, $receipt['reviews']);
                 $receipt['payments'] = $payments;
+            }
+
+            if ($target->role === \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA && $this->followups !== null) {
+                $new = [];
+
+                foreach (FollowupJob::named($invoice) as $id) {
+                    if ($id === $target->invoiceId) {
+                        continue;
+                    }
+
+                    if ($this->queries->findByExternal('fakturoid', $target->connectionId, $target->environment, (string) $id) === null) {
+                        $new[] = $id;
+                    } elseif ($this->states->find($target->connectionId, $id) === null && ($followup = $this->targets?->find($connection, $id)) !== null) {
+                        $this->states->track($followup);
+                        $receipt['watched'][] = $id;
+                    }
+                }
+
+                if ($new !== []) {
+                    ($this->followups)($target, $new);
+                    $receipt['followups'] = $new;
+                }
             }
 
             $this->states->save($target, [
@@ -266,7 +294,7 @@ final class DocumentSync
     private static function hash(?IssuedInvoice $invoice): ?string
     {
         return $invoice === null ? null : 'sha256:' . hash('sha256', (string) json_encode([$invoice->number, $invoice->currency, $invoice->totalMinor,
-            $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->numberFormatId]));
+            $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->numberFormatId, $invoice->variableSymbol]));
     }
 
     /** @return list<string> frozen fields that differ, where both sides are known */
@@ -284,6 +312,8 @@ final class DocumentSync
             'issued_on' => [$issued->issuedOn, $current->issuedOn],
             'taxable_fulfillment_due' => [$issued->taxableOn, $current->taxableOn],
             'number_format_id' => [$issued->numberFormatId, $current->numberFormatId],
+            // Bank pairing matches by it: a proforma whose symbol changed is no longer the payment request issued.
+            'variable_symbol' => [$issued->variableSymbol, $current->variableSymbol],
         ];
 
         return array_keys(array_filter($pairs, static fn (array $p) => $p[0] !== null && $p[1] !== null && $p[0] !== $p[1]));

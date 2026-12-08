@@ -7,6 +7,7 @@ namespace Elcreator\aFinaFakturoid;
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
+use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
@@ -32,6 +33,7 @@ use Elcreator\aFinaFakturoid\Console\MappingsCheckCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsExportCommand;
 use Elcreator\aFinaFakturoid\Console\MappingsImportCommand;
 use Elcreator\aFinaFakturoid\Console\PollCommand;
+use Elcreator\aFinaFakturoid\Console\ProformaCommand;
 use Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand;
 use Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand;
 use Elcreator\aFinaFakturoid\Delivery\Consumers;
@@ -45,10 +47,15 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Inbound\DocumentStates;
 use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
+use Elcreator\aFinaFakturoid\Inbound\FollowupJob;
 use Elcreator\aFinaFakturoid\Inbound\InboundJob;
+use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
 use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
 use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
 use Elcreator\aFinaFakturoid\Inbound\Poller;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Proforma\ProformaActions;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Inbound\PollJob;
 use Elcreator\aFinaFakturoid\Inbound\WebhookProcessor;
 use Elcreator\aFinaFakturoid\Inbound\Webhooks;
@@ -144,7 +151,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
-            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class] as $type => $handler) {
+            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class] as $type => $handler) {
                 if (!$jobs->has($type)) {
                     $jobs->register($type, $handler);
                 }
@@ -175,6 +182,20 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(DocumentStates::class),
             $app->make(Clock::class),
             $app->make(Settings::class),
+            static function (InboundTarget $proforma, array $ids) use ($app): void {
+                foreach ($ids as $id) {
+                    $app->make(TaskQueue::class)->enqueue(FollowupJob::request($proforma, $id));
+                }
+            },
+            $app->make(InboundTargets::class),
+        ));
+        $this->app->singleton(FollowupJob::class, static fn ($app) => new FollowupJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(InboundTargets::class),
+            $app->make(OrderReferences::class),
+            $app->make(DocumentRecorder::class),
+            static fn (Connection $connection, int $id) => $app->make(Poller::class)->openDocumentCreated($connection, $id),
         ));
         $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
             $app->make(ConnectionRepository::class),
@@ -205,7 +226,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(OrderReferences::class, static fn ($app) => new OrderReferences($app->make(ExternalReferenceRepository::class)));
         $this->app->singleton(PaymentIntents::class, static fn () => new PaymentIntents());
-        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(Settings::class), $app->make(Clock::class)));
+        $this->app->singleton(IssueIntents::class, static fn () => new IssueIntents());
+        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(IssueIntents::class)));
         $this->app->singleton(PaymentPoster::class, static fn ($app) => new PaymentPoster(
             $app->make(OperationRunner::class),
             $app->make(PaymentIntents::class),
@@ -241,8 +263,36 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(PaymentPoster::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
-            (new OrderPayments(static fn (OrderSnapshot $order, int $limit, int $offset): array => $app->make(PaymentQueries::class)
-                ->forOrder($order->localId, $order->environment, $order->source, null, $limit, $offset)))(...),
+            self::financePayments($app),
+            $app->make(IssueIntents::class),
+        ));
+        $this->app->singleton(ProformaExporter::class, static fn ($app) => new ProformaExporter(
+            $app->make(Router::class),
+            $app->make(SubjectResolver::class),
+            $app->make(LineItems::class),
+            $app->make(InvoiceBuilder::class),
+            $app->make(InvoiceIssuer::class),
+            $app->make(IssueIntents::class),
+            $app->make(OrderReferences::class),
+            $app->make(DocumentRecorder::class),
+            $app->make(ReviewQueue::class),
+            $app->make(DocumentStates::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+            self::financePayments($app),
+            // A new proforma is watched for its payment at once (FK06).
+            static fn (Connection $connection, int $id) => $app->make(Poller::class)->openDocumentCreated($connection, $id),
+            $app->make(PaymentPoster::class),
+        ));
+        $this->app->singleton(ProformaActions::class, static fn ($app) => new ProformaActions(
+            $app->make(OrderReader::class),
+            $app->make(Router::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(ProformaExporter::class),
+            $app->make(ReviewQueue::class),
+            $app->make(IssueIntents::class),
+            $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ConnectionRepository::class),
@@ -252,7 +302,15 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             new OutcomeMapper(),
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
+            $app->make(ProformaExporter::class),
         ));
+    }
+
+    /** @return \Closure(OrderSnapshot): ?list<\Elcreator\aFina\Finance\Payments\PaymentRecord> the order's Finance payments, read lazily */
+    private static function financePayments(Container $app): \Closure
+    {
+        return (new OrderPayments(static fn (OrderSnapshot $order, int $limit, int $offset): array => $app->make(PaymentQueries::class)
+            ->forOrder($order->localId, $order->environment, $order->source, null, $limit, $offset)))(...);
     }
 
     public function boot(): void
@@ -260,7 +318,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
-            WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
+            ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class]);
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
             Schedules::everyMinute($this->app, 'fakturoid:poll');
         }

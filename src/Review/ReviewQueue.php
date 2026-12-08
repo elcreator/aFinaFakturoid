@@ -7,6 +7,8 @@ namespace Elcreator\aFinaFakturoid\Review;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Http\Redactor;
 use Illuminate\Database\ConnectionInterface;
@@ -94,6 +96,12 @@ final class ReviewQueue
         return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason);
     }
 
+    /** @return array{source: string, entity_type: string, entity_id: string} the subject a delivery waiting for the item parks on */
+    public static function subject(int $id): array
+    {
+        return ['source' => 'afinafakturoid', 'entity_type' => 'fakturoid_review', 'entity_id' => (string) $id];
+    }
+
     public function find(int $id): ?ReviewItem
     {
         $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
@@ -101,13 +109,13 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
-    /** The open item of a connection, code and subject, if any. */
     /** Whether an item of the code was ever raised on the subject, open, resolved or dismissed. */
     public function exists(string $connectionId, string $code, string $subjectKey): bool
     {
         return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)->exists();
     }
 
+    /** The open item of a connection, code and subject, if any. */
     public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {
         $row = $this->openQuery($connectionId, $code, $subjectKey)->first();
@@ -191,6 +199,9 @@ final class ReviewQueue
         if ($updated !== 1) {
             throw new \RuntimeException("Review item {$id} does not exist or is not open.");
         }
+
+        // A delivery parked on the item (AWAITING_REVIEW) runs again.
+        Parking::wakeKey($this->db(), Subject::of(self::subject($id))->key(), Carbon::now());
 
         return $this->find($id) ?? throw new \RuntimeException("Review item {$id} disappeared.");
     }

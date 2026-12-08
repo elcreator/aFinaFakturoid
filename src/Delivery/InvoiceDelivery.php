@@ -17,6 +17,8 @@ use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Settings;
 
@@ -42,6 +44,7 @@ final class InvoiceDelivery
         private readonly OutcomeMapper $mapper,
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
+        private readonly ?ProformaExporter $proformas = null,
     ) {
     }
 
@@ -130,7 +133,11 @@ final class InvoiceDelivery
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
     }
 
-    /** `orders.v1` (only under `on_status`): an order reaching one of `invoice.supply_statuses` issues its invoice. */
+    /**
+     * `orders.v1` (under `invoice.trigger=on_status` or `proforma.trigger=on_order`): an order whose payment method asks
+     * for a proforma gets one (OrderCreated, or OrderUpdated when the method came later, K45); otherwise an order
+     * reaching one of `invoice.supply_statuses` issues its invoice.
+     */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === self::SOURCE) {
@@ -138,12 +145,17 @@ final class InvoiceDelivery
         }
 
         $connection = $this->connections->get($connectionId);
+        $onStatus = (string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS;
+        $onOrder = $this->proformas !== null && ProformaTrigger::automatic($connection, $this->settings);
+        // A proforma that may exist is looked up whatever the triggers, the payment method or the order say now.
+        $pending = $this->proformas !== null && $event->source_entity_type === 'order' && $this->proformas->pending($connection, $event->source, $event->source_entity_id);
 
-        if ((string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) !== InvoiceExporter::ON_STATUS) {
+        if (!$onStatus && !$onOrder && !$pending) {
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
-        if ($event->source_entity_type !== 'order' || !$this->ourSource($connection, $event->source)) {
+        // The intent was made for this source: a source setting changed since does not stop its lookup.
+        if ($event->source_entity_type !== 'order' || (!$pending && !$this->ourSource($connection, $event->source))) {
             return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
         }
 
@@ -151,6 +163,10 @@ final class InvoiceDelivery
             try {
                 $order = $this->orders->read($connection, $event->source_entity_id);
             } catch (OrderRefused $e) {
+                if ($pending && ($receipt = $this->recoverPending($connection, $event->source, $event->source_entity_id, $e)) !== null) {
+                    return DeliveryOutcome::succeeded($receipt);
+                }
+
                 // Most updates of a cancelled, deleted or unknown order are no invoice trigger at all.
                 if (in_array($e->errorCode, [OrderRefused::ORDER_CANCELLED, OrderRefused::ORDER_DELETED, OrderRefused::ORDER_NOT_FOUND], true)) {
                     return DeliveryOutcome::succeeded(['skipped' => strtolower($e->errorCode)]);
@@ -160,7 +176,27 @@ final class InvoiceDelivery
             }
 
             if ($order->source !== $event->source) {
+                // The shop now names the id under another source: the proforma of the event's source is looked up
+                // from its intent and held, never sent again.
+                if ($pending && ($receipt = $this->proformas->recoverGone($connection, $event->source, $event->source_entity_id, $this->clients->forConnection($connection),
+                    ProformaExporter::SOURCE_CHANGED)) !== null) {
+                    return DeliveryOutcome::succeeded($receipt);
+                }
+
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
+            }
+
+            $proforma = $pending || ($onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order))
+                ? $this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER)
+                : null;
+
+            // A skipped proforma (paid, invoiced, another connection) leaves the order to the invoice's trigger.
+            if (!$onStatus) {
+                return DeliveryOutcome::succeeded($proforma ?? ['skipped' => 'payment_method']);
+            }
+
+            if ($proforma !== null && !isset($proforma['skipped'])) {
+                return DeliveryOutcome::succeeded($proforma);
             }
 
             if (!$this->orders->supplied($connection, $order)) {
@@ -176,9 +212,33 @@ final class InvoiceDelivery
         }
     }
 
+    /**
+     * The proforma of an order the reader refuses (cancelled, deleted, another environment), from the unchecked
+     * snapshot, or from its intent when the shop no longer knows the order; null when there is none to finish.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function recoverPending(Connection $connection, string $source, string $localId, OrderRefused $refusal): ?array
+    {
+        $client = $this->clients->forConnection($connection);
+
+        try {
+            $snapshot = $this->orders->snapshot($localId);
+        } catch (OrderRefused $gone) {
+            return $this->proformas?->recoverGone($connection, $source, $localId, $client, $gone->errorCode);
+        }
+
+        return $this->proformas?->recoverPending($connection, $snapshot, $client, $refusal->errorCode);
+    }
+
     /** @return array<string, mixed> */
     private function capture(Connection $connection, Capture $capture): array
     {
+        // An order with a proforma: its payment goes on the proforma (§12.2), whatever the order's filters say now.
+        if ($this->proformas !== null && ($receipt = $this->proformas->capture($connection, $capture, $this->clients->forConnection($connection), $this->orders)) !== null) {
+            return $receipt + ['order_local_id' => $capture->orderLocalId];
+        }
+
         if (!$this->ourSource($connection, $capture->commerceSource)) {
             return ['skipped' => 'other_source', 'order_local_id' => $capture->orderLocalId];
         }

@@ -18,6 +18,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceContext;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
 use Elcreator\aFina\References\ReferenceException;
@@ -27,12 +28,14 @@ use Elcreator\aFinaFakturoid\Subjects\SubjectMatch;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Database\ConnectionInterface;
 
 /**
  * Issues the invoice of an order and posts its payments (spec §10.3, §12.1), for every trigger:
  *
  * 1. the order goes to its routed connection only;
- * 2. an order with a proforma gets no invoice here (rule 4; the proforma is paid instead, FK08): review PROFORMA_OPEN;
+ * 2. an order with a proforma gets no invoice here (rule 4; its captures go on the proforma, ProformaExporter::capture()):
+ *    review PROFORMA_OPEN;
  * 3. an order whose invoice exists goes straight to its payment;
  * 4. a capture issues the invoice only under `on_payment`, when it is no deposit and the captures of other providers
  *    cover the order total; otherwise it parks on the order subject (AWAITING_INVOICE, AWAITING_FULL_PAYMENT) and is
@@ -60,8 +63,12 @@ final class InvoiceExporter
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly \Closure $financePayments,
+        ?IssueIntents $intents = null,
     ) {
+        $this->intents = $intents ?? new IssueIntents();
     }
+
+    private readonly IssueIntents $intents;
 
     /**
      * @return array<string, mixed> the delivery receipt: `skipped`, or the invoice, its K44 document and the payment
@@ -73,14 +80,13 @@ final class InvoiceExporter
         $invoice = $this->references->invoice($connection, $order);
 
         if ($invoice !== null) {
-            $this->ensurePinned($connection, $order, $route);
+            $this->router->ensurePinned($connection, $order, $route, 'invoice');
         } elseif (!$route->isFor($connection)) {
             return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
         }
 
-        if ($invoice === null && $this->references->proforma($connection, $order) !== null) {
-            throw new ReviewRequired(ReviewRequired::PROFORMA_OPEN, "Order {$order->localId} has a Fakturoid proforma; its payment belongs on the proforma, and no second invoice is issued.",
-                SubjectResolver::orderKey($order), ['order_local_id' => $order->localId]);
+        if ($invoice === null && $this->proformaMayExist($connection, $order)) {
+            throw self::proformaOpen($order);
         }
 
         $receipt = [];
@@ -91,7 +97,7 @@ final class InvoiceExporter
             }
 
             // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
-            $this->ensurePinned($connection, $order, $route);
+            $this->router->ensurePinned($connection, $order, $route, 'invoice');
             [$invoice, $drift] = $this->issue($connection, $order, $client, $trigger, $capture, $triggerAt);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         }
@@ -132,28 +138,17 @@ final class InvoiceExporter
         return $receipt;
     }
 
-    /**
-     * The order is pinned to this connection before its invoice is created, and an invoice found here ensures the pin
-     * (one written by an older version only after the create may be missing). A pin to another connection is a
-     * review, never moved, and nothing is issued.
-     *
-     * @throws ReviewRequired ROUTE_PIN_CONFLICT
-     */
-    private function ensurePinned(Connection $connection, OrderSnapshot $order, RouteDecision $route): void
+    /** A proforma of the order is referenced, or one was sent and may exist. */
+    private function proformaMayExist(Connection $connection, OrderSnapshot $order, ?ConnectionInterface $db = null): bool
     {
-        if (!$route->pinned) {
-            try {
-                $route = $this->router->pin($order, new RouteDecision($connection->id(), $route->isFor($connection) ? $route->rule : 'invoice'));
-            } catch (ReferenceException) {
-                // Another connection pinned the order since it was routed.
-                $route = $this->router->route($order);
-            }
-        }
+        return $this->references->proforma($connection, $order) !== null
+            || $this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::PROFORMA, $db);
+    }
 
-        if (!$route->isFor($connection)) {
-            throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} is pinned to Fakturoid connection {$route->connectionId}, not this one; nothing was issued here and the pin was not moved.",
-                SubjectResolver::orderKey($order), ['order_local_id' => $order->localId, 'connection_id' => $connection->id(), 'pinned_connection_id' => $route->connectionId]);
-        }
+    private static function proformaOpen(OrderSnapshot $order): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::PROFORMA_OPEN, "Order {$order->localId} has a Fakturoid proforma; its payment belongs on the proforma, and no second invoice is issued.",
+            SubjectResolver::orderKey($order), ['order_local_id' => $order->localId]);
     }
 
     /**
@@ -206,13 +201,7 @@ final class InvoiceExporter
             throw $this->unknownSum($order);
         }
 
-        foreach ($all as $p) {
-            if ($p->id === $capture->financePaymentId && $p->currency === $capture->money->currency) {
-                return max(0, $p->capturedMinor - $p->refundedMinor);
-            }
-        }
-
-        return null;
+        return PaymentPoster::remainingOf($all, $capture);
     }
 
     private function unknownSum(OrderSnapshot $order): WaitingFor
@@ -272,7 +261,12 @@ final class InvoiceExporter
         ));
 
         try {
-            $invoice = $this->issuer->issue($connection, $order, $draft, $client);
+            // Under the order's lock right before the POST: a proforma sent meanwhile stops the invoice (rule 4).
+            $invoice = $this->issuer->issue($connection, $order, $draft, $client, function (ConnectionInterface $db) use ($connection, $order): void {
+                if ($this->proformaMayExist($connection, $order, $db)) {
+                    throw self::proformaOpen($order);
+                }
+            });
         } catch (ValidationFailed $e) {
             if ($e->errorCode === 'VALIDATION_SUBJECT_ID' && $match->via === SubjectMatch::REFERENCE) {
                 throw $this->subjects->staleReference($order, $match->subjectId);

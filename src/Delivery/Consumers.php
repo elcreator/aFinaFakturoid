@@ -7,7 +7,6 @@ namespace Elcreator\aFinaFakturoid\Delivery;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Minimisation\Minimiser;
-use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Contracts\Config\Repository;
 
@@ -15,8 +14,10 @@ use Illuminate\Contracts\Config\Repository;
  * Registers the consumers of every Fakturoid connection that is not disabled, in every process, with the
  * connection's environment (aFina delivers a test event to test consumers only):
  *
- * - `payments.v1` always;
- * - `orders.v1` only where `invoice.trigger` is `on_status`.
+ * - `payments.v1` and `orders.v1` always. Orders matter beyond the triggers (`invoice.trigger=on_status`, proformas
+ *   `on_order`): an order whose proforma may exist or is issued is recovered and held from its events whatever the
+ *   triggers say, and such a proforma can appear after this process registered. InvoiceDelivery::order() skips an
+ *   event with nothing to do before it reads the order.
  *
  * A connection that is not usable yet keeps its events: the delivery waits (inactive) until it is fixed. Each
  * consumer gets the allowlist of spec §26.2 unless the site configured a policy for its id.
@@ -53,12 +54,10 @@ final class Consumers
             $registry->register($payments, $connection->id(), $connection->environment());
             $ids[] = $payments->id();
 
-            if ((string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS) {
-                $orders = new OrdersSubscriber($connection->id(), $this->delivery);
-                self::allow($config, $orders->id(), self::ORDERS_ALLOW);
-                $registry->register($orders, $connection->id(), $connection->environment());
-                $ids[] = $orders->id();
-            }
+            $orders = new OrdersSubscriber($connection->id(), $this->delivery);
+            self::allow($config, $orders->id(), self::ORDERS_ALLOW);
+            $registry->register($orders, $connection->id(), $connection->environment());
+            $ids[] = $orders->id();
         }
 
         return $ids;

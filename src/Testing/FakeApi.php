@@ -7,7 +7,10 @@ namespace Elcreator\aFinaFakturoid\Testing;
 /**
  * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): OAuth (authorize, token, revoke), user, account,
  * bank accounts, number formats, subjects (index, detail, search, create), inventory items (index with `sku`, detail),
- * invoices (index, detail, create of `invoice` and `proforma`, PDF) and payments (create); webhooks and events are
+ * invoices (index, search, detail, create of `invoice` and `proforma` with `proforma_followup_document`, PDF; a paid
+ * proforma's follow-up document: the paid final invoice with `related_id`, or a `tax_document` named by the payment's
+ * `tax_document_id`) and
+ * payments (create); webhooks and events are
  * FakeWebhooks', and every create here emits its events there. Business rules: no drafts
  * (a created document is numbered at once), the subject limit of the free plan, 403 `upgrade_required` for inventory
  * on a plan without it, 403 on paying a paid document.
@@ -18,6 +21,9 @@ namespace Elcreator\aFinaFakturoid\Testing;
 final class FakeApi
 {
     public const DOCUMENT_TYPES = ['invoice', 'proforma'];
+
+    /** `proforma_followup_document` values (A.19). */
+    public const FOLLOWUP_DOCUMENTS = ['final_invoice_paid', 'final_invoice', 'tax_document', 'none'];
 
     private const TIME_ZONE = 'Europe/Prague';
 
@@ -42,6 +48,7 @@ final class FakeApi
             ->route('GET', '/accounts/{slug}/inventory_items.json', $this->inventoryItems(...))
             ->route('GET', '/accounts/{slug}/inventory_items/{id}.json', $this->inventoryItem(...))
             ->route('GET', '/accounts/{slug}/invoices.json', $this->invoices(...))
+            ->route('GET', '/accounts/{slug}/invoices/search.json', $this->searchInvoices(...))
             ->route('GET', '/accounts/{slug}/invoices/{id}.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->invoice($r)))
             ->route('POST', '/accounts/{slug}/invoices.json', $this->createInvoice(...))
             ->route('GET', '/accounts/{slug}/invoices/{id}/download.pdf', $this->download(...))
@@ -293,6 +300,28 @@ final class FakeApi
         return FakeResponse::json(200, $page);
     }
 
+    /**
+     * Full-text search (`query`): a substring of the number, the variable symbol (unless `search_omits_variable_symbol`),
+     * the client's name, the order number or the note; 40 a page, oldest first. Which fields Fakturoid searches is
+     * unverified.
+     */
+    private function searchInvoices(FakeRequest $request): FakeResponse
+    {
+        $needle = mb_strtolower(trim((string) ($request->query['query'] ?? '')));
+        $fields = ['number', 'client_name', 'order_number', 'note', ...($this->fake->switchOn('search_omits_variable_symbol') ? [] : ['variable_symbol'])];
+        $rows = array_filter($this->state($request)['invoices'], static function (array $i) use ($needle, $fields): bool {
+            foreach ($fields as $field) {
+                if ($needle !== '' && str_contains(mb_strtolower((string) ($i[$field] ?? '')), $needle)) {
+                    return true;
+                }
+            }
+
+            return false;
+        });
+
+        return FakeResponse::json(200, $this->page($rows, $request->query));
+    }
+
     /** @return array<string, mixed> */
     private function invoice(FakeRequest $request): array
     {
@@ -324,6 +353,18 @@ final class FakeApi
 
         $lines = $this->lines($input['lines'] ?? null);
         $this->checkCustomId($state['invoices'], $input);
+        $followup = $input['proforma_followup_document'] ?? null;
+
+        if ($followup !== null && !in_array($followup, self::FOLLOWUP_DOCUMENTS, true)) {
+            return FakeResponse::invalid('proforma_followup_document', 'is not included in the list');
+        }
+
+        $symbol = isset($input['variable_symbol']) ? (string) $input['variable_symbol'] : null;
+
+        if ($symbol !== null && $this->fake->switchOn('variable_symbol_strict') && preg_match('~^[0-9]{1,10}$~', $symbol) !== 1) {
+            return FakeResponse::invalid('variable_symbol', 'is invalid');
+        }
+
         $currency = strtoupper((string) ($input['currency'] ?? $account['currency']));
         $rate = $input['exchange_rate'] ?? null;
 
@@ -351,7 +392,8 @@ final class FakeApi
             'custom_id' => $input['custom_id'] ?? null,
             'document_type' => $type,
             'number' => $number,
-            'variable_symbol' => (string) ($input['variable_symbol'] ?? preg_replace('~\D~', '', $number)),
+            // A sent symbol is kept unless `variable_symbol_rewritten`: then Fakturoid derives it from the number anyway.
+            'variable_symbol' => $symbol !== null && !$this->fake->switchOn('variable_symbol_rewritten') ? $symbol : (string) preg_replace('~\D~', '', $number),
             'order_number' => $input['order_number'] ?? null,
             'subject_id' => (int) $input['subject_id'],
             'status' => 'open',
@@ -380,6 +422,7 @@ final class FakeApi
             'remaining_amount' => $total,
             'payments' => [],
             'related_id' => null,
+            'proforma_followup_document' => $type === 'proforma' ? ($followup ?? 'final_invoice_paid') : null,
             'url' => $this->url($slug, "invoices/{$id}.json"),
             'pdf_url' => $this->url($slug, "invoices/{$id}/download.pdf"),
             'created_at' => $now,
@@ -448,6 +491,16 @@ final class FakeApi
             $row['paid_on'] = $payment['paid_on'];
         }
 
+        // A.19, A.20: the follow-up document of a proforma, from the payment or the proforma.
+        $followup = $row['document_type'] === 'proforma' ? (string) ($input['proforma_followup_document'] ?? $row['proforma_followup_document'] ?? '') : '';
+
+        if ($followup === 'tax_document' && ($paid || $this->fake->switchOn('tax_document_on_partial_payment'))) {
+            $payment['tax_document_id'] = $this->followup($slug, $row, 'tax_document', $amount, $payment['paid_on']);
+            $row['payments'][count($row['payments']) - 1] = $payment;
+        } elseif ($followup === 'final_invoice_paid' && $paid) {
+            $row['related_id'] = $this->followup($slug, $row, 'invoice', (float) $row['total'], $payment['paid_on']);
+        }
+
         $invoice = $row;
         unset($row);
         $this->fake->webhooks()->emit($slug, 'invoice_payment_added', $invoice);
@@ -457,6 +510,46 @@ final class FakeApi
         }
 
         return FakeResponse::json(201, $payment);
+    }
+
+    /**
+     * A paid document Fakturoid issues after a proforma's payment: the final invoice of the whole proforma
+     * (`related_id` = the proforma) or a tax document of one payment.
+     *
+     * @param array<string, mixed> $proforma
+     */
+    private function followup(string $slug, array $proforma, string $type, float $amount, string $paidOn): int
+    {
+        $id = $this->fake->nextId();
+        $now = $this->timestamp();
+        $sequence = ($this->fake->state()->accounts[$slug]['numbers'][$type] ?? 0) + 1;
+        $this->fake->state()->accounts[$slug]['numbers'][$type] = $sequence;
+        $share = (float) $proforma['total'] > 0 ? $amount / (float) $proforma['total'] : 1.0;
+        $document = [
+            'id' => $id,
+            'custom_id' => null,
+            'document_type' => $type,
+            'number' => ($type === 'tax_document' ? 'DD' : '') . substr($paidOn, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT),
+            'status' => 'paid',
+            'issued_on' => $paidOn,
+            'taxable_fulfillment_due' => $paidOn,
+            'paid_on' => $paidOn,
+            'subtotal' => round((float) $proforma['subtotal'] * $share, 2),
+            'total' => round($amount, 2),
+            'remaining_amount' => 0.0,
+            'payments' => [],
+            // A.36: a tax document points to the final invoice that settles it, none yet.
+            'related_id' => $type === 'invoice' ? $proforma['id'] : null,
+            'proforma_followup_document' => null,
+            'url' => $this->url($slug, "invoices/{$id}.json"),
+            'pdf_url' => $this->url($slug, "invoices/{$id}/download.pdf"),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ] + $proforma;
+        $this->fake->state()->accounts[$slug]['invoices'][(string) $id] = $document;
+        $this->fake->webhooks()->emit($slug, 'invoice_created', $document);
+
+        return $id;
     }
 
     // ---- Helpers --------------------------------------------------------------------------------------------

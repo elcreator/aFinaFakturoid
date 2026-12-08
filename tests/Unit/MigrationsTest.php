@@ -47,6 +47,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100006_create_fakturoid_locks.php',
         '2026_12_08_100007_create_fakturoid_documents.php',
         '2026_12_08_100008_add_fakturoid_payment_intents_sent_at.php',
+        '2026_12_08_100009_create_fakturoid_issue_intents.php',
     ]);
 
     ($this->migration)()->up();
@@ -124,6 +125,27 @@ it('adds the send times to payment intents, harmlessly twice and reversibly', fu
     expect($added)->toBeTrue()
         ->and(Schema::hasColumn('fakturoid_payment_intents', 'sent_at'))->toBeFalse()
         ->and(Schema::hasColumn('fakturoid_payment_intents', 'first_sent_at'))->toBeFalse();
+});
+
+it('creates the issue intents table once, with one intent per connection and operation key, reversibly', function () {
+    $intents = fn () => require fakturoidPath('database/migrations/2026_12_08_100009_create_fakturoid_issue_intents.php');
+    $intents()->up();
+    $intents()->up();
+    $row = ['connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'live', 'order_source' => 'shop', 'order_local_id' => '813',
+        'document_type' => 'proforma', 'operation_key' => 'afinafakturoid/c/proforma.create/order-shop-813/1', 'custom_id' => 'evo:default:shop:order:813:proforma'];
+    DB::table('fakturoid_issue_intents')->insert($row);
+
+    expect(Schema::getColumnListing('fakturoid_issue_intents'))->toEqualCanonicalizing([
+        'id', 'connection_id', 'environment', 'order_source', 'order_local_id', 'document_type', 'operation_key', 'custom_id', 'status', 'variable_symbol',
+        'total_minor', 'currency', 'terms', 'document_id', 'issued_variable_symbol', 'trigger', 'actor', 'first_sent_at', 'sent_at',
+        'changed_fields', 'held_fingerprint', 'hold_review_id', 'accepted_fingerprint', 'created_at', 'updated_at',
+    ])
+        ->and(fn () => DB::table('fakturoid_issue_intents')->insert($row))->toThrow(QueryException::class)
+        ->and(DB::table('fakturoid_issue_intents')->value('status'))->toBe('pending');
+
+    $intents()->down();
+
+    expect(Schema::hasTable('fakturoid_issue_intents'))->toBeFalse();
 });
 
 it('adds the warning day and the estimate columns to the quota table, harmlessly twice and reversibly', function () {
