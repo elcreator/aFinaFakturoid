@@ -16,37 +16,45 @@ final class FakeMerchant
     {
     }
 
-    /** A payment marked by hand (or paired from the bank); the whole remaining amount by default. Returns its id. */
+    /**
+     * A payment marked by hand; the whole remaining amount by default. A proforma issues its follow-up document as for
+     * a payment of the API (FakeApi::applyPayment()). Returns its id.
+     */
     public function pay(int $invoiceId, ?float $amount = null, ?string $paidOn = null, string $slug = FakeFakturoid::ACCOUNT): int
     {
         $invoice = $this->invoice($invoiceId, $slug);
-        $amount = round($amount ?? (float) $invoice['remaining_amount'], 2);
-        $now = $this->timestamp();
-        $payment = [
-            'id' => $this->fake->nextId(),
-            'paid_on' => $paidOn ?? $this->today(),
-            'currency' => $invoice['currency'],
-            'amount' => $amount,
-            'native_amount' => round($amount * (float) $invoice['exchange_rate'], 2),
-            'variable_symbol' => $invoice['variable_symbol'],
-            'bank_account_id' => null,
-            'tax_document_id' => null,
-            'credit_note_id' => null,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ];
-        $invoice['payments'][] = $payment;
-        $invoice['remaining_amount'] = max(0.0, round((float) $invoice['remaining_amount'] - $amount, 2));
-        $paid = $invoice['remaining_amount'] <= 0 && $invoice['status'] !== 'paid';
 
-        if ($paid) {
-            $invoice['status'] = 'paid';
-            $invoice['paid_on'] = $payment['paid_on'];
+        return (int) $this->fake->api()->applyPayment($slug, (int) $invoice['id'], array_filter(['amount' => $amount, 'paid_on' => $paidOn], static fn ($v) => $v !== null))['id'];
+    }
+
+    /**
+     * A bank transfer the account's bank pairing matches (Na každý den and up, A.24): only to a bank account with
+     * `pairing`, by the variable symbol, to the one unpaid, uncancelled proforma or invoice carrying it, for its exact
+     * remaining amount (any amount up to it with `pairing_partial_amounts`). Answers the payment's id, or null when
+     * nothing pairs (no pairing account, no document, several, another amount): the line stays in the bank.
+     */
+    public function bankTransfer(string $variableSymbol, float $amount, ?string $paidOn = null, string $slug = FakeFakturoid::ACCOUNT): ?int
+    {
+        $account = $this->fake->account($slug);
+        $banks = array_values(array_filter($account['bank_accounts'], static fn (array $b) => ($b['pairing'] ?? false) === true));
+        $amount = round($amount, 2);
+        $matches = array_values(array_filter($account['invoices'], static fn (array $i) => in_array($i['document_type'], ['proforma', 'invoice'], true)
+            && (string) ($i['variable_symbol'] ?? '') === $variableSymbol && !in_array($i['status'], ['paid', 'cancelled'], true)));
+
+        if ($banks === [] || count($matches) !== 1 || $amount <= 0) {
+            return null;
         }
 
-        $this->save($invoice, $slug, !$this->fake->switchOn('payments_keep_updated_at'), ['invoice_payment_added', ...($paid ? ['invoice_paid'] : [])]);
+        $remaining = round((float) $matches[0]['remaining_amount'], 2);
 
-        return (int) $payment['id'];
+        if ($amount > $remaining || ($amount < $remaining && !$this->fake->switchOn('pairing_partial_amounts'))) {
+            return null;
+        }
+
+        $bank = array_values(array_filter($banks, static fn (array $b) => $b['currency'] === $matches[0]['currency']))[0] ?? $banks[0];
+
+        return (int) $this->fake->api()->applyPayment($slug, (int) $matches[0]['id'],
+            array_filter(['amount' => $amount, 'paid_on' => $paidOn, 'variable_symbol' => $variableSymbol, 'bank_account_id' => $bank['id']], static fn ($v) => $v !== null))['id'];
     }
 
     public function removePayment(int $invoiceId, int $paymentId, string $slug = FakeFakturoid::ACCOUNT): void

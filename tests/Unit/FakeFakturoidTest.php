@@ -445,3 +445,82 @@ it('lets later steps add routes to the same table', function () {
 
     expect(($this->call)('GET', $this->acct . '/events/paid.json')->data())->toBe([]);
 });
+
+// ---- FK08: tax documents, final invoices, bank pairing ----------------------------------------------------------
+
+it('creates the tax document of one proforma payment, refuses a second one, and answers the payment as it is with the switch', function () {
+    $subject = fakturoidSubject($this->fake);
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1',
+        'proforma_followup_document' => 'tax_document']))->data();
+    $payment = ($this->call)('POST', $this->acct . "/invoices/{$proforma['id']}/payments.json", ['amount' => 21])->data();
+    $path = $this->acct . "/invoices/{$proforma['id']}/payments/{$payment['id']}/create_tax_document.json";
+
+    $created = ($this->call)('POST', $path);
+    $again = ($this->call)('POST', $path);
+    $this->fake->switch('tax_document_create_existing');
+    $existing = ($this->call)('POST', $path);
+    $document = $this->fake->record('invoices', $created->data()['tax_document_id']);
+
+    expect($payment['tax_document_id'])->toBeNull()
+        ->and($created->status)->toBe(201)
+        ->and($created->data()['id'])->toBe($payment['id'])
+        ->and($document)->toMatchArray(['document_type' => 'tax_document', 'total' => 21.0, 'related_id' => null])
+        ->and([$again->status, array_keys($again->data()['errors'])])->toBe([422, ['document']])
+        ->and([$existing->status, $existing->data()['tax_document_id']])->toBe([201, $document['id']])
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'tax_document'))->toHaveCount(1);
+});
+
+it('issues a final invoice for tax documents: paid_advances, related ids, nothing left to pay, and refuses a settled or unknown tax document', function () {
+    $subject = fakturoidSubject($this->fake);
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1',
+        'proforma_followup_document' => 'tax_document']))->data();
+    ($this->call)('POST', $this->acct . "/invoices/{$proforma['id']}/payments.json", ['paid_on' => '2026-12-08']);
+    $taxDocument = $this->fake->record('invoices', $proforma['id'])['payments'][0]['tax_document_id'];
+    $final = fn (array $ids) => ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'final_invoice',
+        'custom_id' => 'f-' . count($this->fake->records('invoices')), 'related_id' => $proforma['id'], 'tax_document_ids' => $ids]));
+
+    $issued = $final([$taxDocument]);
+    $twice = $final([$taxDocument]);
+    $unknown = $final([999999]);
+
+    expect($taxDocument)->toBeInt()
+        ->and($issued->status)->toBe(201)
+        ->and($issued->data())->toMatchArray(['document_type' => 'final_invoice', 'related_id' => $proforma['id'], 'remaining_amount' => 0.0, 'status' => 'paid'])
+        ->and($issued->data()['paid_advances'][0])->toMatchArray(['id' => $taxDocument, 'paid_on' => '2026-12-08', 'price' => 100.0, 'vat' => 21.0])
+        ->and($this->fake->record('invoices', $taxDocument)['related_id'])->toBe($issued->data()['id'])
+        ->and([$twice->status, array_keys($twice->data()['errors'])])->toBe([422, ['tax_document_ids']])
+        ->and($unknown->status)->toBe(422);
+});
+
+it('pairs a bank transfer by variable symbol for the exact remaining amount only, and partial amounts with the switch', function () {
+    $subject = fakturoidSubject($this->fake);
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1',
+        'variable_symbol' => '2026001', 'proforma_followup_document' => 'tax_document']))->data();
+    $merchant = $this->fake->merchant();
+
+    $unknown = $merchant->bankTransfer('999', 121.0);
+    $partial = $merchant->bankTransfer('2026001', 21.0);
+    $this->fake->switch('pairing_partial_amounts');
+    $paired = $merchant->bankTransfer('2026001', 21.0);
+    $over = $merchant->bankTransfer('2026001', 500.0);
+    $rest = $merchant->bankTransfer('2026001', 100.0);
+    $after = $this->fake->record('invoices', $proforma['id']);
+    $other = $merchant->bankTransfer('3234', 10.0, null, 'free-shop');
+
+    expect([$unknown, $partial, $over, $other])->toBe([null, null, null, null])
+        ->and([$paired, $rest])->each->toBeInt()
+        ->and($after['status'])->toBe('paid')
+        ->and($after['payments'][0])->toMatchArray(['variable_symbol' => '2026001', 'bank_account_id' => 501, 'tax_document_id' => null])
+        ->and($after['payments'][1]['tax_document_id'])->toBeInt();
+});
+
+it('lets a payment by hand issue the proforma\'s follow-up document as the API does', function () {
+    $subject = fakturoidSubject($this->fake);
+    $proforma = ($this->call)('POST', $this->acct . '/invoices.json', fakturoidInvoiceBody($subject, ['document_type' => 'proforma', 'custom_id' => 'p-1']))->data();
+
+    $this->fake->merchant()->pay($proforma['id']);
+    $paid = $this->fake->record('invoices', $proforma['id']);
+
+    expect($paid['status'])->toBe('paid')
+        ->and($this->fake->record('invoices', $paid['related_id']))->toMatchArray(['document_type' => 'invoice', 'status' => 'paid']);
+});

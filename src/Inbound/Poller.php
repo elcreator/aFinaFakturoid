@@ -8,6 +8,8 @@ use Elcreator\aFina\Checkpoints\Checkpoint;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Checkpoints\CheckpointScope;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaFakturoid\Advances\Advances;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Exceptions\ClientError;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
@@ -73,6 +75,7 @@ final class Poller
         private readonly DocumentSync $sync,
         private readonly DocumentStates $states,
         private readonly Clock $clock,
+        private readonly ?Advances $advances = null,
     ) {
     }
 
@@ -286,6 +289,12 @@ final class Poller
                 // A row no newer than the state is skipped by apply(); it is not counted, so the reconcile still reads it.
                 if (is_array($row['payments'] ?? null) && !isset($this->sync->apply($connection, $target, $row)['skipped'])) {
                     $receipt['synced'][] = $target->invoiceId;
+
+                    // A proforma's payment or tax document its advances do not hold: captured only from a fresh detail read (FK08).
+                    if ($target->role === OrderReferences::ROLE_PROFORMA && $this->advances?->needsSync($connection->id(), $target->invoiceId, self::listed($row['payments']))) {
+                        $this->queue->enqueue($connection, $target->invoiceId);
+                        $receipt['queued'][] = $target->invoiceId;
+                    }
                 } elseif (is_array($row['payments'] ?? null) || in_array($target->invoiceId, $receipt['queued'], true)) {
                     continue;
                 } elseif (($this->states->find($connection->id(), $target->invoiceId)['remote_updated_at'] ?? null) !== ($row['updated_at'] ?? null)) {
@@ -408,6 +417,20 @@ final class Poller
         });
 
         return $receipt + ['cursor_saved' => $saved];
+    }
+
+    /** @return list<array{id: int, tax_document_id: ?int}> */
+    private static function listed(array $payments): array
+    {
+        $out = [];
+
+        foreach ($payments as $payment) {
+            if (is_array($payment) && (int) ($payment['id'] ?? 0) > 0) {
+                $out[] = ['id' => (int) $payment['id'], 'tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null];
+            }
+        }
+
+        return $out;
     }
 
     private static function time(mixed $value): ?\DateTimeImmutable

@@ -48,6 +48,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100007_create_fakturoid_documents.php',
         '2026_12_08_100008_add_fakturoid_payment_intents_sent_at.php',
         '2026_12_08_100009_create_fakturoid_issue_intents.php',
+        '2026_12_08_100010_add_fakturoid_advances_tracking.php',
     ]);
 
     ($this->migration)()->up();
@@ -273,4 +274,25 @@ it('keeps one advance per Fakturoid payment and one payment intent per operation
     expect(fn () => DB::table('fakturoid_advances')->insert($advance))->toThrow(QueryException::class)
         ->and(fn () => DB::table('fakturoid_payment_intents')->insert($intent))->toThrow(QueryException::class)
         ->and(DB::table('fakturoid_payment_intents')->value('status'))->toBe('pending');
+});
+
+it('adds the FK08 tracking of advances, a deadline that may be unknown, harmlessly twice and reversibly', function () {
+    ($this->migration)()->up();
+    $tracking = fn () => require fakturoidPath('database/migrations/2026_12_08_100010_add_fakturoid_advances_tracking.php');
+
+    $tracking()->up();
+    $tracking()->up();
+    DB::table('fakturoid_advances')->insert([
+        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'live', 'order_local_id' => '813', 'commerce_source' => 'shop',
+        'proforma_id' => 101, 'payment_id' => 501, 'amount_minor' => 12100, 'currency' => 'EUR', 'received_on' => '2026-12-08', 'due_on' => null,
+        'status' => 'awaiting_document',
+    ]);
+    $columns = Schema::getColumnListing('fakturoid_advances');
+    $row = DB::table('fakturoid_advances')->first();
+    $tracking()->down();
+
+    expect($columns)->toContain('origin', 'scenario', 'ledger_kind', 'capture_status', 'hold_reason', 'hold_review_id', 'held_fingerprint', 'accepted_fingerprint', 'alerted')
+        ->and($row->origin)->toBe('bank')
+        ->and($row->due_on)->toBeNull()
+        ->and(Schema::hasColumn('fakturoid_advances', 'origin'))->toBeFalse();
 });

@@ -46,6 +46,7 @@ final class InvoiceIssuer
 
     public const INVOICE = 'invoice';
     public const PROFORMA = 'proforma';
+    public const FINAL = 'final_invoice';
 
     /** The last error of an operation whose lookup found several documents. */
     private const SEVERAL = 'IN_DOUBT_AMBIGUOUS: several documents carry the custom_id';

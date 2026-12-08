@@ -128,10 +128,11 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand::class,
         \Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand::class,
         \Elcreator\aFinaFakturoid\Console\PollCommand::class,
+        \Elcreator\aFinaFakturoid\Console\AdvancesCommand::class,
     ]);
 });
 
-it('schedules the poll tick every minute, once per schedule', function () {
+it('schedules the poll tick every minute and the advances pass every hour, once per schedule', function () {
     // The Schedule builds its mutexes from the container; no-op ones do here.
     $this->app->instance(\Illuminate\Console\Scheduling\EventMutex::class, new class () implements \Illuminate\Console\Scheduling\EventMutex {
         public function create(\Illuminate\Console\Scheduling\Event $event): bool
@@ -171,8 +172,34 @@ it('schedules the poll tick every minute, once per schedule', function () {
     $events = array_values(array_filter($this->app->make(\Illuminate\Console\Scheduling\Schedule::class)->events(),
         static fn ($e) => $e->description === 'fakturoid:poll'));
 
+    $hourly = array_values(array_filter($this->app->make(\Illuminate\Console\Scheduling\Schedule::class)->events(),
+        static fn ($e) => $e->description === 'fakturoid:advances'));
+
     expect($events)->toHaveCount(1)
-        ->and($events[0]->expression)->toBe('* * * * *');
+        ->and($events[0]->expression)->toBe('* * * * *')
+        ->and($hourly)->toHaveCount(1)
+        ->and($hourly[0]->expression)->toBe('0 * * * *');
+});
+
+it('registers the internal payment source fakturoid with Finance and builds the capture of bank payments from the container', function () {
+    fakturoidBoot();
+    $app = \Illuminate\Container\Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->singleton(\Elcreator\aFina\Mappings\MappingRepository::class);
+    $app->singleton(\Elcreator\aFina\References\ExternalReferenceRepository::class);
+    $app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, static fn () => new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $app->instance(\Illuminate\Http\Client\Factory::class, new \Illuminate\Http\Client\Factory());
+    $app->singleton(\Elcreator\aFina\Finance\ProviderRegistry::class);
+    $app->instance(\Elcreator\aFina\Events\EventPublisher::class, new \Elcreator\aFina\Outbox\OutboxPublisher(new \Elcreator\aFina\Events\SubscriptionRegistry(), 'local'));
+    $app->instance(\Elcreator\aFina\Documents\DocumentFiles::class, \Elcreator\aFina\Documents\DocumentFiles::fromSettings((require FAKTUROID_AFINA_PATH . '/config/aFina.php')['documents']));
+    $app->singleton(\Elcreator\aFina\Jobs\TaskQueue::class, static fn () => new \Elcreator\aFina\Jobs\DatabaseTaskQueue(new \Elcreator\aFina\Jobs\JobHandlerRegistry()));
+    $early = $app->make(\Elcreator\aFina\Finance\ProviderRegistry::class);
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    expect($early->hasInternalSource('fakturoid'))->toBeTrue()
+        ->and($app->make(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class);
 });
 
 it('builds the routing, subject, line, mapping and review services from the kernel bindings', function () {

@@ -27,6 +27,12 @@ final class CustomIds
         return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}:proforma");
     }
 
+    /** `evo:<site>:<source>:order:<localId>:final`, the custom_id of the final invoice that settles a proforma's tax documents (§11.4). */
+    public static function finalInvoice(string $site, OrderSnapshot $order): string
+    {
+        return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}:final");
+    }
+
     /**
      * A custom_id of at most MAX bytes: as it is when it fits, else its readable start and the SHA-256 of the whole
      * value, so two long ids with the same start stay apart.

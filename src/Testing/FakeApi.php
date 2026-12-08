@@ -20,7 +20,7 @@ namespace Elcreator\aFinaFakturoid\Testing;
  */
 final class FakeApi
 {
-    public const DOCUMENT_TYPES = ['invoice', 'proforma'];
+    public const DOCUMENT_TYPES = ['invoice', 'proforma', 'final_invoice'];
 
     /** `proforma_followup_document` values (A.19). */
     public const FOLLOWUP_DOCUMENTS = ['final_invoice_paid', 'final_invoice', 'tax_document', 'none'];
@@ -52,7 +52,8 @@ final class FakeApi
             ->route('GET', '/accounts/{slug}/invoices/{id}.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->invoice($r)))
             ->route('POST', '/accounts/{slug}/invoices.json', $this->createInvoice(...))
             ->route('GET', '/accounts/{slug}/invoices/{id}/download.pdf', $this->download(...))
-            ->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', $this->createPayment(...));
+            ->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', $this->createPayment(...))
+            ->route('POST', '/accounts/{slug}/invoices/{id}/payments/{payment}/create_tax_document.json', $this->createTaxDocument(...));
     }
 
     // ---- OAuth and user -------------------------------------------------------------------------------------
@@ -360,6 +361,7 @@ final class FakeApi
         }
 
         $symbol = isset($input['variable_symbol']) ? (string) $input['variable_symbol'] : null;
+        $advances = $type === 'final_invoice' ? $this->advances($state['invoices'], $input['tax_document_ids'] ?? null) : [];
 
         if ($symbol !== null && $this->fake->switchOn('variable_symbol_strict') && preg_match('~^[0-9]{1,10}$~', $symbol) !== 1) {
             return FakeResponse::invalid('variable_symbol', 'is invalid');
@@ -419,16 +421,30 @@ final class FakeApi
             'lines' => $lines,
             'subtotal' => $subtotal,
             'total' => $total,
-            'remaining_amount' => $total,
+            'remaining_amount' => max(0.0, round($total - array_sum(array_column($advances, 'total')), 2)),
             'payments' => [],
-            'related_id' => null,
+            // A.36: a final invoice names its proforma (`related_id`, read and write) and lists the advances it deducts.
+            'related_id' => $type === 'final_invoice' && isset($input['related_id']) ? (int) $input['related_id'] : null,
+            'paid_advances' => array_map(static fn (array $t) => ['id' => $t['id'], 'number' => $t['number'], 'variable_symbol' => $t['variable_symbol'] ?? null,
+                'paid_on' => $t['paid_on'], 'vat_rate' => $t['lines'][0]['vat_rate'] ?? null, 'price' => $t['subtotal'], 'vat' => round((float) $t['total'] - (float) $t['subtotal'], 2)], $advances),
             'proforma_followup_document' => $type === 'proforma' ? ($followup ?? 'final_invoice_paid') : null,
             'url' => $this->url($slug, "invoices/{$id}.json"),
             'pdf_url' => $this->url($slug, "invoices/{$id}/download.pdf"),
             'created_at' => $now,
             'updated_at' => $now,
         ];
+        if ($type === 'final_invoice' && $invoice['remaining_amount'] <= 0) {
+            $invoice['status'] = 'paid';
+            $invoice['paid_on'] = $invoice['issued_on'];
+        }
+
         $this->fake->state()->accounts[$slug]['invoices'][(string) $id] = $invoice;
+
+        // A.36: each tax document now points to the final invoice that settles it.
+        foreach ($advances as $advance) {
+            $this->fake->state()->accounts[$slug]['invoices'][(string) $advance['id']]['related_id'] = $id;
+        }
+
         $this->fake->webhooks()->emit($slug, 'invoice_created', $invoice);
 
         return FakeResponse::json(201, $invoice);
@@ -447,7 +463,6 @@ final class FakeApi
     /** 403 on a paid document (A.20); a payment of the whole remaining amount marks it paid. */
     private function createPayment(FakeRequest $request): FakeResponse
     {
-        $slug = $request->params['slug'];
         $invoice = $this->invoice($request);
         $input = $request->input();
 
@@ -455,28 +470,42 @@ final class FakeApi
             return FakeResponse::error(403, 'already_paid', 'The document is already paid.');
         }
 
-        $amount = round((float) ($input['amount'] ?? $invoice['remaining_amount']), 2);
-
-        if ($amount <= 0) {
+        if (round((float) ($input['amount'] ?? $invoice['remaining_amount']), 2) <= 0) {
             return FakeResponse::invalid('amount', 'must be greater than 0');
         }
 
+        return FakeResponse::json(201, $this->applyPayment($request->params['slug'], (int) $request->params['id'], $input));
+    }
+
+    /**
+     * A payment as Fakturoid records it, whoever makes it (the API, the merchant by hand, bank pairing): the remaining
+     * amount drops, the document is paid when nothing remains, and a proforma issues its follow-up document (A.19, from
+     * the payment or the proforma): the paid final invoice once it is paid in full, or a tax document for the payment
+     * (for a partial one only with `tax_document_on_partial_payment`). Emits `invoice_payment_added` (and
+     * `invoice_paid`). Answers the payment.
+     *
+     * @param array<string, mixed> $input `amount`, `paid_on`, `variable_symbol`, `bank_account_id`, `mark_document_as_paid`, `proforma_followup_document`
+     * @return array<string, mixed>
+     */
+    public function applyPayment(string $slug, int $invoiceId, array $input): array
+    {
+        $row = &$this->fake->state()->accounts[$slug]['invoices'][(string) $invoiceId];
+        $amount = round((float) ($input['amount'] ?? $row['remaining_amount']), 2);
         $now = $this->timestamp();
         $payment = [
             'id' => $this->fake->nextId(),
             'paid_on' => (string) ($input['paid_on'] ?? $this->today()),
-            'currency' => $invoice['currency'],
+            'currency' => $row['currency'],
             'amount' => $amount,
-            'native_amount' => round($amount * (float) $invoice['exchange_rate'], 2),
-            'variable_symbol' => (string) ($input['variable_symbol'] ?? $invoice['variable_symbol']),
+            'native_amount' => round($amount * (float) $row['exchange_rate'], 2),
+            'variable_symbol' => (string) ($input['variable_symbol'] ?? $row['variable_symbol']),
             'bank_account_id' => $input['bank_account_id'] ?? null,
             'tax_document_id' => null,
             'credit_note_id' => null,
             'created_at' => $now,
             'updated_at' => $now,
         ];
-        $remaining = round($invoice['remaining_amount'] - $amount, 2);
-        $row = &$this->fake->state()->accounts[$slug]['invoices'][$request->params['id']];
+        $remaining = round((float) $row['remaining_amount'] - $amount, 2);
         $row['payments'][] = $payment;
         $row['remaining_amount'] = max(0.0, $remaining);
 
@@ -484,14 +513,13 @@ final class FakeApi
             $row['updated_at'] = $now;
         }
 
-        $paid = $remaining <= 0 && ($input['mark_document_as_paid'] ?? true) !== false;
+        $paid = $remaining <= 0 && $row['status'] !== 'paid' && ($input['mark_document_as_paid'] ?? true) !== false;
 
         if ($paid) {
             $row['status'] = 'paid';
             $row['paid_on'] = $payment['paid_on'];
         }
 
-        // A.19, A.20: the follow-up document of a proforma, from the payment or the proforma.
         $followup = $row['document_type'] === 'proforma' ? (string) ($input['proforma_followup_document'] ?? $row['proforma_followup_document'] ?? '') : '';
 
         if ($followup === 'tax_document' && ($paid || $this->fake->switchOn('tax_document_on_partial_payment'))) {
@@ -509,7 +537,70 @@ final class FakeApi
             $this->fake->webhooks()->emit($slug, 'invoice_paid', $invoice);
         }
 
+        return $payment;
+    }
+
+    /**
+     * A tax document for one payment of a proforma (A.20): 201 with the payment, now carrying `tax_document_id`. A payment
+     * that has one already is 422 `document` (the documented refusal), or answers the payment as it is with
+     * `tax_document_create_existing` (unverified which).
+     */
+    private function createTaxDocument(FakeRequest $request): FakeResponse
+    {
+        $slug = $request->params['slug'];
+        $proforma = $this->invoice($request);
+        $index = null;
+
+        foreach ($proforma['payments'] as $i => $payment) {
+            if ((int) $payment['id'] === (int) $request->params['payment']) {
+                $index = $i;
+            }
+        }
+
+        if ($index === null) {
+            return FakeResponse::error(404, 'not_found', 'Unknown payment.');
+        }
+
+        $payment = $proforma['payments'][$index];
+
+        if ($proforma['document_type'] !== 'proforma' || ($payment['tax_document_id'] !== null && !$this->fake->switchOn('tax_document_create_existing'))) {
+            return FakeResponse::invalid('document', 'Tax document cannot be created');
+        }
+
+        if ($payment['tax_document_id'] === null) {
+            $payment['tax_document_id'] = $this->followup($slug, $proforma, 'tax_document', (float) $payment['amount'], (string) $payment['paid_on']);
+            $row = &$this->fake->state()->accounts[$slug]['invoices'][(string) $proforma['id']];
+            $row['payments'][$index] = $payment;
+            $row['updated_at'] = $this->timestamp();
+            $updated = $row;
+            unset($row);
+            $this->fake->webhooks()->emit($slug, 'invoice_updated', $updated);
+        }
+
         return FakeResponse::json(201, $payment);
+    }
+
+    /**
+     * The tax documents a final invoice deducts (A.36): each must exist, be a tax document and be settled by no other
+     * final invoice yet; otherwise 422 `tax_document_ids` (the wording is assumed).
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function advances(array $invoices, mixed $ids): array
+    {
+        $out = [];
+
+        foreach (is_array($ids) ? $ids : [] as $id) {
+            $document = $invoices[(string) (int) $id] ?? null;
+
+            if ($document === null || $document['document_type'] !== 'tax_document' || ($document['related_id'] ?? null) !== null) {
+                throw new FakeRejection(FakeResponse::invalid('tax_document_ids', 'is invalid'));
+            }
+
+            $out[] = $document;
+        }
+
+        return $out;
     }
 
     /**

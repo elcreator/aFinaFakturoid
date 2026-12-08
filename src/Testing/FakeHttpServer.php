@@ -146,6 +146,7 @@ final class FakeHttpServer
 
         return match ((string) ($input['action'] ?? '')) {
             'pay' => $merchant->pay($id, isset($input['amount']) ? (float) $input['amount'] : null, isset($input['paid_on']) ? (string) $input['paid_on'] : null, $slug),
+            'bank_transfer' => $merchant->bankTransfer((string) ($input['variable_symbol'] ?? ''), (float) ($input['amount'] ?? 0), isset($input['paid_on']) ? (string) $input['paid_on'] : null, $slug),
             'remove_payment' => $merchant->removePayment($id, (int) ($input['payment_id'] ?? 0), $slug),
             'send' => $merchant->send($id, $slug),
             'cancel' => $merchant->cancel($id, $slug),

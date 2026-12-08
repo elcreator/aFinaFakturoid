@@ -377,6 +377,22 @@ final class ProformaExporter
         return $receipt + ['payment_id' => $posted['payment_id']] + array_filter(['payment_adopted' => $posted['adopted'] ?: null]);
     }
 
+    /**
+     * The hold gate for a payment met on the proforma in Fakturoid (FK08, CaptureRecorder): the gate a gateway capture
+     * passes, with the order's refusal as a difference. It may call Fakturoid (the comparison rebuilds the payload), so
+     * it runs before any lock. Null when nothing holds.
+     *
+     * @return array{fields: list<string>, review_id: int}|null
+     * @throws FakturoidException a passing error of the comparison (rate limit, outage)
+     */
+    public function holdFor(Connection $connection, OrderSnapshot $order, FakturoidClient $client, OrderReader $orders): ?array
+    {
+        $intent = $this->intentOf($connection, $order->source, $order->localId);
+        $diff = $this->differences($connection, $order, $client, $intent, $this->refusal($connection, $orders, $order));
+
+        return $this->gate($connection, $order, $this->references->issuedProforma($connection, $order), $intent, $diff);
+    }
+
     /** No proforma may exist yet: every check of the order applies. */
     private function fresh(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $actor, ?IssueIntent $intent): array
     {
@@ -802,7 +818,39 @@ final class ProformaExporter
     private function invoiceMayExist(Connection $connection, OrderSnapshot $order, ?ConnectionInterface $db = null): bool
     {
         return $this->references->invoice($connection, $order) !== null
-            || $this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::INVOICE, $db);
+            || $this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::INVOICE, $db)
+            || $this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::FINAL, $db);
+    }
+
+    /**
+     * The order built as its final invoice (FK08, §11.4): the lines as an invoice, document type `final_invoice`, the
+     * custom_id given, every date of taxable supply the setting may name set to `$supplied`. FinalInvoices adds the tax
+     * documents, the proforma and the date itself.
+     */
+    public function finalDraft(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $customId, \DateTimeImmutable $supplied): InvoiceDraft
+    {
+        $match = $this->subjects->resolve($connection, $order, $client);
+        $links = [];
+
+        foreach ($order->lines as $line) {
+            $link = $this->items->link($connection, $order->source, $line, $client);
+
+            if ($link !== []) {
+                $links[$line->lineKey] = $link;
+            }
+        }
+
+        return $this->builder->build($connection, $order, new InvoiceContext(
+            subjectId: $match->subjectId,
+            now: $this->clock->now(),
+            paymentDate: $supplied,
+            triggerDate: $supplied,
+            trigger: 'manual',
+            links: $links,
+            sharedSubject: $match->via === SubjectMatch::CATCH_ALL,
+            documentType: InvoiceIssuer::FINAL,
+            customId: $customId,
+        ));
     }
 
     /** findRecoverable() for the connection: null when the intent found is another connection's. */

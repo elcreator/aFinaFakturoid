@@ -229,6 +229,19 @@ return [
     'error_proforma_disabled' => 'Proformas are off for this connection (proforma.trigger is off).',
     'remedy_proforma_disabled' => 'Set proforma.trigger to manual or on_order for this connection to issue proformas.',
 
+    // Bank payments and advances (spec §11.5, §12.3).
+    'error_payment_not_captured' => 'A payment met on the order\'s Fakturoid proforma was not recorded in aFina Finance; the review item names the reason (attribution, order_refused, currency_mismatch, date_invalid, payments_unknown, finance_refused).',
+    'remedy_payment_not_captured' => 'Check the payment in Fakturoid against the order. Once the reason is gone it is recorded on the next pass; dismiss the review item to never record it (then settle the money by hand, for example a refund from the bank).',
+    'error_finance_missing' => 'A bank payment was met on the order\'s Fakturoid proforma, but aFina Finance is not installed, so it is not recorded in the shop.',
+    'remedy_finance_missing' => 'Install aFina Finance to record bank payments; the payment is recorded on the next pass. Or record the payment in the shop by hand and dismiss the review item.',
+    'error_advance_document_due' => 'The tax document of a payment on a Fakturoid proforma is due soon and is not issued yet.',
+    'remedy_advance_document_due' => 'Issue the tax document of the payment in Fakturoid (or the final invoice), or check why the package has not issued it; then resolve the review item.',
+    'error_advance_document_overdue' => 'The deadline for the tax document of a payment on a Fakturoid proforma has passed; nothing is issued or back-dated automatically.',
+    'remedy_advance_document_overdue' => 'With the shop\'s accountant, issue the tax document in Fakturoid with the correct dates, then resolve the review item.',
+    'error_advance_document_refused' => 'Fakturoid refused to create the tax document of a payment on the proforma (HTTP 422) and the payment has none.',
+    'remedy_advance_document_refused' => 'Open the proforma in Fakturoid and create the tax document of the payment by hand, or find out why Fakturoid refuses it; then resolve the review item.',
+    'console_advances_done' => 'Advances: :due due alert(s), :overdue overdue alert(s), :taxdocs tax document(s) queued, :reread proforma(s) read again.',
+
     'line_shipping' => 'Shipping',
     'line_discount' => 'Discount',
     'line_rounding' => 'Rounding',

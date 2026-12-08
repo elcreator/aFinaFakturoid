@@ -1,0 +1,250 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Advances;
+
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Connections\ConnectionException;
+use Elcreator\aFina\Connections\ConnectionRepository;
+use Elcreator\aFina\Jobs\ExecutionContext;
+use Elcreator\aFina\Jobs\JobHandlerInterface;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
+use Elcreator\aFina\Jobs\RetryPolicy;
+use Elcreator\aFina\Operations\OperationClass;
+use Elcreator\aFina\Operations\OperationContext;
+use Elcreator\aFina\Operations\OperationNotSentException;
+use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationRunner;
+use Elcreator\aFina\Operations\Recovery;
+use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotFound;
+use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
+use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
+use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Settings;
+
+/**
+ * The job `fakturoid.taxdoc` (spec §11.5, A.20): the tax document of one payment of a proforma issued under the
+ * scenario `tax_document`, one per payment, a partial one too, through
+ * `POST invoices/{proforma}/payments/{payment}/create_tax_document.json`.
+ *
+ * Only for a row awaiting its document whose money is in the shop (the package's own payment, or a captured bank
+ * payment), never while the proforma's hold is open. The operation `taxdoc.create` reads the proforma right before
+ * the POST: a payment that has its tax document already (Fakturoid may issue it itself) is taken as it is, a payment
+ * gone is nothing. Fakturoid has no custom_id for it, so recovery reads `payments[].tax_document_id` again (absent only
+ * after the send window). 422 is read back too; still without a document it is the review ADVANCE_DOCUMENT_REFUSED.
+ * The document is then recorded by the proforma's next sync (queued here): the row, the wake of deliveries waiting
+ * for it and K44 (FollowupJob). Nothing is ever back-dated.
+ */
+final class TaxDocumentJob implements JobHandlerInterface
+{
+    public const TYPE = 'fakturoid.taxdoc';
+    public const SCOPE = 'fakturoid.taxdoc.write';
+    public const ATTEMPTS = 8;
+    public const REFUSED = 'ADVANCE_DOCUMENT_REFUSED';
+
+    public function __construct(
+        private readonly ConnectionRepository $connections,
+        private readonly FakturoidClients $clients,
+        private readonly InboundTargets $targets,
+        private readonly Advances $advances,
+        private readonly OperationRunner $runner,
+        private readonly ProformaExporter $proformas,
+        private readonly ReviewQueue $reviews,
+        private readonly InboundQueue $inbound,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+    ) {
+    }
+
+    /** The job for one payment, folded per connection and payment. */
+    public static function request(Connection $connection, int $proformaId, int $paymentId): JobRequest
+    {
+        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'proforma_id' => $proformaId, 'payment_id' => $paymentId],
+            new ExecutionContext(InboundQueue::SOURCE, $connection->id(), $connection->environment()), 'taxdoc:' . $connection->id() . ':' . $paymentId, '',
+            new RetryPolicy(self::ATTEMPTS, 60, 3600));
+    }
+
+    public static function operationKey(Connection $connection, int $proformaId, int $paymentId): string
+    {
+        return InvoiceIssuer::key("afinafakturoid/{$connection->id()}/taxdoc.create/{$proformaId}/{$paymentId}");
+    }
+
+    public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
+    {
+        $proformaId = (int) ($request->payload['proforma_id'] ?? 0);
+        $paymentId = (int) ($request->payload['payment_id'] ?? 0);
+        $skip = static fn (string $why): JobOutcome => JobOutcome::succeeded(['payment_id' => $paymentId, 'skipped' => $why]);
+
+        if (!(bool) $this->clients->settings()->get(null, 'enabled', true)) {
+            return $skip('disabled');
+        }
+
+        try {
+            $connection = $this->connections->get((string) ($request->payload['connection_id'] ?? $request->context->connectionId));
+        } catch (ConnectionException) {
+            return JobOutcome::permanent('The Fakturoid connection of the proforma is gone.');
+        }
+
+        if (!in_array($connection->status(), ['active', 'degraded'], true)) {
+            return JobOutcome::retry("The Fakturoid connection is {$connection->status()}; the tax document is issued once it is usable.", 3600);
+        }
+
+        $target = $this->targets->find($connection, $proformaId);
+        $row = $this->advances->find($connection->id(), $paymentId);
+
+        if ($target === null || $target->role !== OrderReferences::ROLE_PROFORMA || $row === null || (int) $row->proforma_id !== $proformaId) {
+            return $skip('unknown_payment');
+        }
+
+        if ($row->scenario !== AdvanceScenario::TAX_DOCUMENT || $row->tax_document_id !== null || !in_array($row->status, [Advances::AWAITING, Advances::OVERDUE], true)) {
+            return $skip('not_awaiting');
+        }
+
+        if ($row->capture_status !== Advances::CAPTURED) {
+            return $skip('money_not_in_shop');
+        }
+
+        $intent = $this->proformas->findRecoverable($target->orderLocalId, $target->orderSource, $connection->id());
+
+        if ($intent !== null && $intent->held() && $this->reviews->find((int) $intent->holdReviewId)?->isOpen()) {
+            return $skip('proforma_held');
+        }
+
+        try {
+            $client = $this->clients->forConnection($connection);
+            $documentId = $this->create($connection, $client, $proformaId, $paymentId);
+        } catch (NotFound) {
+            return $skip('gone');
+        } catch (RateLimited $e) {
+            return JobOutcome::retry($e->getMessage(), max(1, $e->retryAfterSeconds));
+        } catch (ConnectionInactive $e) {
+            return JobOutcome::retry($e->getMessage(), 3600);
+        } catch (FakturoidException $e) {
+            return $e->retryable() ? JobOutcome::retry($e->getMessage()) : JobOutcome::permanent($e->getMessage(), (string) $e->remedy());
+        }
+
+        if ($documentId === 'pending') {
+            return JobOutcome::retry('Whether Fakturoid issued the tax document is not known yet; the proforma is read again before anything is sent.', 120);
+        }
+
+        if ($documentId === null) {
+            $item = $this->reviews->raise($connection->id(), $connection->environment(), self::REFUSED, 'fakturoid_payment:' . $paymentId,
+                ['order_local_id' => $target->orderLocalId, 'proforma_id' => $proformaId, 'payment_id' => $paymentId]);
+
+            return JobOutcome::succeeded(['payment_id' => $paymentId, 'review' => self::REFUSED, 'review_id' => $item->id]);
+        }
+
+        if ($documentId === 'gone') {
+            return $skip('payment_gone');
+        }
+
+        $this->inbound->enqueue($connection, $proformaId);
+
+        return JobOutcome::succeeded(['payment_id' => $paymentId, 'tax_document_id' => $documentId]);
+    }
+
+    /**
+     * @return int|string|null the tax document's id; `gone` (no such payment); `pending` (in doubt); null when Fakturoid refused it
+     * @throws FakturoidException
+     */
+    private function create(Connection $connection, FakturoidClient $client, int $proformaId, int $paymentId): int|string|null
+    {
+        $result = $this->runner->run(
+            new OperationRequest(
+                idempotencyKey: self::operationKey($connection, $proformaId, $paymentId),
+                class: OperationClass::FINANCIAL_WRITE,
+                body: ['proforma_id' => $proformaId, 'payment_id' => $paymentId],
+                scope: self::SCOPE,
+                connectionId: $connection->id(),
+                environment: $connection->environment(),
+                accountKey: $connection->accountKey(),
+                target: 'invoice:' . $proformaId,
+                recovery: RecoveryStrategy::QUERY,
+            ),
+            function (OperationContext $context) use ($client, $proformaId, $paymentId): array {
+                try {
+                    $found = self::documentOf($client, $proformaId, $paymentId);
+                } catch (FakturoidException $e) {
+                    throw new OperationNotSentException($e->getMessage());
+                }
+
+                if ($found !== null) {
+                    return ['tax_document_id' => $found, 'existing' => true];
+                }
+
+                try {
+                    $payment = (array) $client->post("invoices/{$proformaId}/payments/{$paymentId}/create_tax_document.json")->data;
+                } catch (ValidationFailed) {
+                    // Refused (perhaps it exists already): what Fakturoid holds now decides.
+                    $after = self::documentOf($client, $proformaId, $paymentId);
+
+                    return $after === null ? ['refused' => true] : ['tax_document_id' => $after, 'existing' => true];
+                }
+
+                return ['tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : self::documentOf($client, $proformaId, $paymentId)];
+            },
+            function (OperationContext $context) use ($connection, $client, $proformaId, $paymentId): Recovery {
+                try {
+                    $found = self::documentOf($client, $proformaId, $paymentId);
+                } catch (FakturoidException $e) {
+                    return Recovery::inconclusive($e->errorCode);
+                }
+
+                if ($found !== null) {
+                    return Recovery::found(['tax_document_id' => $found, 'existing' => true]);
+                }
+
+                $sent = $context->lastDispatchedAt ?? $context->createdAt;
+                $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+
+                return $sent !== null && $this->clock->now()->getTimestamp() - $sent->getTimestamp() <= $margin
+                    ? Recovery::inconclusive('the tax document may still be in flight') : Recovery::absent();
+            },
+        );
+
+        if (!$result->succeeded()) {
+            return 'pending';
+        }
+
+        if (($result->result['refused'] ?? false) === true) {
+            return null;
+        }
+
+        $id = $result->result['tax_document_id'] ?? null;
+
+        return is_int($id) && $id > 0 ? $id : ($id === -1 ? 'gone' : null);
+    }
+
+    /**
+     * The tax document the proforma's payment names now; -1 when the payment is not on the proforma any more.
+     *
+     * @throws FakturoidException
+     */
+    private static function documentOf(FakturoidClient $client, int $proformaId, int $paymentId): ?int
+    {
+        $proforma = (array) $client->get("invoices/{$proformaId}.json")->data;
+
+        foreach (is_array($proforma['payments'] ?? null) ? $proforma['payments'] : [] as $payment) {
+            if (is_array($payment) && (int) ($payment['id'] ?? 0) === $paymentId) {
+                return (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null;
+            }
+        }
+
+        return -1;
+    }
+}

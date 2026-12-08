@@ -1,0 +1,536 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Advances;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Delivery\Parking;
+use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\FinanceException;
+use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFina\Finance\Internal\InternalPayments;
+use Elcreator\aFina\Finance\Payments\PaymentRecord;
+use Elcreator\aFina\References\ExternalIdentity;
+use Elcreator\aFina\References\ExternalReferenceRepository;
+use Elcreator\aFina\References\ReferenceBinding;
+use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
+use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
+use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Review\ReviewItem;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Decimal;
+use Elcreator\aFinaFakturoid\Support\Locks;
+use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Payments met on the package's proformas (spec §11.5, §12.3), after a fresh detail read of the proforma (the job
+ * `fakturoid.inbound`, never a row of the poller's index):
+ *
+ * - **Advances.** Every payment gets its row in `fakturoid_advances`: the package's own (bound to a payment intent,
+ *   its Finance payment the gateway capture) and others. Each row follows its tax document (Fakturoid's
+ *   `tax_document_id`, not K44) and the final invoice; the deadline is Advances::dueOn().
+ * - **Capture of a bank payment.** A payment of class `foreign` (PaymentIntents::classify(), again under the intent
+ *   lock inside the capture's transaction; never `pending` or `ambiguous`) is recorded in aFina Finance through
+ *   InternalPayments as source `fakturoid`, reference `fakturoid:<account>:payment:<payment id>`, method
+ *   `bank_transfer`, at noon of `paid_on` in `fakturoid.timezone`. In that transaction, under the proforma's lock:
+ *   the reference `fakturoid/payment` → Finance payment, the row (with the ledger kind fixed at capture) and a wake
+ *   of deliveries parked on the order.
+ * - **Held, never guessed.** Each doubt holds the capture under a review and in the row: the proforma's hold gate
+ *   (ProformaExporter::holdFor()), attribution (one reference of the proforma, the custom_id of its intent), the
+ *   order (known, not cancelled or deleted, same environment and currency), the payment (amount, a `paid_on` not in
+ *   the future), Finance (bound; the order's payments readable in its currency) and the sum: Finance's payments of
+ *   the order plus this one above max(order total, proforma total) is POSSIBLE_DUPLICATE_PAYMENT. A person resolving
+ *   that review lets this money in; dismissing any hold means it is never captured. Other holds pass once their cause
+ *   is gone. AdvanceDeadlines reads held rows again every hour.
+ * - **Repeat.** A captured payment met again is nothing; with another amount or day it is PAYMENT_CHANGED, and gone
+ *   from the proforma PAYMENT_REMOVED, once each: Finance is never changed or reversed from here (KR-17).
+ */
+final class CaptureRecorder
+{
+    public const SOURCE = 'fakturoid';
+    public const METHOD = 'bank_transfer';
+
+    public const PAYMENT_NOT_CAPTURED = 'PAYMENT_NOT_CAPTURED';
+    public const FINANCE_MISSING = 'FINANCE_MISSING';
+
+    private const ACCEPTED = 'accepted';
+
+    /** Holds a person may let through by resolving the review; every other hold passes only once its cause is gone. */
+    private const ACCEPTABLE = ['duplicate'];
+
+    /**
+     * @param \Closure(): ?InternalPayments $finance aFina Finance, null when it is not installed
+     * @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments, null when not all are read
+     * @param \Closure(Connection, int, int): void|null $taxDocuments queues the tax document of a payment (proforma id, payment id)
+     */
+    public function __construct(
+        private readonly Advances $advances,
+        private readonly PaymentIntents $intents,
+        private readonly ReviewQueue $reviews,
+        private readonly ProformaExporter $proformas,
+        private readonly OrderReader $orders,
+        private readonly ExternalReferenceRepository $references,
+        private readonly Settings $settings,
+        private readonly Clock $clock,
+        private readonly \Closure $finance,
+        private readonly \Closure $financePayments,
+        private readonly ?\Closure $taxDocuments = null,
+    ) {
+    }
+
+    public static function reference(Connection $connection, int $paymentId): string
+    {
+        return self::SOURCE . ':' . $connection->accountKey() . ':payment:' . $paymentId;
+    }
+
+    /** The reference from a Fakturoid payment to the Finance payment its capture made. */
+    public static function captureQuery(Connection $connection, InboundTarget $target, int $paymentId): ReferenceQuery
+    {
+        return new ReferenceQuery(OrderReferences::PROVIDER, 'payment', 'finance_payment', 'fakturoid-payment:' . $paymentId, $connection->id(),
+            $connection->environment(), $target->orderSource, 'capture');
+    }
+
+    /**
+     * @param array<string, mixed> $invoice the proforma as a detail read answered it just now
+     * @return array<string, mixed> what happened, by payment id
+     * @throws FakturoidException from the hold gate's comparison (rate limit, outage): the job retries
+     */
+    public function record(Connection $connection, InboundTarget $target, array $invoice, FakturoidClient $client): array
+    {
+        if ($target->role !== OrderReferences::ROLE_PROFORMA || !is_array($invoice['payments'] ?? null)) {
+            return ['skipped' => 'not_a_proforma_detail'];
+        }
+
+        $currency = is_string($invoice['currency'] ?? null) ? strtoupper($invoice['currency']) : '';
+        $payments = self::payments($invoice['payments'], $currency);
+        $rows = self::keyed($this->advances->forProforma($connection->id(), $target->invoiceId));
+        $receipt = ['proforma_id' => $target->invoiceId, 'captured' => [], 'held' => [], 'reviews' => []];
+        $candidates = array_filter($payments, static fn (array $p) => !isset($rows[$p['id']]) || $rows[$p['id']]->capture_status === Advances::HELD);
+        $context = $candidates === [] ? null : $this->context($connection, $target, $invoice, $client, $currency);
+
+        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $target, $invoice, $currency, $payments, $context, $receipt): array {
+            Locks::hold($db, DocumentSync::lockName($target));
+            $rows = self::keyed($this->advances->forProforma($connection->id(), $target->invoiceId, $db));
+            $classes = $this->classify($connection, $target, $currency, $payments);
+            $terms = $this->terms($connection, $target);
+            $scenario = AdvanceScenario::fromTerms($terms)?->scenario;
+            $finalIssued = ($invoice['status'] ?? null) === 'paid' && (int) ($invoice['related_id'] ?? 0) > 0;
+            $vatPayer = AccountSnapshots::vatPayer($connection);
+            $finance = null;
+            $sum = null;
+            $wake = false;
+
+            foreach ($payments as $payment) {
+                $row = $rows[$payment['id']] ?? null;
+                $status = Advances::statusFor($vatPayer, $scenario, $payment['tax_document_id'], $finalIssued, $row?->status);
+                $common = ['status' => $status, 'tax_document_id' => $payment['tax_document_id'], 'scenario' => $scenario];
+
+                if (in_array($payment['id'], $classes['own'], true)) {
+                    if ($row === null) {
+                        $this->insert($db, $connection, $target, $payment, $currency, $common + ['origin' => Advances::OWN,
+                            'capture_ref' => $this->intents->financePaymentOf($connection->id(), $target->invoiceId, $payment['id']), 'capture_status' => Advances::CAPTURED]);
+                        $receipt['own'][] = $payment['id'];
+                        $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
+                    } else {
+                        $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment) || $wake;
+                    }
+
+                    continue;
+                }
+
+                if ($row !== null && $row->capture_status !== Advances::HELD) {
+                    $changed = hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
+
+                    if ($row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && $row->held_fingerprint !== $changed
+                        && ((int) $row->amount_minor !== $payment['amount_minor'] || substr((string) $row->received_on, 0, 10) !== $payment['paid_on'])) {
+                        // Once per new amount or day: Finance keeps what was captured.
+                        $item = $this->raise($connection, $target, ReviewRequired::PAYMENT_CHANGED, $payment, ['captured_minor' => (int) $row->amount_minor]);
+                        $this->advances->update($db, (int) $row->id, ['held_fingerprint' => $changed, 'hold_review_id' => $item->id]);
+                        $receipt['reviews'][] = $item->code;
+                    }
+
+                    $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment) || $wake;
+
+                    continue;
+                }
+
+                if (!in_array($payment['id'], $classes['foreign'], true)) {
+                    // Pending or ambiguous: perhaps the package's own payment, so never money of its own.
+                    continue;
+                }
+
+                $finance ??= $context === null ? null : $this->financeState($context);
+                $hold = $this->blocker($connection, $currency, $payment, $context, $finance, $sum);
+
+                if ($hold !== null && !$this->accepted($row, $hold, $payment)) {
+                    $outcome = $this->hold($db, $connection, $target, $row, $payment, $currency, $common, $hold);
+
+                    if ($outcome !== self::ACCEPTED) {
+                        $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
+
+                        continue;
+                    }
+
+                    $row = $this->advances->find($connection->id(), $payment['id'], $db);
+                }
+
+                $captured = $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum);
+
+                if (is_string($captured)) {
+                    $receipt['held'][] = $payment['id'];
+
+                    continue;
+                }
+
+                $receipt['captured'][] = $payment['id'];
+                $wake = true;
+                $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
+            }
+
+            foreach ($rows as $id => $row) {
+                if (!isset($payments[$id]) && $row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED) {
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED]);
+                    $receipt['reviews'][] = $this->raise($connection, $target, ReviewRequired::PAYMENT_REMOVED, ['id' => $id, 'amount_minor' => (int) $row->amount_minor,
+                        'paid_on' => substr((string) $row->received_on, 0, 10)], ['finance_payment_id' => $row->capture_ref])->code;
+                }
+            }
+
+            if ($wake) {
+                Parking::wakeKey($db, Subject::of(self::orderSubject($target))->key(), Carbon::now());
+            }
+
+            return array_filter($receipt, static fn ($v) => $v !== []);
+        });
+    }
+
+    /** @return array{source: string, entity_type: string, entity_id: string} */
+    public static function orderSubject(InboundTarget $target): array
+    {
+        return ['source' => $target->orderSource, 'entity_type' => 'order', 'entity_id' => $target->orderLocalId];
+    }
+
+    /**
+     * What is read before the lock (the order port, the hold gate, which may call Fakturoid): the order and why it is
+     * refused, the attribution, the gate.
+     *
+     * @return array<string, mixed>
+     */
+    private function context(Connection $connection, InboundTarget $target, array $invoice, FakturoidClient $client, string $currency): array
+    {
+        $context = ['order' => null, 'refused' => null, 'attribution' => null, 'gate' => null, 'proforma_total' => null];
+        $context['proforma_total'] = $currency === '' ? null : Decimal::minor($invoice['total'] ?? null, $currency);
+        $proformas = array_filter($this->references->reverse(new ExternalIdentity(OrderReferences::PROVIDER, OrderReferences::ENTITY, (string) $target->invoiceId,
+            $connection->id(), $connection->environment())), static fn ($r) => $r->local->role === OrderReferences::ROLE_PROFORMA && $r->local->localType === 'order');
+        $intent = $this->proformas->findRecoverable($target->orderLocalId, $target->orderSource, $connection->id());
+
+        if (count($proformas) !== 1 || $intent === null || $intent->connectionId !== $connection->id()
+            || !is_string($invoice['custom_id'] ?? null) || $invoice['custom_id'] !== $intent->customId) {
+            $context['attribution'] = count($proformas) !== 1 ? 'references' : 'custom_id';
+
+            return $context;
+        }
+
+        try {
+            $snapshot = $this->orders->snapshot($target->orderLocalId);
+
+            if ($snapshot->source !== $target->orderSource) {
+                throw new OrderRefused(OrderRefused::ORDER_NOT_FOUND, 'Another order source answered.');
+            }
+
+            $context['order'] = $snapshot;
+            $this->orders->read($connection, $snapshot->localId);
+        } catch (OrderRefused $e) {
+            $context['refused'] = strtolower($e->errorCode);
+        }
+
+        if ($context['order'] !== null && $context['refused'] === null) {
+            $context['gate'] = $this->proformas->holdFor($connection, $context['order'], $client, $this->orders);
+        }
+
+        return $context;
+    }
+
+    /**
+     * Finance as the capture needs it: the service, and the order's net captured sum in its currency (null when not
+     * all records are read or one is in another currency).
+     *
+     * @return array{service: ?InternalPayments, sum: ?int, total: ?int}
+     */
+    private function financeState(array $context): array
+    {
+        $order = $context['order'];
+        $service = ($this->finance)();
+
+        if ($order === null || $service === null) {
+            return ['service' => $service, 'sum' => null, 'total' => null];
+        }
+
+        $records = ($this->financePayments)($order);
+        $sum = $records === null ? null : 0;
+
+        foreach ($records ?? [] as $record) {
+            if (strtoupper($record->currency) !== strtoupper($order->currency)) {
+                $sum = null;
+
+                break;
+            }
+
+            $sum += max(0, $record->capturedMinor - $record->refundedMinor);
+        }
+
+        $total = $order->total;
+
+        return ['service' => $service, 'sum' => $sum,
+            'total' => strtoupper($total->currency) === strtoupper($order->currency) && $total->amount_minor > 0 ? $total->amount_minor : null];
+    }
+
+    /**
+     * Why the payment cannot be captured now, null when nothing stops it.
+     *
+     * @return array{reason: string, code: string, review_id?: int, details: array<string, mixed>}|null
+     */
+    private function blocker(Connection $connection, string $currency, array $payment, ?array $context, ?array $finance, ?int &$sum): ?array
+    {
+        $hold = static fn (string $reason, array $details = [], string $code = self::PAYMENT_NOT_CAPTURED): array => ['reason' => $reason, 'code' => $code, 'details' => $details];
+        $today = $this->clock->now()->setTimezone(new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')))->format('Y-m-d');
+
+        return match (true) {
+            $context === null || $context['attribution'] !== null => $hold('attribution', ['why' => $context['attribution'] ?? 'unknown']),
+            $payment['amount_minor'] === null || $payment['amount_minor'] <= 0 => $hold('amount_unknown'),
+            $payment['paid_on'] === null || $payment['paid_on'] > $today => $hold('date_invalid'),
+            $context['refused'] !== null => $hold('order_refused', ['order_state' => $context['refused']]),
+            $context['order'] === null => $hold('order_unknown'),
+            $currency === '' || strtoupper($context['order']->currency) !== $currency => $hold('currency_mismatch', ['currency' => $currency]),
+            $context['gate'] !== null => ['reason' => 'proforma_held', 'code' => ReviewRequired::PROFORMA_ORDER_CHANGED, 'review_id' => (int) $context['gate']['review_id'],
+                'details' => ['fields' => $context['gate']['fields']]],
+            $finance === null || $finance['service'] === null => $hold('finance_missing', [], self::FINANCE_MISSING),
+            ($sum ??= $finance['sum']) === null || $finance['total'] === null || $context['proforma_total'] === null => $hold('payments_unknown'),
+            $sum + $payment['amount_minor'] > max($finance['total'], $context['proforma_total']) => $hold('duplicate', ['captured_minor' => $sum,
+                'total_minor' => $finance['total'], 'proforma_total_minor' => $context['proforma_total']], ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT),
+            default => null,
+        };
+    }
+
+    /** Whether a person let this very hold through: resolved its review (only where that may decide it). */
+    private function accepted(?object $row, array $hold, array $payment): bool
+    {
+        return $row !== null && in_array($hold['reason'], self::ACCEPTABLE, true) && $row->accepted_fingerprint !== null
+            && $row->accepted_fingerprint === self::fingerprint($hold, $payment);
+    }
+
+    /**
+     * Holds the payment under its review. A closed review of the same hold is final when dismissed; resolved, it lets
+     * an ACCEPTABLE hold through (answers ACCEPTED) and leaves any other held until its cause is gone.
+     */
+    private function hold(ConnectionInterface $db, Connection $connection, InboundTarget $target, ?object $row, array $payment, string $currency, array $common, array $hold): string
+    {
+        $fingerprint = self::fingerprint($hold, $payment);
+
+        if ($row === null) {
+            $this->insert($db, $connection, $target, $payment, $currency, $common + ['origin' => Advances::BANK, 'capture_status' => Advances::HELD]);
+            $row = $this->advances->find($connection->id(), $payment['id'], $db);
+        }
+
+        $values = $common + ['hold_reason' => $hold['reason'], 'amount_minor' => (int) $payment['amount_minor'], 'received_on' => $payment['paid_on']];
+
+        if ($hold['reason'] === 'proforma_held') {
+            // The proforma's own gate keeps that review and decides when it passes.
+            $this->advances->update($db, (int) $row->id, $values + ['hold_review_id' => $hold['review_id'], 'held_fingerprint' => $fingerprint]);
+
+            return Advances::HELD;
+        }
+
+        $review = $row->hold_review_id === null ? null : $this->reviews->find((int) $row->hold_review_id);
+
+        if ($review !== null && $row->held_fingerprint === $fingerprint) {
+            if ($review->status === ReviewItem::DISMISSED) {
+                $this->advances->update($db, (int) $row->id, $values + ['capture_status' => Advances::NOT_CAPTURED]);
+
+                return Advances::NOT_CAPTURED;
+            }
+
+            if ($review->status === ReviewItem::RESOLVED && in_array($hold['reason'], self::ACCEPTABLE, true)) {
+                $this->advances->update($db, (int) $row->id, ['accepted_fingerprint' => $fingerprint]);
+
+                return self::ACCEPTED;
+            }
+
+            return Advances::HELD;
+        }
+
+        $item = $this->raise($connection, $target, $hold['code'], $payment, ['reason' => $hold['reason']] + $hold['details']);
+        $this->advances->update($db, (int) $row->id, $values + ['hold_review_id' => $item->id, 'held_fingerprint' => $fingerprint]);
+
+        return Advances::HELD;
+    }
+
+    /**
+     * The capture itself, inside the caller's transaction. Answers the Finance payment id, or the hold reason when
+     * Finance refused it (the refusal holds the payment for a person).
+     */
+    private function capture(ConnectionInterface $db, Connection $connection, InboundTarget $target, array $context, ?object $row, array $payment, string $currency,
+        array $common, array $finance, ?int &$sum): string|array
+    {
+        $order = $context['order'];
+        $cumulative = $sum + $payment['amount_minor'];
+        $kind = $cumulative >= min($finance['total'], $context['proforma_total']) ? 'final' : 'deposit';
+        $timezone = new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague'));
+        // Noon of the bank's day (Fakturoid keeps no time); a payment of today is dated now when noon is still ahead,
+        // as Finance refuses events from the future.
+        $noon = (new \DateTimeImmutable($payment['paid_on'] . ' 12:00:00', $timezone))->setTimezone(new \DateTimeZone('UTC'));
+        $now = Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'));
+        $occurred = min($noon, $now)->format('Y-m-d\TH:i:s.v\Z');
+
+        try {
+            // A savepoint: a refused capture must not abort the rest of the pass.
+            $result = $db->transaction(fn () => $finance['service']->capture(new InternalCapture(self::SOURCE, self::reference($connection, $payment['id']),
+                new Money($payment['amount_minor'], $currency), $connection->environment(), $kind, $order->source, $order->localId, self::METHOD, 'order', $occurred)));
+        } catch (FinanceException $e) {
+            $this->hold($db, $connection, $target, $row, $payment, $currency, $common, ['reason' => 'finance_refused', 'code' => self::PAYMENT_NOT_CAPTURED,
+                'details' => ['finance' => substr(preg_replace('~[^A-Za-z0-9 .,:/_-]~', '', $e->getMessage()) ?? '', 0, 120)]]);
+
+            return 'finance_refused';
+        }
+
+        $values = $common + ['origin' => Advances::BANK, 'capture_ref' => $result->paymentId, 'capture_status' => Advances::CAPTURED, 'ledger_kind' => $kind,
+            'hold_reason' => null];
+
+        if ($row === null) {
+            $this->insert($db, $connection, $target, $payment, $currency, $values);
+        } else {
+            $this->advances->update($db, (int) $row->id, $values);
+        }
+
+        $this->references->attach(new ReferenceBinding(self::captureQuery($connection, $target, $payment['id']), (string) $payment['id'],
+            ['finance_payment_id' => $result->paymentId, 'proforma_id' => $target->invoiceId, 'evidence' => 'fakturoid_payment']));
+        $sum = $cumulative;
+
+        return ['finance_payment_id' => $result->paymentId];
+    }
+
+    /** Status and tax document of a row brought up to date; true when a tax document appeared (deliveries may wake). */
+    private function refresh(ConnectionInterface $db, object $row, array $common, Connection $connection, InboundTarget $target, ?string $scenario, array $payment): bool
+    {
+        $documented = $row->tax_document_id === null && $payment['tax_document_id'] !== null;
+        $changes = array_filter($common, static fn ($v, $k) => (string) $row->{$k} !== (string) $v, ARRAY_FILTER_USE_BOTH);
+
+        if ($changes !== []) {
+            $this->advances->update($db, (int) $row->id, $changes);
+        }
+
+        if ($common['status'] === Advances::AWAITING || $common['status'] === Advances::OVERDUE) {
+            $this->queueTaxDocument($connection, $target, $scenario, $common['status'], $payment);
+        }
+
+        return $documented;
+    }
+
+    private function queueTaxDocument(Connection $connection, InboundTarget $target, ?string $scenario, string $status, array $payment): void
+    {
+        if ($this->taxDocuments !== null && $scenario === AdvanceScenario::TAX_DOCUMENT && in_array($status, [Advances::AWAITING, Advances::OVERDUE], true)) {
+            ($this->taxDocuments)($connection, $target->invoiceId, $payment['id']);
+        }
+    }
+
+    private function insert(ConnectionInterface $db, Connection $connection, InboundTarget $target, array $payment, string $currency, array $values): void
+    {
+        $this->advances->insert($db, $values + [
+            'connection_id' => $connection->id(),
+            'environment' => $connection->environment(),
+            'order_local_id' => $target->orderLocalId,
+            'commerce_source' => $target->orderSource,
+            'proforma_id' => $target->invoiceId,
+            'payment_id' => $payment['id'],
+            'amount_minor' => (int) $payment['amount_minor'],
+            'currency' => substr($currency, 0, 3),
+            'received_on' => $payment['paid_on'],
+            'due_on' => $payment['paid_on'] === null ? null : Advances::dueOn($connection, $this->settings, $payment['paid_on']),
+        ]);
+    }
+
+    /** @return array{own: list<int>, foreign: list<int>} */
+    private function classify(Connection $connection, InboundTarget $target, string $currency, array $payments): array
+    {
+        $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+
+        return $this->intents->classify($connection->id(), $target->invoiceId, $currency, array_values($payments), $margin, $this->clock->now());
+    }
+
+    /** @return array<string, mixed> the terms the proforma was issued with (its scenario) */
+    private function terms(Connection $connection, InboundTarget $target): array
+    {
+        $reference = $this->references->find(new ReferenceQuery(OrderReferences::PROVIDER, OrderReferences::ENTITY, 'order', $target->orderLocalId, $connection->id(),
+            $connection->environment(), $target->orderSource, OrderReferences::ROLE_PROFORMA));
+
+        return (array) ($reference?->metadata['proforma'] ?? []);
+    }
+
+    private function raise(Connection $connection, InboundTarget $target, string $code, array $payment, array $details = []): ReviewItem
+    {
+        return $this->reviews->raise($connection->id(), $connection->environment(), $code, 'fakturoid_payment:' . $payment['id'], [
+            'order_local_id' => $target->orderLocalId, 'proforma_id' => $target->invoiceId, 'payment_id' => $payment['id'],
+            'amount_minor' => $payment['amount_minor'], 'paid_on' => $payment['paid_on'],
+        ] + $details);
+    }
+
+    private static function fingerprint(array $hold, array $payment): string
+    {
+        return hash('sha256', (string) json_encode([$hold['reason'], $hold['review_id'] ?? null, $hold['details'], $payment['amount_minor'], $payment['paid_on']]));
+    }
+
+    /**
+     * @param list<mixed> $listed
+     * @return array<int, array{id: int, amount_minor: ?int, paid_on: ?string, created_at: ?string, tax_document_id: ?int}> by id
+     */
+    private static function payments(array $listed, string $currency): array
+    {
+        $out = [];
+
+        foreach ($listed as $payment) {
+            if (!is_array($payment) || (int) ($payment['id'] ?? 0) <= 0) {
+                continue;
+            }
+
+            $out[(int) $payment['id']] = [
+                'id' => (int) $payment['id'],
+                'amount_minor' => $currency === '' ? null : Decimal::minor($payment['amount'] ?? null, $currency),
+                'paid_on' => is_string($payment['paid_on'] ?? null) && preg_match('~^\d{4}-\d{2}-\d{2}$~', $payment['paid_on']) === 1 ? $payment['paid_on'] : null,
+                'created_at' => is_string($payment['created_at'] ?? null) ? $payment['created_at'] : null,
+                'tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null,
+            ];
+        }
+
+        ksort($out);
+
+        return $out;
+    }
+
+    /** @param list<object> $rows @return array<int, object> */
+    private static function keyed(array $rows): array
+    {
+        $out = [];
+
+        foreach ($rows as $row) {
+            $out[(int) $row->payment_id] = $row;
+        }
+
+        return $out;
+    }
+}

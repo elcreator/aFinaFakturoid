@@ -704,9 +704,28 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['followupJob'] = new \Elcreator\aFinaFakturoid\Inbound\FollowupJob($s['repo'], $s['clients'], $s['targets'], $s['orderRefs'], $s['recorder'],
         static fn (\Elcreator\aFina\Connections\Connection $connection, int $id) => $poller['poller']->openDocumentCreated($connection, $id));
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE, $s['followupJob']);
-    $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync']);
+    // FK08: advances, Finance (a real InternalPayments on the suite's database) and the capture of bank payments.
+    $s['advances'] = new \Elcreator\aFinaFakturoid\Advances\Advances();
+    $s['providers'] = new \Elcreator\aFina\Finance\ProviderRegistry();
+    $s['providers']->registerInternalSource(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::SOURCE);
+    $s['finance'] = new \Elcreator\aFina\Finance\Internal\InternalPayments($s['providers'], $s['publisher']);
+    $s['financeOn'] = new \ArrayObject(['on' => true]);
+    $s['paymentQueries'] = new \Elcreator\aFina\Finance\Payments\PaymentQueries();
+    // The order's Finance payments: the suite's records (financeHolder, null = not all read) and what was captured for real.
+    $s['financePayments'] = static function (\Elcreator\aFina\Commerce\OrderSnapshot $order) use ($s): ?array {
+        $held = $s['financeHolder']['finance'];
+
+        return $held === null ? null : [...$held, ...$s['paymentQueries']->forOrder($order->localId, $order->environment, $order->source, null, 500, 0)];
+    };
+    $s['captures'] = new \Elcreator\aFinaFakturoid\Advances\CaptureRecorder($s['advances'], $s['intents'], $s['reviews'], $s['proformas'], $s['reader'], $s['references'],
+        $s['settings'], $s['clock'], static fn () => $s['financeOn']['on'] ? $s['finance'] : null, $s['financePayments'],
+        static fn (\Elcreator\aFina\Connections\Connection $connection, int $proformaId, int $paymentId) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::request($connection, $proformaId, $paymentId)));
+    $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures']);
+    $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
+        $s['inboundQueue'], $s['settings'], $s['clock']);
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::TYPE, $s['taxdocJob']);
     $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
-    $s['poller'] = $poller['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock']);
+    $s['poller'] = $poller['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock'], $s['advances']);
     $s['pollJob'] = new \Elcreator\aFinaFakturoid\Inbound\PollJob($s['repo'], $s['poller']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE, $s['inboundJob']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE, $s['pollJob']);

@@ -93,7 +93,9 @@ return [
         // payer with a Czech account, none (proformas refused) for a VAT payer elsewhere. The shop's accountant confirms it.
         'scenario' => null,
         'final_trigger' => 'on_status',
-        'document_days' => 15,
+        // Days from a payment to its tax document. null: 15 for a Czech account (§28 ZDPH); elsewhere no deadline is
+        // assumed (no alerts) until the shop's accountant sets it.
+        'document_days' => null,
         'alert_days' => 3,
     ],
 
