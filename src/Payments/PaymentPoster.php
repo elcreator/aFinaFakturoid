@@ -68,10 +68,11 @@ final class PaymentPoster
 
     /**
      * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
+     * @param bool $repriced internal: the attempt was just lowered to what is left, and is sent once more under its new key
      * @return array{payment_id: ?int, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post
      * @throws FakturoidException
      */
-    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null): array
+    public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null, bool $repriced = false): array
     {
         $currency = $invoice->currency !== '' ? $invoice->currency : $order->currency;
 
@@ -94,12 +95,10 @@ final class PaymentPoster
             return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
         }
 
-        // The amount of the first attempt stays: it may have been sent, and recovery looks for what was sent.
+        // An attempt that may have landed keeps its amount: recovery looks for what was sent. One about to be sent
+        // (never sent, or proven absent) is lowered to what is left first, in the effect below.
         $amount = $intent->amountMinor;
-        // Refunded in full since: an attempt that is about to be sent (never sent, or proven absent) is not.
-        $refundedAway = $remaining !== null && $capture->financePaymentId !== null
-            && min($capture->money->amount_minor, max(0, $remaining - $this->intents->claimed($capture->financePaymentId, $key))) === 0;
-        $voided = false;
+        $lowered = null;
 
         // The inbound side met the payment first and bound it to this intent.
         if ($intent->paymentId !== null) {
@@ -124,11 +123,15 @@ final class PaymentPoster
         $doubt = null;
         $result = $this->runner->run(
             $request,
-            function (OperationContext $context) use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $refundedAway, &$refused, &$voided): array {
-                if ($refundedAway) {
-                    $voided = true;
+            function (OperationContext $context) use ($client, $connection, $invoice, $body, $amount, $paidOn, $order, $intent, $remaining, $capture, &$refused, &$lowered): array {
+                if ($remaining !== null && $capture->financePaymentId !== null) {
+                    $left = $this->intents->reprice($intent, $remaining, $capture->financePaymentId);
 
-                    throw new OperationNotSentException('The capture was refunded in full before its payment was sent.');
+                    if ($left !== $amount) {
+                        $lowered = $left;
+
+                        throw new OperationNotSentException('The capture was refunded in part or in full before its payment was sent.');
+                    }
                 }
 
                 try {
@@ -183,10 +186,13 @@ final class PaymentPoster
             return $this->finish($connection, $capture, $id, (bool) ($result->result['adopted'] ?? false));
         }
 
-        if ($voided) {
-            $this->intents->void($intent);
-
+        if ($lowered === 0) {
             return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
+        }
+
+        // Lowered: another amount is another request, under its own key; the old one keeps its history.
+        if ($lowered !== null && !$repriced) {
+            return $this->post($connection, $order, $invoice, $capture, $client, $remaining, true);
         }
 
         if ($refused !== null && $result->state === OperationState::PENDING) {

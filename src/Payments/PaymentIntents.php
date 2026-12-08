@@ -78,7 +78,7 @@ final class PaymentIntents
             if ($remaining !== null && $financePaymentId !== null) {
                 // Without it two first captures of a payment both see no claims (no row to lock yet).
                 Locks::hold($db, self::lockName($financePaymentId));
-                $amountMinor = min($existing->amountMinor ?? $amountMinor, max(0, $remaining - $this->claimed($financePaymentId, $operationKey, true)));
+                $amountMinor = min($existing->amountMinor ?? $amountMinor, max(0, $remaining - $this->claimed($financePaymentId, $operationKey)));
             }
 
             // A refused attempt sent nothing: it is retried at what is left now, or voided when nothing is.
@@ -108,12 +108,33 @@ final class PaymentIntents
         return 'afinafakturoid:finance-payment:' . $financePaymentId;
     }
 
-    /** What the other captures' intents of a Finance payment hold, pending or posted, in every connection. */
-    public function claimed(string $financePaymentId, string $exceptKey, bool $lock = false): int
+    /**
+     * What the other captures' intents of a Finance payment hold, pending or posted, in every connection. A plain
+     * read: the named lock of the payment serialises claims (PostgreSQL locks no rows of an aggregate).
+     */
+    public function claimed(string $financePaymentId, string $exceptKey): int
     {
         return (int) $this->db()->table(self::TABLE)->where('finance_payment_id', $financePaymentId)
-            ->where('operation_key', '!=', $exceptKey)->when($lock, static fn ($q) => $q->lockForUpdate())
-            ->whereIn('status', [self::PENDING, self::POSTED])->sum('amount_minor');
+            ->where('operation_key', '!=', $exceptKey)->whereIn('status', [self::PENDING, self::POSTED])->sum('amount_minor');
+    }
+
+    /**
+     * For a pending attempt known not to have landed, about to be sent: lowers it under the lock to what is left of
+     * its Finance payment, voiding it when nothing is. Answers the amount to send (0: voided).
+     */
+    public function reprice(PaymentIntent $intent, int $remaining, string $financePaymentId): int
+    {
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($intent, $remaining, $financePaymentId): int {
+            Locks::hold($db, self::lockName($financePaymentId));
+            $amount = min($intent->amountMinor, max(0, $remaining - $this->claimed($financePaymentId, $intent->operationKey)));
+
+            if ($amount !== $intent->amountMinor) {
+                $db->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->whereNull('payment_id')->update($amount > 0
+                    ? ['amount_minor' => $amount, 'updated_at' => Carbon::now()] : ['status' => self::VOID, 'updated_at' => Carbon::now()]);
+            }
+
+            return $amount;
+        });
     }
 
     /** A pending intent proven never sent, whose capture is refunded in full now. */

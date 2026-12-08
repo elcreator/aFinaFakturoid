@@ -91,6 +91,48 @@ it('sends a refused payment retried at another amount under an operation key car
         ->and(DB::table('afina_operations')->where('scope', 'fakturoid.payment.write')->pluck('idempotency_key')->all())->toBe([$key . '/amount-4050']);
 });
 
+it('reads the claimed sum without a row lock, which PostgreSQL refuses on an aggregate', function () {
+    DB::enableQueryLog();
+    $this->s['intents']->claim($this->s['connection'], 501, 5000, 5000, '0192a4f0-7c1e-7d3a-9b1e-0000000000f6', 'CZK', '2026-12-08', 'a', 'key-a');
+    $sums = array_values(array_filter(DB::getQueryLog(), fn (array $q) => str_contains(strtolower($q['query']), 'sum(')));
+    DB::disableQueryLog();
+
+    expect($sums)->toHaveCount(1)
+        ->and(strtolower($sums[0]['query']))->not->toContain('for update');
+});
+
+it('lowers an attempt never sent to what is left after a refund, under a new key', function () {
+    $receipt = ($this->issue)();
+    $finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000f5';
+    $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');
+    // The intent was stored, then the process stopped before sending; a refund followed.
+    $this->s['intents']->claim($this->s['connection'], $receipt['invoice_id'], 5000, 5000, $finance, 'CZK', '2026-12-08', 'fact-1', $key);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(5000, $finance, refunded: 3000)];
+
+    $outcome = ($this->deliver)(['factId' => 'fact-1', 'amount' => 5000, 'entityId' => $finance]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(array_map(fn ($p) => (string) $p['amount'], ($this->invoice)()['payments']))->toBe(['20'])
+        ->and(DB::table('afina_operations')->where('scope', 'fakturoid.payment.write')->pluck('idempotency_key')->all())
+        ->toEqualCanonicalizing([$key . '/amount-5000', $key . '/amount-2000'])
+        ->and(($this->intents)())->toBe([['fact-1', 'posted', $outcome->receipt['payment_id']]]);
+});
+
+it('recovers an attempt that may have landed at its original amount despite a later refund', function () {
+    ($this->issue)();
+    $finance = '0192a4f0-7c1e-7d3a-9b1e-0000000000f4';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(5000, $finance)];
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 5000, 'entityId' => $finance]);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(5000, $finance, refunded: 3000)];
+    fakturoidTravel($this->fake, 400);
+    $found = ($this->deliver)(['factId' => 'fact-1', 'amount' => 5000, 'entityId' => $finance]);
+
+    expect($found->receipt)->toMatchArray(['payment_adopted' => true])
+        ->and(array_map(fn ($p) => (string) $p['amount'], ($this->invoice)()['payments']))->toBe(['50']);
+});
+
 it('records the intent before sending: after a crash between the two, the next delivery sends exactly one payment', function () {
     $receipt = ($this->issue)();
     $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');

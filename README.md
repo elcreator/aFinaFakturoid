@@ -328,8 +328,9 @@ only by its members, and a view without `allocations`, or with an allocation mis
 - **Payments.** Each capture becomes one Fakturoid payment: the amount allocated to the order, at most what is left
   of its Finance payment (captured less refunded, less what its other captures already claimed). A capture with
   nothing left posts nothing (receipt `payment_skipped: refunded`); captures of one Finance payment, in any connection,
-  are claimed one at a time under a named lock (`fakturoid_locks`), and a refused attempt is retried at what is
-  left (as a new operation when the amount changes) or voided; a refund after posting is left to a later release (FK09). The amount of the first attempt is kept for retries and recovery: a capture with an attempt on
+  are claimed one at a time under a named lock (`fakturoid_locks`), and an attempt known not to have been sent
+  (refused, never sent, or proven absent) is lowered to what is left first (as a new operation when the amount
+  changes) or voided; a refund after posting is left to a later release (FK09). The amount of the first attempt is kept for retries and recovery: a capture with an attempt on
   record is always looked up first, and an attempt proven never sent whose capture is refunded in full by then is
   voided instead of sent; `paid_on` the capture's date in `fakturoid.timezone`,
   `send_thank_you_email` from `payments.thank_you_email`. The payment intent
