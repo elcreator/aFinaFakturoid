@@ -361,6 +361,51 @@ it('seeds in one pass when Fakturoid ignores the status filter, keeping only uns
         ->and(($this->cursor)()['seeded_at'])->toBe('2026-12-08T10:00:00+00:00');
 });
 
+it('finds a settled document deleted in Fakturoid on a later daily pass', function () {
+    $receipt = ($this->issue)();
+    $this->fake->merchant()->pay($receipt['invoice_id']);
+    $this->s['poller']->run($this->connection);
+    $paid = $this->s['states']->find($this->connection->id(), $receipt['invoice_id'])['status'];
+    $this->fake->merchant()->remove($receipt['invoice_id']);
+    fakturoidTravel($this->fake, 86400 + 60);
+
+    $daily = $this->s['poller']->run($this->connection);
+    fakturoidWork($this->s);
+    $review = ($this->s['reviews']->open($this->connection->id()))[0] ?? null;
+
+    expect($paid)->toBe('paid')
+        ->and($daily['queued'])->toBe([$receipt['invoice_id']])
+        ->and($this->s['states']->find($this->connection->id(), $receipt['invoice_id'])['status'])->toBe('removed')
+        ->and($review?->code)->toBe(\Elcreator\aFinaFakturoid\Exceptions\ReviewRequired::DOCUMENT_CHANGED_AFTER_ISSUE)
+        ->and($review?->details)->toMatchArray(['invoice_id' => $receipt['invoice_id'], 'removed' => true]);
+});
+
+it('moves updated_since to the start of a scan, so a row updated onto a page already read is found next time', function () {
+    $receipt = ($this->issue)();
+    $subject = fakturoidSubject($this->fake);
+    $last = null;
+
+    for ($i = 0; $i < Poller::PAGES_PER_RUN * Poller::PAGE_SIZE + 3; $i++) {
+        $last = $this->s['client']->post('invoices.json', fakturoidInvoiceBody($subject))->data['id'];
+    }
+
+    $this->s['poller']->run($this->connection);
+    // Our invoice (page 1, read) changes, then one on the last page, after more than the overlap.
+    fakturoidTravel($this->fake, 600);
+    $this->fake->merchant()->send($receipt['invoice_id']);
+    fakturoidTravel($this->fake, 600);
+    $this->fake->merchant()->edit($last, ['note' => 'later']);
+    $second = $this->s['poller']->run($this->connection);
+    $since = ($this->cursor)()['updated_since'];
+    $this->s['checkpoints']->locked(Poller::scope($this->connection), fn ($c) => ['scan' => ['since' => $since, 'page' => 1, 'started' => '2026-12-08T10:20:00+00:00', 'reconcile' => false]] + $c->cursor);
+    $third = $this->s['poller']->run($this->connection);
+
+    expect($second['synced'])->not->toContain($receipt['invoice_id'])
+        ->and($since)->toBe('2026-12-08T10:00:00+00:00')
+        ->and($third['synced'])->toContain($receipt['invoice_id'])
+        ->and($this->s['states']->find($this->connection->id(), $receipt['invoice_id'])['status'])->toBe('sent');
+});
+
 it('reads every page of paid events sharing one time over successive runs, from the page it stopped at', function () {
     $receipt = ($this->issue)();
     $count = (Poller::PAGES_PER_RUN + 1) * Poller::PAGE_SIZE + 5;

@@ -30,10 +30,12 @@ use Elcreator\aFinaFakturoid\Support\Clock;
  *    without the invoice they are about, open proformas of the package, a scan left unfinished, or the daily
  *    reconcile. Documents of the package are synced from the index rows (DocumentSync); rows without `payments`
  *    get the job instead. At most PAGES_PER_RUN pages a run; the next tick goes on from the page it stopped at.
- *    The daily reconcile also queues the job for open documents of the package (RECONCILE_BATCH).
+ *    The daily reconcile also queues the job for open documents of the package (RECONCILE_BATCH), and for a few
+ *    settled ones (SETTLED_BATCH), whose deletion the index cannot show. A complete scan moves `updated_since` to
+ *    the time the scan began, so a row updated meanwhile onto a page already read is found by the next one.
  *
- * The cursor (`afinafakturoid/<connection>/poll`, `invoices`) holds Fakturoid's own times, never local ones, and
- * moves only after the jobs and syncs it stands for are committed; a run that finds the revision moved meanwhile
+ * The cursor (`afinafakturoid/<connection>/poll`, `invoices`) holds Fakturoid's own times, but for the start of a
+ * scan, and moves only after the jobs and syncs it stands for are committed; a run that finds the revision moved meanwhile
  * leaves it alone. No database lock is held across a request. `next_at` sets the pace: the quota's interval while
  * the package has open proformas and no webhook, else once a day; FAILURE_MINUTES after a failed run; a minute
  * while pages wait. openDocumentCreated() pulls it forward when a document to watch is issued.
@@ -55,6 +57,9 @@ final class Poller
 
     /** Open documents read again by the daily reconcile, the longest unsynced first. */
     public const RECONCILE_BATCH = 20;
+
+    /** Settled documents read again by the daily reconcile, to find one deleted in Fakturoid; the longest unchecked first. */
+    public const SETTLED_BATCH = 5;
 
     /** Statuses of the documents the seed looks for: those still waiting for a payment. */
     public const SEED_STATUSES = ['open', 'sent', 'overdue'];
@@ -261,9 +266,8 @@ final class Poller
     {
         $now = $this->clock->now();
         $scan = is_array($cursor['scan']) ? $cursor['scan']
-            : ['since' => $cursor['updated_since'], 'page' => 1, 'max' => $cursor['updated_since'], 'reconcile' => self::time($cursor['reconciled_at']) === null || self::time($cursor['reconciled_at']) <= $now->modify('-1 day')];
+            : ['since' => $cursor['updated_since'], 'page' => 1, 'started' => self::format($now), 'reconcile' => self::time($cursor['reconciled_at']) === null || self::time($cursor['reconciled_at']) <= $now->modify('-1 day')];
         $since = self::time($scan['since']) ?? $now;
-        $max = self::time($scan['max']) ?? $since;
 
         for ($i = 0; $i < self::PAGES_PER_RUN; $i++) {
             $rows = $client->get('invoices.json', ['updated_since' => self::format($since->modify('-' . self::OVERLAP_SECONDS . ' seconds')), 'page' => (int) $scan['page']])->data;
@@ -272,8 +276,6 @@ final class Poller
             $targets = $this->targets->many($connection, array_map(static fn (array $r) => (int) ($r['id'] ?? 0), $rows));
 
             foreach ($rows as $row) {
-                $at = self::time($row['updated_at'] ?? null);
-                $max = $at !== null && $at > $max ? $at : $max;
                 $target = $targets[(int) ($row['id'] ?? 0)] ?? null;
 
                 if ($target === null) {
@@ -292,12 +294,13 @@ final class Poller
             }
 
             if (count($rows) < self::PAGE_SIZE) {
-                $cursor['updated_since'] = self::format($max);
+                // Not the newest updated_at seen: pages shift while they are read. Requests take the overlap off.
+                $cursor['updated_since'] = self::format(max($since, self::time($scan['started'] ?? null) ?? $since));
                 $cursor['scan'] = null;
 
                 if ($scan['reconcile']) {
                     // What the index cannot show (a payment that left updated_at alone) is read from each open document.
-                    foreach ($this->states->open($connection->id(), self::RECONCILE_BATCH) as $invoiceId) {
+                    foreach ([...$this->states->open($connection->id(), self::RECONCILE_BATCH), ...$this->states->checkSettled($connection->id(), self::SETTLED_BATCH)] as $invoiceId) {
                         if (!in_array($invoiceId, $receipt['synced'], true) && !in_array($invoiceId, $receipt['queued'], true)) {
                             $this->queue->enqueue($connection, $invoiceId);
                             $receipt['queued'][] = $invoiceId;
@@ -313,7 +316,7 @@ final class Poller
             $scan['page'] = (int) $scan['page'] + 1;
         }
 
-        $cursor['scan'] = ['max' => self::format($max)] + $scan;
+        $cursor['scan'] = $scan;
 
         return $cursor;
     }

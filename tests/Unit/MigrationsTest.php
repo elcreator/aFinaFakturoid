@@ -95,7 +95,7 @@ it('creates the document sync table without buyer data, harmlessly twice and rev
 
     expect($columns)->toEqualCanonicalizing([
         'id', 'connection_id', 'environment', 'invoice_id', 'role', 'order_source', 'order_local_id', 'document_id', 'status', 'content_hash',
-        'paid_on', 'sent_at', 'cancelled_at', 'payments', 'remote_updated_at', 'synced_at', 'created_at', 'updated_at',
+        'paid_on', 'sent_at', 'cancelled_at', 'payments', 'remote_updated_at', 'synced_at', 'checked_at', 'created_at', 'updated_at',
     ])->and(Schema::hasTable('fakturoid_documents'))->toBeFalse();
 });
 

@@ -81,6 +81,24 @@ final class DocumentStates
             ->orderBy('synced_at')->orderBy('id')->limit($limit)->pluck('invoice_id')->map(static fn ($id) => (int) $id)->all();
     }
 
+    /**
+     * Settled documents (not `removed`) whose existence was checked longest ago, marked checked now: a deletion in
+     * Fakturoid takes them out of the index, so only reading each again finds it.
+     *
+     * @return list<int> invoice ids
+     */
+    public function checkSettled(string $connectionId, int $limit): array
+    {
+        $ids = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->whereIn('status', array_diff(self::SETTLED, ['removed']))
+            ->orderByRaw('checked_at is not null')->orderBy('checked_at')->orderBy('id')->limit($limit)->pluck('invoice_id')->map(static fn ($id) => (int) $id)->all();
+
+        if ($ids !== []) {
+            $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->whereIn('invoice_id', $ids)->update(['checked_at' => Carbon::now()]);
+        }
+
+        return $ids;
+    }
+
     private function db(): ConnectionInterface
     {
         return DB::connection($this->db);

@@ -77,7 +77,7 @@ All notable changes to this package are recorded here. The format follows
   (token in the `Authorization` header, compared in constant time; `Idempotency-Key` as the event id; refusals
   fire `aFinaFakturoid.WebhookRejected`); `fakturoid:webhooks:install` and `fakturoid:webhooks:rotate`; the job
   `fakturoid.inbound` (one per document, deduplicated `doc:<invoice id>`) that reads the document again and syncs
-  it; the poller `fakturoid.poll` with a checkpoint of Fakturoid's own times (`events/paid.json`, then the invoice
+  it; the poller `fakturoid.poll` with a checkpoint of Fakturoid's times (`events/paid.json`, then the invoice
   index only when needed, paced by the quota while proformas wait, else daily) and the tick `fakturoid:poll` every
   minute. K44 gets delivery `sent` and lifecycle `cancelled` with Fakturoid's times; a changed, deleted or
   un-cancelled issued invoice is the review `DOCUMENT_CHANGED_AFTER_ISSUE`; payments are sorted by rule 3 (own,

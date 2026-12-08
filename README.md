@@ -373,7 +373,7 @@ nothing twice. Documents the package did not issue are acknowledged and ignored.
   documents the package issued before polling began (the index of open, sent and overdue documents), so the daily
   reconcile covers those too. A snapshot older than the one already applied is ignored. The
   pace is a share of the quota (`poll.budget_share`, never below `poll.min_minutes`) while proformas wait and no
-  webhook is installed; otherwise once a day, when the reconcile also reads up to 20 open documents again. After
+  webhook is installed; otherwise once a day, when the reconcile also reads up to 20 open documents again, and 5 settled ones, to find a document deleted there. After
   a failed run it waits 15 minutes. `fakturoid:poll <connection> --now` polls at once. A connection the hosted
   service polls is left alone, and a disabled package polls nothing and accepts no webhook.
 - **Webhooks** (paid plans) are faster: `php artisan fakturoid:webhooks:install <connection> [--url=https://shop.example]`

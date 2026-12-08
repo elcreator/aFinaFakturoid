@@ -31,6 +31,7 @@ return new class () extends Migration {
                 $table->text('payments')->nullable();
                 $table->string('remote_updated_at', 40)->nullable();
                 $table->timestamp('synced_at')->nullable();
+                $table->timestamp('checked_at')->nullable();
                 $table->timestamps();
 
                 $table->unique(['connection_id', 'invoice_id']);
