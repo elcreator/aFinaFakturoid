@@ -999,6 +999,57 @@ it('holds a referenced proforma of an order cancelled since, from an order event
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([]);
 });
 
+it('retries the gate on an error that may pass, and neither holds the proforma nor raises a review for it', function () {
+    ($this->setUp)(['items' => ['mode' => 'sku', 'require_inventory' => true]]);
+    $connection = $this->s['connection'];
+    $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', 'invoicing', 'live', $this->slug, $connection->status(),
+        ['plan' => \Elcreator\aFinaFakturoid\Account\Plans::NA_MAXIMUM] + $connection->config(), $connection->configRevision()));
+    $this->s['connection'] = $this->s['repo']->find('fakturoid', $this->slug, 'live');
+    $this->fake->setInventory($this->slug, [['id' => 1, 'sku' => 'FLT-100', 'name' => 'Water filter']]);
+    ($this->issue)();
+    $this->fake->inject(Fault::rateLimited(120), 'GET', "accounts/{$this->slug}/inventory_items.json", 5);
+
+    $error = fakturoidCatch(fn () => ($this->issue)());
+    $intent = DB::table(IssueIntents::TABLE)->first();
+
+    expect($error)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\FakturoidException::class)
+        ->and($error->retryable())->toBeTrue()
+        ->and(($this->reviews)())->toBe([])
+        ->and($intent->held_fingerprint)->toBeNull()
+        ->and($intent->hold_review_id)->toBeNull();
+});
+
+it('compares a new buyer without looking the contact up or creating it in Fakturoid', function () {
+    ($this->issue)();
+    $writes = count($this->fake->writes());
+    $gets = count($this->fake->calls('GET', "accounts/{$this->slug}/subjects*"));
+    $buyer = ['customerId' => '77', 'customer' => fakturoidCustomer(['name' => 'Petr Other', 'email' => 'petr@example.test'])];
+
+    $receipt = ($this->issue)($buyer);
+    $parked = ($this->pay)(['amount' => 12100]);
+
+    expect($receipt['held'])->toContain('buyer')
+        ->and($parked->code)->toBe(WaitingFor::AWAITING_REVIEW)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(count($this->fake->calls('GET', "accounts/{$this->slug}/subjects*")))->toBe($gets);
+});
+
+it('records the K44 document of a referenced proforma from the capture when the process stopped before it, and posts the payment', function () {
+    $order = ($this->order)();
+    $proforma = ($this->issue)();
+    $metadata = $this->s['orderRefs']->proforma($this->s['connection'], $order)->metadata;
+    unset($metadata['document_id']);
+    DB::table('afina_external_refs')->where('role', OrderReferences::ROLE_PROFORMA)->update(['metadata' => json_encode($metadata)]);
+
+    $outcome = ($this->pay)(['amount' => 12100]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['proforma_id' => $proforma['proforma_id'], 'document_id' => $proforma['document_id']])
+        ->and($this->s['orderRefs']->documentId($this->s['connection'], $order, OrderReferences::ROLE_PROFORMA))->toBe($proforma['document_id'])
+        ->and(($this->reviews)(ReviewRequired::LEGAL_DOCUMENT_MISSING))->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toHaveCount(1);
+});
+
 // ---- Follow-up documents (spec §11.3) ------------------------------------------------------------------------------
 
 it('records in K44 the tax document Fakturoid issues for the payment of a tax_document proforma, once the proforma is synced', function () {
@@ -1053,4 +1104,55 @@ it('records the paid final invoice of a final_on_payment proforma as the order\'
         ->and($this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder())?->id)->toBe($final)
         ->and($again['invoice_id'])->toBe($final)
         ->and(($this->posts)())->toBe(1);
+});
+
+it('records the follow-up tax document from Fakturoid\'s webhook for the proforma\'s payment, with no job queued by hand', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $this->s['webhooks']->install($this->s['connection'], 'https://shop.example/afina/webhooks/' . $this->s['connection']->publicId());
+    $receipt = ($this->issue)();
+    fakturoidPump($this->fake, $this->s);
+    fakturoidWork($this->s);
+    ($this->pay)(['amount' => 12100]);
+    $tax = $this->fake->record('invoices', $receipt['proforma_id'])['payments'][0]['tax_document_id'];
+
+    fakturoidPump($this->fake, $this->s);
+    fakturoidWork($this->s);
+
+    expect($this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $tax)?->kind)->toBe(LegalDocument::TAX_INVOICE)
+        ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE)->value('status'))->toBe('succeeded');
+});
+
+it('records the paid final invoice from the poller\'s run, with no job queued by hand', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date'], 'advance' => ['scenario' => 'final_on_payment']]);
+    $receipt = ($this->issue)();
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidTravel($this->fake, 600);
+    ($this->pay)(['amount' => 12100]);
+    $final = $this->fake->record('invoices', $receipt['proforma_id'])['related_id'];
+
+    fakturoidTravel($this->fake, 86400);
+    $this->s['poller']->run($this->s['connection']);
+    fakturoidWork($this->s);
+
+    expect($final)->toBeInt()
+        ->and($this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $final)?->kind)->toBe(LegalDocument::INVOICE)
+        ->and($this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder())?->id)->toBe($final);
+});
+
+it('records no follow-up document while the package is disabled', function () {
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $receipt = ($this->issue)();
+    ($this->pay)(['amount' => 12100]);
+    $tax = $this->fake->record('invoices', $receipt['proforma_id'])['payments'][0]['tax_document_id'];
+    $s = fakturoidInbound($this->fake, ['enabled' => false, 'invoice' => ['taxable_date' => 'issue_date']]);
+    $target = $s['targets']->find($s['connection'], $receipt['proforma_id']);
+    $calls = count($this->fake->calls());
+
+    $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::request($target, $tax));
+    fakturoidWork($s);
+    $job = DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE)->first();
+
+    expect(json_decode((string) $job->result, true))->toMatchArray(['skipped' => 'disabled'])
+        ->and($s['queries']->findByExternal('fakturoid', $s['connection']->id(), 'live', (string) $tax))->toBeNull()
+        ->and(count($this->fake->calls()))->toBe($calls);
 });

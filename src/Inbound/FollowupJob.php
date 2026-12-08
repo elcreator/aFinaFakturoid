@@ -69,6 +69,10 @@ final class FollowupJob implements JobHandlerInterface
         $proformaId = (int) ($request->payload['proforma_id'] ?? 0);
         $documentId = (int) ($request->payload['document_id'] ?? 0);
 
+        if (!(bool) $this->clients->settings()->get(null, 'enabled', true)) {
+            return JobOutcome::succeeded(['document_id' => $documentId, 'skipped' => 'disabled']);
+        }
+
         try {
             $connection = $this->connections->get((string) ($request->payload['connection_id'] ?? $request->context->connectionId));
         } catch (ConnectionException) {

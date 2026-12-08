@@ -147,3 +147,29 @@ it('takes captures that carry a gateway connection id, and acknowledges a paymen
         ->toBe([['skipped' => 'no_order']])
         ->and($this->fake->records('invoices'))->toHaveCount(1);
 });
+
+it('parks the capture of a held proforma in the worker and posts it on the next run once the review is closed', function () {
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $this->s['orders']->put(fakturoidOrder(['total' => 12100])), $this->s['client'], 'manual', 'console'));
+    fakturoidTravel($this->fake, 400);
+    $changed = $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'lines' => [fakturoidLine(['name' => 'Water filter, large'])]]));
+    $held = $this->s['proformas']->issue($this->s['connection'], $changed, $this->s['client'], 'manual', 'console');
+    $this->consumers->register($this->s['subscriptions'], $this->config, $this->s['connections']->all());
+    $minimiser = Minimiser::fromConfig((array) $this->config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new DeliveryWorker($this->s['subscriptions'], new EventStore(), Backoff::fromConfig([]), new Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+
+    $this->s['publisher']->publish(PaymentEvents::captured('afina', '0192a4f0-7c1e-7d3a-9b1e-00000000aaaa', '2026-12-08T09:30:00.000Z', new Money(12100, 'CZK'), 'final', 'card',
+        'ch_1', 'live', [new PaymentAllocation('shop', '1001', 12100)], [], 'card', 'fact-1', [], false, ['captured_at' => '2026-12-08T09:30:00.000Z']));
+    $worker();
+    $parked = DB::table('afina_deliveries')->value('status');
+    $this->s['reviews']->resolve($this->s['reviews']->open($this->s['connection']->id())[0]->id, 'manager:7', 'Checked: same goods');
+    $worker();
+    $proforma = $this->fake->record('invoices', $held['proforma_id']);
+
+    expect($held['held'])->toBe(['payload'])
+        ->and($parked)->toBe('parked')
+        ->and(DB::table('afina_deliveries')->value('status'))->toBe('succeeded')
+        ->and($proforma['payments'])->toHaveCount(1)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))->toBe([]);
+});

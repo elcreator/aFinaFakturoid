@@ -414,7 +414,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   fails). A difference is kept on the intent with the review `PROFORMA_ORDER_CHANGED` (field names and codes only):
   the proforma is still recorded as issued, but no payment is posted on it until the review is closed. A review
   closed on that difference accepts it; a later, different one raises a new review, and a hold whose review is open
-  stays even when the order goes back to an accepted state.
+  stays even when the order goes back to an accepted state. The gate writes nothing to Fakturoid and looks no contact
+  up; an error that may pass (rate limit, outage) is retried, never taken for a difference. A settings change that
+  alters the rebuilt payload (such as `proforma.due_days`) holds open proformas too.
 - **Payload hook.** A listener of the payload event cannot change the follow-up document of a proforma (the resolved
   one is sent), its variable symbol, `custom_id`, `subject_id`, `document_type`, or the payment method of a proforma
   or an invoice (`PAYLOAD_HOOK_INVALID`).

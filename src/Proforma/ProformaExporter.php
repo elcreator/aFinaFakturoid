@@ -249,9 +249,14 @@ final class ProformaExporter
 
             $issued = $this->references->issuedProforma($connection, $order) ?? throw new \LogicException('The recovered proforma has no reference.');
             $intent = $this->intents->reload($intent);
+            $diff = $this->differences($connection, $order, $client, $intent, $state, $gone === null);
+        } else {
+            // Recorded first (a crash between the reference and K44 left it out), through the same gate.
+            $diff = $this->differences($connection, $order, $client, $intent, $state, $gone === null);
+            $this->settle($connection, $order, $client, $issued, $intent, $diff, $gone !== null);
         }
 
-        $hold = $this->gate($connection, $order, $issued, $intent, $this->differences($connection, $order, $client, $intent, $state, $gone === null));
+        $hold = $this->gate($connection, $order, $issued, $intent, $diff);
 
         if ($hold !== null) {
             throw self::awaitingReview($order, $hold['review_id'], "The proforma of order {$order->localId} is held (" . implode(', ', $hold['fields'])
@@ -358,8 +363,10 @@ final class ProformaExporter
             return $this->settle($connection, $order, $client, $proforma, $intent, $diff, $gone);
         }
 
-        if ($diff['fields'] === [] && !$lookupOnly && isset($diff['draft'], $diff['match'])) {
-            $proforma = $this->send($connection, $order, $client, $intent, $diff['draft'], $diff['match'], (array) $diff['claim']);
+        if ($diff['fields'] === [] && !$lookupOnly && $diff['claim'] !== null) {
+            // The same payload with the buyer's real contact (the comparison built it without one).
+            [$draft, $match, $claim] = $this->rebuild($connection, $order, $client, $intent, false);
+            $proforma = $this->send($connection, $order, $client, $intent, $draft, $match, $claim);
 
             return $this->settle($connection, $order, $client, $proforma, $this->intents->reload($intent), $diff);
         }
@@ -443,7 +450,11 @@ final class ProformaExporter
             return $open && $intent->held() ? ['fields' => $intent->changedFields, 'review_id' => $review->id] : null;
         }
 
-        if ($review !== null && !$open && $fingerprint === $intent->heldFingerprint) {
+        if ($review !== null && $fingerprint === $intent->heldFingerprint) {
+            if ($open) {
+                return ['fields' => $intent->changedFields, 'review_id' => $review->id];
+            }
+
             $this->intents->accept($intent, $fingerprint);
 
             return null;
@@ -458,10 +469,11 @@ final class ProformaExporter
     /**
      * How the order now differs from what the intent stored: `$state` (how the order stops a proforma now), then,
      * rebuilt with the stored date, symbol and scenario, the fields of the payload, the buyer and the payment
-     * method; a build that fails is `unbuildable` with its code only.
+     * method; a build that fails is `unbuildable` with its code only. Side-effect free: no contact is looked up or
+     * created. An error that may pass (rate limit, outage) is thrown, never taken for a difference.
      *
      * @param list<string> $state
-     * @return array{fields: list<string>, code: ?string, claim: ?array<string, mixed>, draft?: InvoiceDraft, match?: SubjectMatch}
+     * @return array{fields: list<string>, code: ?string, claim: ?array<string, mixed>}
      */
     private function differences(Connection $connection, OrderSnapshot $order, FakturoidClient $client, ?IssueIntent $intent, array $state, bool $build = true): array
     {
@@ -472,16 +484,32 @@ final class ProformaExporter
         }
 
         try {
-            $scenario = AdvanceScenario::fromTerms($intent->terms) ?? AdvanceScenario::resolve($connection, $this->settings);
-            $builtAt = is_string($intent->terms['built_at'] ?? null) ? new \DateTimeImmutable($intent->terms['built_at']) : $this->clock->now();
-            $mode = (string) ($intent->terms['variable_symbol_mode'] ?? VariableSymbol::mode($connection, $this->settings));
-            [$draft, $match, $claim] = $this->prepare($connection, $order, $client, $intent, $intent->variableSymbol, $scenario, $mode, $builtAt);
+            $claim = $this->rebuild($connection, $order, $client, $intent, true)[2];
         } catch (FakturoidException $e) {
+            if ($e->retryable() || $e instanceof InDoubt) {
+                throw $e;
+            }
+
             // The error code only: a message may carry what the order holds.
             return ['fields' => [...$state, 'unbuildable'], 'code' => $e->errorCode, 'claim' => null];
         }
 
-        return ['fields' => [...$state, ...self::changes($intent, $claim)], 'code' => null, 'claim' => $claim, 'draft' => $draft, 'match' => $match];
+        return ['fields' => [...$state, ...self::changes($intent, $claim)], 'code' => null, 'claim' => $claim];
+    }
+
+    /**
+     * The order built as the intent's last attempt was: its date, variable symbol and mode, and scenario.
+     *
+     * @param bool $offline without the buyer's contact (SubjectResolver::offline()), for a comparison only
+     * @return array{InvoiceDraft, SubjectMatch, array<string, mixed>}
+     */
+    private function rebuild(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, bool $offline): array
+    {
+        $scenario = AdvanceScenario::fromTerms($intent->terms) ?? AdvanceScenario::resolve($connection, $this->settings);
+        $builtAt = is_string($intent->terms['built_at'] ?? null) ? new \DateTimeImmutable($intent->terms['built_at']) : $this->clock->now();
+        $mode = (string) ($intent->terms['variable_symbol_mode'] ?? VariableSymbol::mode($connection, $this->settings));
+
+        return $this->prepare($connection, $order, $client, $intent, $intent->variableSymbol, $scenario, $mode, $builtAt, $offline ? $this->subjects->offline($connection, $order) : null);
     }
 
     /**
@@ -628,9 +656,9 @@ final class ProformaExporter
      * @return array{InvoiceDraft, SubjectMatch, array<string, mixed>}
      */
     private function prepare(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, ?string $symbol, AdvanceScenario $scenario,
-        string $mode, \DateTimeImmutable $now): array
+        string $mode, \DateTimeImmutable $now, ?SubjectMatch $match = null): array
     {
-        $match = $this->subjects->resolve($connection, $order, $client);
+        $match ??= $this->subjects->resolve($connection, $order, $client);
         $links = [];
 
         foreach ($order->lines as $line) {
