@@ -211,7 +211,8 @@ country stored as free text is mapped with `subjects.country_map` (`'Slovensko' 
 
 ## Mappings
 
-Per connection, in aFina's mappings:
+Per connection, in aFina's mappings. A mapping saved for one order source wins over the one for all sources, key
+by key (`rate:21` of the source, then `rate:21` of all sources, then `*` of the source, then `*` of all):
 
 | Domain | Key | Value |
 |---|---|---|
@@ -235,5 +236,6 @@ aFina does not yet check mapping values of a package connection when they are sa
   first; one invalid row and nothing is written. Mappings managed by config are left alone and reported.
 
 Lines link to inventory by `items.mode`: `adhoc` (default), `sku` (Fakturoid loads the item by the variant SKU or
-SKU) or `mapped` (`fakturoid.item`). With `items.require_inventory`, a line without an item is `UNMAPPED_PRODUCT`.
+SKU) or `mapped` (`fakturoid.item`, for the order source first, then for all sources). With
+`items.require_inventory`, a line without an item is `UNMAPPED_PRODUCT`, so in `adhoc` mode every line is.
 Below Na maximum lines stay ad hoc.

@@ -17,7 +17,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
 /**
  * The inventory link of an invoice line (spec §8.1, `items.mode`):
  *
- * - `adhoc`: none;
+ * - `adhoc`: none; with `items.require_inventory` every line is UNMAPPED_PRODUCT (an unknown mode likewise);
  * - `sku`: `sku` = the variant SKU, else the SKU; Fakturoid loads its inventory item and the package's own line
  *   fields override it (A.15). Only with `items.require_inventory` is the item looked up first, so a missing one is
  *   UNMAPPED_PRODUCT instead of whatever Fakturoid does with an unknown SKU;
@@ -33,13 +33,20 @@ final class LineItems
     {
     }
 
-    /** @return array{sku?: string, inventory_item_id?: int} */
-    public function link(Connection $connection, OrderLine $line, FakturoidClient $client): array
+    /**
+     * @param string $source the order's source, for source-scoped `fakturoid.item` mappings
+     * @return array{sku?: string, inventory_item_id?: int}
+     */
+    public function link(Connection $connection, string $source, OrderLine $line, FakturoidClient $client): array
     {
         $mode = (string) $this->settings->get($connection, 'items.mode', 'adhoc');
         $required = (bool) $this->settings->get($connection, 'items.require_inventory', false);
 
         if (!in_array($mode, ['sku', 'mapped'], true)) {
+            if ($required) {
+                throw new OrderRefused(OrderRefused::UNMAPPED_PRODUCT, "Line {$line->lineKey} links no inventory item: items.mode is {$mode}, which links none, and items.require_inventory is on.");
+            }
+
             return [];
         }
 
@@ -58,7 +65,7 @@ final class LineItems
         }
 
         if ($mode === 'mapped') {
-            $id = $this->mappings->inventoryItemId($connection, $sku);
+            $id = $this->mappings->inventoryItemId($connection, $sku, $source);
 
             return $id !== null ? ['inventory_item_id' => $id] : ($required ? throw self::unmapped($line, $sku) : []);
         }
