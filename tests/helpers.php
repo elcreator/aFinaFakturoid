@@ -626,7 +626,7 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
             $s['opened'][] = [$connection->id(), $id];
         },
     );
-    $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews']);
+    $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews'], $s['issueIntents']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas']);
     $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);

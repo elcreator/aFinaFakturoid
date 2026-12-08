@@ -274,6 +274,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(FakturoidClients::class),
             $app->make(ProformaExporter::class),
             $app->make(ReviewQueue::class),
+            $app->make(IssueIntents::class),
             $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(

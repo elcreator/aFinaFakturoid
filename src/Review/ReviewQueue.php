@@ -101,13 +101,24 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
-    /** The open item of a connection, code and subject, if any. */
+    /**
+     * Whether a person closed (resolved or dismissed) an item of the code on the subject whose details carried this
+     * fingerprint: the same state was looked at and accepted, so it raises nothing again.
+     */
+    public function accepted(string $connectionId, string $code, string $subjectKey, string $fingerprint): bool
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)
+            ->whereIn('status', [ReviewItem::RESOLVED, ReviewItem::DISMISSED])->orderByDesc('id')->limit(50)->pluck('details')
+            ->contains(static fn ($details) => (json_decode((string) $details, true)['fingerprint'] ?? null) === $fingerprint);
+    }
+
     /** Whether an item of the code was ever raised on the subject, open, resolved or dismissed. */
     public function exists(string $connectionId, string $code, string $subjectKey): bool
     {
         return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)->exists();
     }
 
+    /** The open item of a connection, code and subject, if any. */
     public function findOpen(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {
         $row = $this->openQuery($connectionId, $code, $subjectKey)->first();

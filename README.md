@@ -397,8 +397,17 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Safe to retry.** The create intent (table `fakturoid_issue_intents`) keeps the `custom_id` of the first attempt
   (`evo:<site>:<source>:order:<id>:proforma`); the route is pinned before the create (`ROUTE_PIN_CONFLICT` for a pin
   held by another connection); a lost answer is looked up by that `custom_id` once the send window has passed and
-  adopted when exactly one proforma carries it. When the order changed while a send was in doubt, or the proforma
-  found has another total, the review `PROFORMA_ORDER_CHANGED` asks a person to compare them.
+  adopted when exactly one proforma carries it. A proforma that may exist always comes first: nothing about the order
+  as it is now (routing, the trigger, the payment method, a payment or an invoice, the scenario, a failed build, or a
+  cancelled or deleted order) stops its lookup, by hand or from an order event. The order is rebuilt with what was
+  sent (date, variable symbol, scenario) and the SHA-256 fingerprint of the payload compared; when it differs or the
+  order cannot be built, the proforma is only looked up and adopted, never sent again, and the review
+  `PROFORMA_ORDER_CHANGED` (with the fingerprint, or `unbuildable:<code>`) asks a person to compare them, as it does
+  for an adopted proforma of another total. A resolved review accepts that exact state; a later, different change
+  raises a new one. Proven absent after the send window, the order is treated as new.
+- **Payload hook.** A listener of the payload event cannot change the follow-up document of a proforma (the resolved
+  one is sent), its variable symbol, `custom_id`, `subject_id`, `document_type`, or the payment method of a proforma
+  or an invoice (`PAYLOAD_HOOK_INVALID`).
 - **Legal record and payments.** The proforma is recorded in aFina's legal documents as an `advance_invoice` in its
   own series (`proforma:<number format>`), without a date of supply, with its PDF as issued, and is watched for its
   payment by webhooks and polling from the moment it exists.

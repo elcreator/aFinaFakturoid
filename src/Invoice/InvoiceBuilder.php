@@ -52,6 +52,9 @@ final class InvoiceBuilder
     /** The resolved tax treatment and exchange rate, which the payload hook may not change, add or remove. */
     private const TAX_FIELDS = ['vat_price_mode', 'oss', 'transferred_tax_liability', 'supply_code', 'exchange_rate'];
 
+    /** The payment method the package resolved (a proforma's is `bank`), which the payload hook may not change, add or remove. */
+    private const PAYMENT_FIELDS = ['payment_method', 'custom_payment_method'];
+
     /** The buyer fields of an invoice; Fakturoid fills a missing one from the subject. */
     private const CLIENT_FIELDS = ['client_name', 'client_street', 'client_city', 'client_zip', 'client_country', 'client_registration_no', 'client_vat_no', 'client_local_vat_no'];
 
@@ -105,9 +108,11 @@ final class InvoiceBuilder
 
         $payload = $this->hook($connection, $order, $facts, $payload);
 
-        // A proforma's payment terms come after the hook, which neither sees nor changes them.
+        // A proforma's payment terms come after the hook and replace whatever it set: the resolved scenario wins.
         if ($context->documentType === 'proforma') {
-            $payload += array_filter(['variable_symbol' => $context->variableSymbol, 'proforma_followup_document' => $context->followupDocument], static fn ($v) => $v !== null);
+            unset($payload['proforma_followup_document']);
+            $payload = array_merge($payload, array_filter(['variable_symbol' => $context->variableSymbol, 'proforma_followup_document' => $context->followupDocument],
+                static fn ($v) => $v !== null));
         }
 
         return new InvoiceDraft($payload, $order->total, $rounding, $exchange);
@@ -414,7 +419,7 @@ final class InvoiceBuilder
             throw $fail('left no lines');
         }
 
-        foreach (self::TAX_FIELDS as $field) {
+        foreach ([...self::TAX_FIELDS, ...self::PAYMENT_FIELDS] as $field) {
             if (array_key_exists($field, $after) !== array_key_exists($field, $payload) || ($after[$field] ?? null) !== ($payload[$field] ?? null)) {
                 throw $fail("changed {$field}");
             }

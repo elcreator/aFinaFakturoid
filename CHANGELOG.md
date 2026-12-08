@@ -99,8 +99,10 @@ All notable changes to this package are recorded here. The format follows
   number as the variable symbol (digits only, at most 10); a symbol used by another unpaid document is the review
   `VS_COLLISION`, another symbol answered `VS_MISMATCH`. The proforma is recorded in K44 as an `advance_invoice` in
   its own series with its PDF and is watched for its payment at once. No proforma next to an invoice
-  (`ORDER_INVOICED`) and no invoice next to a proforma, both checked again under the order's lock. A send in doubt
-  of a changed order is the review `PROFORMA_ORDER_CHANGED`. Table `fakturoid_issue_intents` keeps each create
+  (`ORDER_INVOICED`) and no invoice next to a proforma, both checked again under the order's lock. A proforma that
+  may exist is always looked up first, whatever the order says now; a changed order (payload fingerprint), a
+  failed build or a refusal holds it: adopted and recorded with the review `PROFORMA_ORDER_CHANGED`, never sent
+  again. A payload listener can no longer change a proforma's follow-up document or any payment method. Table `fakturoid_issue_intents` keeps each create
   intent with the `custom_id` of its first attempt. The connection check reports `advance_scenario_invalid` and
   `payment_method_unknown`.
 - `FakeFakturoid`: `invoices/search.json`, `proforma_followup_document` and the switches

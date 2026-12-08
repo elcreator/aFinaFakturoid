@@ -139,7 +139,8 @@ it('raises PROFORMA_ORDER_CHANGED and waits when the order changed while a send 
     $receipt = ($this->issue)($changed);
 
     expect($early)->toBeInstanceOf(InDoubt::class)
-        ->and($review?->details)->toMatchArray(['changed' => ['total_minor'], 'sent_total_minor' => 12100, 'now_total_minor' => 24200, 'proforma' => 'in_doubt'])
+        ->and($review?->details)->toMatchArray(['changed' => ['total_minor', 'payload'], 'sent_total_minor' => 12100, 'now_total_minor' => 24200, 'proforma' => 'in_doubt',
+            'held' => 'order_changed'])
         ->and(($this->posts)())->toBe(1)
         ->and(($this->proformas)())->toHaveCount(1)
         ->and($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
@@ -164,7 +165,6 @@ it('reviews an adopted proforma of another total than the order, beyond the roun
     // A proforma with the order's custom_id made outside this package (no intent was ever sent).
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
     fakturoidCatch(fn () => $this->s['proformas']->issue($this->s['connection'], $order, $this->s['client'], ProformaExporter::MANUAL));
-    DB::table(IssueIntents::TABLE)->update(['total_minor' => null, 'currency' => null]);
     $this->fake->merchant()->edit(($this->proformas)()[0]['id'], ['total' => 150.0]);
     fakturoidTravel($this->fake, 400);
 
@@ -612,4 +612,112 @@ it('bounds the custom_id of a proforma for a long order id, and keeps it apart f
     expect(strlen($custom))->toBeLessThanOrEqual(\Elcreator\aFinaFakturoid\Support\CustomIds::MAX)
         ->and($custom)->not->toBe(\Elcreator\aFinaFakturoid\Support\CustomIds::order('default', $long))
         ->and(\Elcreator\aFinaFakturoid\Support\CustomIds::proforma('default', fakturoidOrder()))->toBe('evo:default:shop:order:1001:proforma');
+});
+
+// ---- A proforma that may exist comes first ----------------------------------------------------------------------
+
+it('adopts, records and watches a proforma in doubt on_order though the order was paid elsewhere meanwhile', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    $lost = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'pay-1')];
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+    $proforma = ($this->proformas)()[0];
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toMatchArray(['proforma_id' => $proforma['id'], 'reviews' => [ReviewRequired::PROFORMA_ORDER_CHANGED]])
+        ->and($this->s['queries']->find($outcome->receipt['document_id'])->kind)->toBe(LegalDocument::ADVANCE_INVOICE)
+        ->and($this->s['opened']->getArrayCopy())->toBe([[$this->s['connection']->id(), $proforma['id']]])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details)->toMatchArray(['held' => 'paid', 'proforma_id' => $proforma['id']])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('adopts and records a proforma in doubt of an order cancelled meanwhile, by hand and from an order event', function (string $entry) {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]], 'proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'console'));
+    ($this->order)(['status' => 9, 'paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    fakturoidTravel($this->fake, 400);
+
+    $receipt = $entry === 'manual'
+        ? $this->s['proformaActions']->issue('1001', 'Recover the proforma', 'console')
+        : $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'))->receipt;
+
+    expect($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
+        ->and($receipt['reviews'])->toBe([ReviewRequired::PROFORMA_ORDER_CHANGED])
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0]->details['held'])->toBe('order_cancelled')
+        ->and($this->s['orderRefs']->issuedProforma($this->s['connection'], fakturoidOrder())?->id)->toBe($receipt['proforma_id'])
+        ->and(($this->posts)())->toBe(1);
+})->with(['manual', 'order event']);
+
+it('adopts and records a proforma in doubt whose order can no longer be built, with the error code only', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 400);
+
+    // The lines no longer add up to the total: the build refuses (TOTAL_MISMATCH).
+    $receipt = ($this->issue)(['total' => 99900]);
+    $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0];
+
+    expect($receipt['proforma_id'])->toBe(($this->proformas)()[0]['id'])
+        ->and($review->details)->toMatchArray(['held' => 'unbuildable:total_mismatch', 'fingerprint' => 'unbuildable:total_mismatch'])
+        ->and(($this->reviews)(ReviewRequired::TOTAL_MISMATCH))->toBe([])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('raises PROFORMA_ORDER_CHANGED when a line changes in doubt though the total stays the same', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 30);
+    $renamed = ['lines' => [fakturoidLine(['name' => 'Water filter, large'])]];
+
+    $early = fakturoidCatch(fn () => ($this->issue)($renamed));
+    $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0] ?? null;
+
+    expect($early)->toBeInstanceOf(InDoubt::class)
+        ->and($review?->details)->toMatchArray(['changed' => ['payload'], 'held' => 'order_changed', 'proforma' => 'in_doubt'])
+        ->and(($this->posts)())->toBe(1);
+});
+
+it('accepts a resolved change and raises a new review for a later, different one', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 30);
+    $first = ['lines' => [fakturoidLine(['name' => 'Water filter, large'])]];
+    fakturoidCatch(fn () => ($this->issue)($first));
+    $review = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0];
+    $this->s['reviews']->resolve($review->id, 'manager:7', 'Checked: same goods');
+
+    $accepted = fakturoidCatch(fn () => ($this->issue)($first));
+    $openAfterAccepted = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED);
+    $second = fakturoidCatch(fn () => ($this->issue)(['lines' => [fakturoidLine(['name' => 'Water filter, small'])]]));
+    $open = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED);
+
+    expect([$accepted, $second])->each->toBeInstanceOf(InDoubt::class)
+        ->and($openAfterAccepted)->toBe([])
+        ->and($open)->toHaveCount(1)
+        ->and($open[0]->id)->not->toBe($review->id)
+        ->and($open[0]->details['fingerprint'])->not->toBe($review->details['fingerprint']);
+});
+
+it('forgets a held intent Fakturoid proves absent, and then treats the order as new', function () {
+    ($this->setUp)(['proforma' => ['trigger' => 'on_order']]);
+    ($this->order)(['paymentMethod' => new PaymentMethod('bank', PaymentMethod::BANK_TRANSFER)]);
+    // The create never arrives, but its answer is lost: in doubt with nothing in Fakturoid.
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices.json');
+    $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)());
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'pay-1')];
+    fakturoidTravel($this->fake, 400);
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), ($this->orderEvent)('OrderUpdated'));
+
+    expect($outcome->receipt)->toBe(['skipped' => 'paid'])
+        ->and(($this->proformas)())->toBe([])
+        ->and(DB::table(IssueIntents::TABLE)->value('sent_at'))->toBeNull()
+        ->and(($this->reviews)())->toBe([]);
 });

@@ -74,6 +74,24 @@ final class IssueIntents
     }
 
     /**
+     * Intents of the order, in any connection, whose document may exist in Fakturoid (sent or issued).
+     *
+     * @return list<IssueIntent>
+     */
+    public function mayExistFor(string $orderSource, string $orderLocalId, string $documentType): array
+    {
+        return $this->db()->table(self::TABLE)->where('order_source', $orderSource)->where('order_local_id', $orderLocalId)->where('document_type', $documentType)
+            ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'))->orderBy('id')->limit(10)->get()
+            ->map(static fn (object $row) => IssueIntent::fromRow($row))->all();
+    }
+
+    /** The document was proven absent in Fakturoid after the send window: nothing of the intent may exist any more. */
+    public function forget(IssueIntent $intent): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['sent_at' => null, 'updated_at' => Carbon::now()]);
+    }
+
+    /**
      * Records what the attempt is about to send, under the order's lock and, with a variable symbol, its lock too.
      * `$guard` runs first under those locks and throws to stop the send. Answers the values restore() puts back.
      *

@@ -147,8 +147,10 @@ final class InvoiceDelivery
         $connection = $this->connections->get($connectionId);
         $onStatus = (string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS;
         $onOrder = $this->proformas !== null && ProformaTrigger::automatic($connection, $this->settings);
+        // A proforma that may exist is looked up whatever the triggers, the payment method or the order say now.
+        $pending = $this->proformas !== null && $event->source_entity_type === 'order' && $this->proformas->pending($connection, $event->source, $event->source_entity_id);
 
-        if (!$onStatus && !$onOrder) {
+        if (!$onStatus && !$onOrder && !$pending) {
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
@@ -160,6 +162,10 @@ final class InvoiceDelivery
             try {
                 $order = $this->orders->read($connection, $event->source_entity_id);
             } catch (OrderRefused $e) {
+                if ($pending && ($receipt = $this->recoverPending($connection, $event->source_entity_id, $e)) !== null) {
+                    return DeliveryOutcome::succeeded($receipt);
+                }
+
                 // Most updates of a cancelled, deleted or unknown order are no invoice trigger at all.
                 if (in_array($e->errorCode, [OrderRefused::ORDER_CANCELLED, OrderRefused::ORDER_DELETED, OrderRefused::ORDER_NOT_FOUND], true)) {
                     return DeliveryOutcome::succeeded(['skipped' => strtolower($e->errorCode)]);
@@ -172,7 +178,7 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
             }
 
-            $proforma = $onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order)
+            $proforma = $pending || ($onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order))
                 ? $this->proformas->issue($connection, $order, $this->clients->forConnection($connection), ProformaExporter::ON_ORDER)
                 : null;
 
@@ -196,6 +202,23 @@ final class InvoiceDelivery
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
+    }
+
+    /**
+     * The proforma of an order the reader refuses (cancelled, deleted, another environment), from the unchecked
+     * snapshot; null when there is none to finish or the order is gone.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function recoverPending(Connection $connection, string $localId, OrderRefused $refusal): ?array
+    {
+        try {
+            $snapshot = $this->orders->snapshot($localId);
+        } catch (OrderRefused) {
+            return null;
+        }
+
+        return $this->proformas?->recoverPending($connection, $snapshot, $this->clients->forConnection($connection), $refusal->errorCode);
     }
 
     /** @return array<string, mixed> */

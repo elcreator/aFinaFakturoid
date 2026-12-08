@@ -12,6 +12,7 @@ use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\Transient;
 use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
@@ -25,6 +26,7 @@ use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Routing\RouteDecision;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectMatch;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
@@ -36,24 +38,37 @@ use Illuminate\Database\ConnectionInterface;
 /**
  * Issues the proforma of an order (spec §11.2, §11.6, §11.7), one per order and connection:
  *
- * 1. the order goes to its routed connection only; a proforma already referenced goes straight to step 6;
- * 2. no proforma next to an invoice (rule 4: ORDER_INVOICED; skipped for the automatic trigger);
- * 3. the advance scenario (AdvanceScenario), no deposit proforma yet, the route pinned before the create;
+ * 1. a proforma already referenced is only finished (step 6);
+ * 2. **a proforma that may exist comes first** (its intent was sent, or issued): nothing that depends on the order as
+ *    it is now (routing, the trigger, an invoice, a payment, the scenario, the variable symbol, the build, even a
+ *    cancelled or deleted order: recoverPending()) stands between it and its lookup by custom_id or document id. The
+ *    order is rebuilt with what the intent stored (date, variable symbol, scenario) and its payload fingerprint
+ *    compared with the one sent; a check that fails, a build that fails or another fingerprint is a changed order:
+ *    the proforma is only looked up, adopted and recorded, with the review PROFORMA_ORDER_CHANGED, and never sent
+ *    again. Proven absent after the send window, the intent is forgotten and the order goes the normal way;
+ * 3. otherwise: the routed connection only, no proforma next to an invoice (rule 4: ORDER_INVOICED; skipped for the
+ *    automatic trigger), no automatic proforma for a paid order, the advance scenario (AdvanceScenario), no deposit
+ *    proforma yet, the route pinned before the create;
  * 4. the create intent (IssueIntents: the custom_id of the first attempt), subject, line links and the payload
  *    (InvoiceBuilder in proforma mode, with the variable symbol and `proforma_followup_document`);
  * 5. `proforma.create` through InvoiceIssuer::create() with adoption by the intent's custom_id. Right before the POST:
  *    the variable symbol is looked up in Fakturoid (VariableSymbol::collisions()), then under the order's and the
  *    symbol's locks no invoice may exist and no other intent may hold the symbol; a collision is the review
- *    VS_COLLISION and the symbol is never replaced. An attempt in doubt whose order changed since it was sent is the
- *    review PROFORMA_ORDER_CHANGED and waits; an adopted proforma of another total raises it too;
+ *    VS_COLLISION and the symbol is never replaced;
  * 6. the reference `proforma` (the issued proforma, its variable symbol and terms), the K44 document
  *    (`advance_invoice`, the PDF as issued), then Poller::openDocumentCreated(), on every pass that finds the
  *    reference, so a crash between the steps loses nothing.
+ *
+ * A PROFORMA_ORDER_CHANGED review carries the fingerprint of the order it saw; once a person resolves or dismisses
+ * it, that exact state raises nothing again, and a later, different change raises a new review.
  */
 final class ProformaExporter
 {
     public const MANUAL = ProformaTrigger::MANUAL;
     public const ON_ORDER = ProformaTrigger::ON_ORDER;
+
+    /** Payload fields that change between builds without changing the proforma: Fakturoid's contact id, the date of issue. */
+    private const VOLATILE = ['subject_id', 'issued_on'];
 
     /**
      * @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments, none without Finance; null: too many to read
@@ -84,64 +99,207 @@ final class ProformaExporter
     }
 
     /**
+     * SHA-256 of the canonical payload without its volatile fields: what identifies the proforma that was sent. In
+     * groups of 16 hex digits, which review details keep (they mask longer runs as possible secrets).
+     *
+     * @param array<string, mixed> $payload
+     */
+    public static function fingerprint(array $payload): string
+    {
+        $hash = hash('sha256', (string) json_encode(self::canonical(array_diff_key($payload, array_flip(self::VOLATILE))), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
+        return 'sha256:' . implode('-', str_split($hash, 16));
+    }
+
+    /**
      * @param string $trigger `manual` or `on_order`
      * @return array<string, mixed> the receipt: `skipped`, or the proforma, its variable symbol, scenario and K44 document
      * @throws FakturoidException
      */
     public function issue(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $actor = null): array
     {
-        $route = $this->router->route($order);
         $issued = $this->references->issuedProforma($connection, $order);
 
         if ($issued !== null) {
-            $this->router->ensurePinned($connection, $order, $route, 'proforma');
+            // Recorded and watched first: a pin that cannot be written does not leave the proforma unrecorded.
+            $receipt = $this->finish($connection, $order, $client, $issued);
+            $this->router->ensurePinned($connection, $order, $this->router->route($order), 'proforma');
 
+            return $receipt;
+        }
+
+        $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
+
+        if ($intent?->mayExist()) {
+            return $this->resume($connection, $order, $client, $trigger, $actor, $intent);
+        }
+
+        return $this->fresh($connection, $order, $client, $trigger, $actor, $intent);
+    }
+
+    /** Whether the order has a proforma of the connection that may exist in Fakturoid and is not recorded yet. */
+    public function pending(Connection $connection, string $orderSource, string $orderLocalId): bool
+    {
+        foreach ($this->intents->mayExistFor($orderSource, $orderLocalId, InvoiceIssuer::PROFORMA) as $intent) {
+            if ($intent->connectionId === $connection->id()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * For an order the shop no longer offers (cancelled, deleted, another environment): finishes a proforma that may
+     * exist, looked up by what its intent stored, and records the change. Null when there is none, or Fakturoid
+     * proved it absent.
+     *
+     * @param string $reason the code that stops the order (ORDER_CANCELLED, ...)
+     * @return array<string, mixed>|null
+     */
+    public function recoverPending(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $reason): ?array
+    {
+        $issued = $this->references->issuedProforma($connection, $order);
+
+        if ($issued !== null) {
             return $this->finish($connection, $order, $client, $issued);
         }
 
-        if (!$route->isFor($connection)) {
-            return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
+        $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
+
+        if ($intent === null || !$intent->mayExist()) {
+            return null;
         }
 
-        $key = self::operationKey($connection, $order);
-        $intent = $this->intents->find($connection->id(), $key);
+        return $this->issuedIntent($connection, $order, $client, $intent) ?? $this->hold($connection, $order, $client, $intent, strtolower($reason), null);
+    }
 
-        // Issued before the reference was attached (a crash between): read it back by its id, never send it again.
-        if ($intent?->status === IssueIntents::ISSUED && $intent->documentId !== null) {
-            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency);
+    /** No proforma may exist yet: every check of the order applies. */
+    private function fresh(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $actor, ?IssueIntent $intent): array
+    {
+        $route = $this->router->route($order);
 
-            return $this->record($connection, $order, $client, $proforma, $intent, []);
+        if (($skip = $this->gate($connection, $order, $trigger, $route)) !== null) {
+            return $skip;
         }
 
-        if ($this->settings->get($connection, 'proforma.trigger', self::MANUAL) === ProformaTrigger::OFF) {
-            throw new OrderRefused(OrderRefused::PROFORMA_DISABLED, 'proforma.trigger is off for this connection; no proforma is issued, not even by hand.');
-        }
-
-        if ($this->invoiceMayExist($connection, $order)) {
-            if ($trigger === self::ON_ORDER) {
-                return ['skipped' => 'invoiced'];
-            }
-
-            throw self::invoiced($order);
-        }
-
-        if ($trigger === self::ON_ORDER && ($skip = $this->paid($order)) !== null) {
-            return ['skipped' => $skip];
-        }
-
-        // A proforma already sent keeps the terms it was sent with, whatever the settings say by now.
-        $scenario = ($intent?->sentAt !== null ? AdvanceScenario::fromTerms($intent->terms) : null) ?? AdvanceScenario::resolve($connection, $this->settings);
+        $scenario = AdvanceScenario::resolve($connection, $this->settings);
         $this->refuseDeposit($connection, $order);
         // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
         $this->router->ensurePinned($connection, $order, $route, 'proforma');
 
-        $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::PROFORMA, $key,
+        $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::PROFORMA, self::operationKey($connection, $order),
             CustomIds::proforma((string) $this->settings->get(null, 'site', 'default'), $order), $trigger, $actor);
         $mode = VariableSymbol::mode($connection, $this->settings);
-        $symbol = VariableSymbol::decide($mode, $order);
-        [$draft, $match] = $this->build($connection, $order, $client, $intent, $symbol, $scenario);
-        $claim = ['variable_symbol' => $symbol, 'total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency,
-            'terms' => $scenario->toArray() + ['variable_symbol_mode' => $mode]];
+        [$draft, $match, $claim] = $this->prepare($connection, $order, $client, $intent, VariableSymbol::decide($mode, $order), $scenario, $mode, $this->clock->now());
+
+        return $this->send($connection, $order, $client, $intent, $draft, $match, $claim);
+    }
+
+    /**
+     * The proforma may exist: look it up before anything about the order now can stop it. The order is rebuilt as it
+     * was sent; a refusal, a skip, a failed build or another fingerprint holds it (hold()), else the same payload goes
+     * through the issuer, which adopts it or, proven absent, sends it again unchanged.
+     */
+    private function resume(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $actor, IssueIntent $intent): array
+    {
+        if (($receipt = $this->issuedIntent($connection, $order, $client, $intent)) !== null) {
+            return $receipt;
+        }
+
+        $blocked = null;
+        $prepared = null;
+
+        try {
+            $route = $this->router->route($order);
+            $skip = $this->gate($connection, $order, $trigger, $route);
+
+            if ($skip !== null) {
+                $blocked = (string) $skip['skipped'];
+            } else {
+                $scenario = AdvanceScenario::fromTerms($intent->terms) ?? AdvanceScenario::resolve($connection, $this->settings);
+                $this->refuseDeposit($connection, $order);
+                $this->router->ensurePinned($connection, $order, $route, 'proforma');
+                $builtAt = is_string($intent->terms['built_at'] ?? null) ? new \DateTimeImmutable($intent->terms['built_at']) : $this->clock->now();
+                $mode = (string) ($intent->terms['variable_symbol_mode'] ?? VariableSymbol::mode($connection, $this->settings));
+                $prepared = $this->prepare($connection, $order, $client, $intent, $intent->variableSymbol, $scenario, $mode, $builtAt);
+
+                if (self::changes($intent, $prepared[2]) !== []) {
+                    $blocked = 'order_changed';
+                }
+            }
+        } catch (FakturoidException $e) {
+            // The error code only: a message may carry what the order holds.
+            $blocked = 'unbuildable:' . strtolower($e->errorCode);
+        }
+
+        if ($blocked !== null) {
+            return $this->hold($connection, $order, $client, $intent, $blocked, $prepared[2] ?? null)
+                ?? $this->fresh($connection, $order, $client, $trigger, $actor, $this->intents->find($connection->id(), $intent->operationKey));
+        }
+
+        [$draft, $match, $claim] = $prepared;
+
+        return $this->send($connection, $order, $client, $intent, $draft, $match, $claim);
+    }
+
+    /**
+     * Looks the proforma of a held intent up, never sending it: adopted or recovered, it is recorded with the review
+     * PROFORMA_ORDER_CHANGED; in doubt, the review is raised and InDoubt thrown; proven absent, the intent is
+     * forgotten and null returned, so the order goes the normal way.
+     *
+     * @param array<string, mixed>|null $claim what would be sent now, null when the order cannot be built
+     */
+    private function hold(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, string $blocked, ?array $claim): ?array
+    {
+        $held = false;
+        $details = ['held' => $blocked] + ($claim === null ? [] : self::changes($intent, $claim));
+        $fingerprint = $claim['terms']['payload_fingerprint'] ?? $blocked;
+
+        try {
+            $proforma = $this->issuer->create($connection, $order, [], $client, $intent, [], static function () use (&$held): void {
+                $held = true;
+
+                throw new Transient(Transient::UNKNOWN, 'The proforma is held: the order changed while it was in doubt.', null, false);
+            });
+        } catch (InDoubt $e) {
+            $this->changed($connection, $order, $details + ['proforma' => 'in_doubt'], $fingerprint);
+
+            throw $e;
+        } catch (FakturoidException $e) {
+            if (!$held) {
+                throw $e;
+            }
+
+            $this->intents->forget($intent);
+
+            return null;
+        }
+
+        $reviews = array_filter([$this->changed($connection, $order, $details + ['proforma_id' => $proforma->id], $fingerprint)]);
+
+        return $this->record($connection, $order, $client, $proforma, $this->intents->find($connection->id(), $intent->operationKey) ?? $intent, array_values($reviews));
+    }
+
+    /** Issued before the reference was attached (a crash between): read back by its id, never sent again. */
+    private function issuedIntent(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent): ?array
+    {
+        if ($intent->status !== IssueIntents::ISSUED || $intent->documentId === null) {
+            return null;
+        }
+
+        $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency);
+
+        return $this->record($connection, $order, $client, $proforma, $intent, []);
+    }
+
+    /**
+     * @param array<string, mixed> $claim
+     * @return array<string, mixed>
+     */
+    private function send(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, InvoiceDraft $draft, SubjectMatch $match, array $claim): array
+    {
+        $symbol = $claim['variable_symbol'];
 
         try {
             $proforma = $this->issuer->create($connection, $order, $draft->payload, $client, $intent, $claim,
@@ -160,14 +318,6 @@ final class ProformaExporter
                         throw self::collision($order, $symbol, $hits, 0);
                     }
                 });
-        } catch (InDoubt $e) {
-            $sent = $this->intents->find($connection->id(), $key) ?? $intent;
-
-            if (self::changedSince($sent, $claim)) {
-                $this->raise($connection, $order, ReviewRequired::PROFORMA_ORDER_CHANGED, self::changes($sent, $claim) + ['proforma' => 'in_doubt']);
-            }
-
-            throw $e;
         } catch (ValidationFailed $e) {
             if ($e->errorCode === 'VALIDATION_SUBJECT_ID' && $match->via === SubjectMatch::REFERENCE) {
                 throw $this->subjects->staleReference($order, $match->subjectId);
@@ -176,16 +326,16 @@ final class ProformaExporter
             throw $e;
         }
 
-        $sent = $this->intents->find($connection->id(), $key) ?? $intent;
+        $sent = $this->intents->find($connection->id(), $intent->operationKey) ?? $intent;
         $reviews = [];
 
-        // Adopted, or recovered after the order changed: the proforma Fakturoid holds is the one recorded.
-        if ($sent->totalMinor !== null ? self::changedSince($sent, $claim) : $this->drifted($connection, $proforma, $draft)) {
-            $reviews[] = $this->raise($connection, $order, ReviewRequired::PROFORMA_ORDER_CHANGED, ['proforma_id' => $proforma->id, 'proforma_total_minor' => $proforma->totalMinor,
-                'order_total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency]);
+        // Adopted (a proforma this package did not send, or one changed in Fakturoid): another total is looked at.
+        if ($this->drifted($connection, $proforma, $draft)) {
+            $reviews[] = $this->changed($connection, $order, ['proforma_id' => $proforma->id, 'proforma_total_minor' => $proforma->totalMinor,
+                'order_total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency], (string) $claim['terms']['payload_fingerprint']);
         }
 
-        return $this->record($connection, $order, $client, $proforma, $sent, $reviews);
+        return $this->record($connection, $order, $client, $proforma, $sent, array_values(array_filter($reviews)));
     }
 
     /**
@@ -241,8 +391,45 @@ final class ProformaExporter
             + array_filter(['adopted' => $proforma->adopted ?: null, 'pdf' => $pdf, 'reviews' => $reviews ?: null]);
     }
 
-    /** @return array{InvoiceDraft, SubjectMatch} */
-    private function build(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, ?string $symbol, AdvanceScenario $scenario): array
+    /**
+     * The skip or refusal of the order as it is now; null when it may get a proforma.
+     *
+     * @return array<string, mixed>|null
+     * @throws OrderRefused PROFORMA_DISABLED, ORDER_INVOICED
+     */
+    private function gate(Connection $connection, OrderSnapshot $order, string $trigger, RouteDecision $route): ?array
+    {
+        if (!$route->isFor($connection)) {
+            return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
+        }
+
+        if ($this->settings->get($connection, 'proforma.trigger', self::MANUAL) === ProformaTrigger::OFF) {
+            throw new OrderRefused(OrderRefused::PROFORMA_DISABLED, 'proforma.trigger is off for this connection; no proforma is issued, not even by hand.');
+        }
+
+        if ($this->invoiceMayExist($connection, $order)) {
+            if ($trigger === self::ON_ORDER) {
+                return ['skipped' => 'invoiced'];
+            }
+
+            throw self::invoiced($order);
+        }
+
+        if ($trigger === self::ON_ORDER && ($skip = $this->paid($order)) !== null) {
+            return ['skipped' => $skip];
+        }
+
+        return null;
+    }
+
+    /**
+     * The payload and the claim: what the attempt records before it sends (variable symbol, total, terms with the
+     * time of the build and the payload's fingerprint).
+     *
+     * @return array{InvoiceDraft, SubjectMatch, array<string, mixed>}
+     */
+    private function prepare(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent, ?string $symbol, AdvanceScenario $scenario,
+        string $mode, \DateTimeImmutable $now): array
     {
         $match = $this->subjects->resolve($connection, $order, $client);
         $links = [];
@@ -255,7 +442,6 @@ final class ProformaExporter
             }
         }
 
-        $now = $this->clock->now();
         $draft = $this->builder->build($connection, $order, new InvoiceContext(
             subjectId: $match->subjectId,
             now: $now,
@@ -268,8 +454,11 @@ final class ProformaExporter
             variableSymbol: $symbol,
             followupDocument: $scenario->followup(),
         ));
+        $claim = ['variable_symbol' => $symbol, 'total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency,
+            'terms' => $scenario->toArray() + ['variable_symbol_mode' => $mode, 'built_at' => $now->format(DATE_ATOM),
+                'payload_fingerprint' => self::fingerprint(['custom_id' => $intent->customId] + $draft->payload)]];
 
-        return [$draft, $match];
+        return [$draft, $match, $claim];
     }
 
     private function invoiceMayExist(Connection $connection, OrderSnapshot $order, ?ConnectionInterface $db = null): bool
@@ -310,22 +499,16 @@ final class ProformaExporter
         }
     }
 
-    /** Fakturoid's total differs from the order's by more than the rounding tolerance (a proforma not sent by this package). */
+    /** Fakturoid's total differs from the order's by more than the rounding tolerance. */
     private function drifted(Connection $connection, IssuedInvoice $proforma, InvoiceDraft $draft): bool
     {
         return $proforma->totalMinor !== null
             && abs($proforma->totalMinor - $draft->total->amount_minor) > max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
     }
 
-    /** @param array<string, mixed> $claim */
-    private static function changedSince(IssueIntent $sent, array $claim): bool
-    {
-        return self::changes($sent, $claim) !== [];
-    }
-
     /**
      * @param array<string, mixed> $claim
-     * @return array<string, mixed> what changed since the last send, with both values (ids and amounts only); empty when nothing did
+     * @return array<string, mixed> what differs from the last send (ids, amounts and field names only); empty when nothing does
      */
     private static function changes(IssueIntent $sent, array $claim): array
     {
@@ -334,16 +517,40 @@ final class ProformaExporter
         }
 
         $changes = [];
+        $pairs = [
+            'total_minor' => [$sent->totalMinor, $claim['total_minor'] ?? null],
+            'currency' => [$sent->currency, $claim['currency'] ?? null],
+            'variable_symbol' => [$sent->variableSymbol, $claim['variable_symbol'] ?? null],
+        ];
 
-        foreach (['total_minor' => $sent->totalMinor, 'currency' => $sent->currency, 'variable_symbol' => $sent->variableSymbol] as $field => $value) {
-            if ($value !== ($claim[$field] ?? null)) {
+        foreach ($pairs as $field => [$then, $now]) {
+            if ($then !== $now) {
                 $changes['changed'][] = $field;
-                $changes['sent_' . $field] = $value;
-                $changes['now_' . $field] = $claim[$field] ?? null;
+                $changes['sent_' . $field] = $then;
+                $changes['now_' . $field] = $now;
             }
         }
 
+        // Any other field of the payload: a line, the buyer, a term. Only that it changed is told.
+        if (($sent->terms['payload_fingerprint'] ?? null) !== ($claim['terms']['payload_fingerprint'] ?? null)) {
+            $changes['changed'][] = 'payload';
+        }
+
         return $changes;
+    }
+
+    /**
+     * PROFORMA_ORDER_CHANGED with the fingerprint of the order seen, unless a person already accepted that state.
+     *
+     * @param array<string, mixed> $details
+     */
+    private function changed(Connection $connection, OrderSnapshot $order, array $details, string $fingerprint): ?string
+    {
+        if ($this->reviews->accepted($connection->id(), ReviewRequired::PROFORMA_ORDER_CHANGED, SubjectResolver::orderKey($order), $fingerprint)) {
+            return null;
+        }
+
+        return $this->raise($connection, $order, ReviewRequired::PROFORMA_ORDER_CHANGED, $details + ['fingerprint' => $fingerprint]);
     }
 
     /** @param array<string, mixed> $details */
@@ -352,6 +559,20 @@ final class ProformaExporter
         $this->reviews->raise($connection->id(), $connection->environment(), $code, SubjectResolver::orderKey($order), ['order_local_id' => $order->localId] + $details);
 
         return $code;
+    }
+
+    /** Keys sorted at every level of an object, lists kept in order. */
+    private static function canonical(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+
+        if (!array_is_list($value)) {
+            ksort($value);
+        }
+
+        return array_map(self::canonical(...), $value);
     }
 
     private static function invoiced(OrderSnapshot $order): OrderRefused
