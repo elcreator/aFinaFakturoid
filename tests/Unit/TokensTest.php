@@ -298,3 +298,20 @@ it('documents the renewal margin and Fakturoid\'s lifetime', function () {
     expect([OAuthTokens::DEFAULT_REFRESH_BEFORE, FakeFakturoid::TOKEN_TTL])->toBe([300, 7200])
         ->and(($this->stored)()[OAuthCredentials::GRANT_CLIENT])->toBe(OAuthCredentials::clientHash(FakeFakturoid::CLIENT_ID));
 });
+
+it('reports a 429 from the token endpoint as a rate limit with the package default delay, a 5xx as an outage', function () {
+    ($this->clearAccess)();
+    $this->fake->inject(Fault::rateLimited(30), 'POST', 'oauth/token')->clearJournal();
+
+    $limited = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
+    $this->fake->inject(Fault::serverError(503), 'POST', 'oauth/token');
+    $down = fakturoidCatch(fn () => $this->s['clients']->tokens($this->connection)->token());
+
+    // The kernel does not pass Retry-After on, so the package's default applies.
+    expect($limited)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\RateLimited::class)
+        ->and($limited->retryAfterSeconds)->toBe(\Elcreator\aFinaFakturoid\Http\ErrorMap::DEFAULT_RETRY_SECONDS)
+        ->and($limited->httpStatus)->toBe(429)
+        ->and($down)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Exceptions\Transient::class)
+        ->and($down->httpStatus)->toBe(503)
+        ->and($this->s['repo']->get($this->connection->id())->status())->toBe('active');
+});

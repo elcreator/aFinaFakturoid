@@ -68,6 +68,8 @@ All notable changes to this package are recorded here. The format follows
   API call). `fakturoid:doctor` warns about a `localhost` redirect URL.
 - `composer.json` requires aFina `^0.1.7` (or `dev-main` for a path checkout); on an older kernel the provider
   leaves the Fakturoid kind out and logs a warning instead of failing to load it.
+- A 429 from Fakturoid's token endpoint is `RateLimited` (the package's default wait of 60 s, as the kernel does not
+  pass `Retry-After` on), not an outage; a 5xx stays `Transient`.
 
 ### Removed
 

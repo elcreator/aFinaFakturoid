@@ -13,7 +13,9 @@ use Elcreator\aFinaFakturoid\Exceptions\ConfigurationError;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\NotConnected;
+use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Exceptions\Transient;
+use Elcreator\aFinaFakturoid\Http\ErrorMap;
 use Elcreator\aFinaFakturoid\Http\TokenProvider;
 use Elcreator\aFinaFakturoid\Quota\ConnectionGuard;
 
@@ -81,7 +83,10 @@ final class KernelTokens implements TokenProvider
             OAuthException::INACTIVE => $this->tokens->connected() ? new ConnectionInactive($this->status()) : new NotConnected(),
             OAuthException::NOT_CONNECTED => new NotConnected(),
             OAuthException::REFUSED => new AuthFailed('Fakturoid refused the authorization' . ($error === null ? '' : " ({$error})") . '.', $e->httpStatus),
-            OAuthException::UNREACHABLE => new Transient($e->httpStatus === null ? Transient::NETWORK : Transient::SERVER, 'Fakturoid could not be reached for an access grant.', $e->httpStatus),
+            // The kernel reports a 429 as unreachable and drops Retry-After: a rate limit with the package's default wait.
+            OAuthException::UNREACHABLE => $e->httpStatus === 429
+                ? new RateLimited(ErrorMap::DEFAULT_RETRY_SECONDS, "Fakturoid's request limit is reached at the token endpoint (HTTP 429).")
+                : new Transient($e->httpStatus === null ? Transient::NETWORK : Transient::SERVER, 'Fakturoid could not be reached for an access grant.', $e->httpStatus),
             OAuthException::INVALID_RESPONSE => new Transient(Transient::INVALID_RESPONSE, 'Fakturoid answered the grant request without an access grant.', $e->httpStatus),
             OAuthException::REJECTED => new ClientError($e->httpStatus ?? 400, 'Fakturoid refused the grant request' . ($error === null ? '' : " ({$error})") . '.'),
             OAuthException::CONFIGURATION => new ConfigurationError(ConfigurationError::CREDENTIALS, 'The connection has no OAuth app client id and secret.'),
