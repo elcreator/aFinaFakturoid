@@ -154,8 +154,15 @@ All notable changes to this package are recorded here. The format follows
 
 - `fakturoid:refund --ref=…`: the operator's id of a refund by hand (e.g. the bank transfer's number), so two refunds
   of the same amount and day are recorded as two; without it a run with the same values is a repeat, as before.
+- Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
+
 ### Changed
 
+- A payment of several orders keys each order's Fakturoid payment by its source as well
+  (`<fact>/<source>/<order>`, both url-encoded), so two orders of one local id from two sources get two payments; a
+  payment 0.1.10 posted under `<fact>:<order>` is found again on a retry and not posted twice, and never taken for
+  another order's payment when a local id holds a colon. These refs are stored apart from single-order fact ids
+  (reference type `payment_allocation`), so no fact id, whatever it holds, can be taken for one.
 - The correction deadline of a refund under review is dropped only once a person closes its review item, not while
   the item is missing (the process stopped before raising it) or only an earlier refund's item of the order is closed:
   the refund's row keeps the id of the item it raised (`fakturoid_refunds.review_id`).
