@@ -31,7 +31,8 @@ class AdvancesCommand extends Command
         if ($this->option('unlinked-refunds')) {
             foreach ($refunds->unlinked() as $row) {
                 $this->line(Lang::get('console_refund_unlinked', ['id' => $row->id, 'order' => $row->order_local_id, 'code' => $row->review_code ?? '-',
-                    'amount' => $row->amount_minor, 'currency' => $row->currency, 'day' => substr((string) $row->refunded_on, 0, 10)]));
+                    'amount' => $row->amount_minor, 'currency' => $row->currency, 'day' => substr((string) $row->refunded_on, 0, 10),
+                    'items' => implode(', ', $refunds->candidates($row)) ?: '-']));
             }
 
             return self::SUCCESS;
@@ -49,6 +50,14 @@ class AdvancesCommand extends Command
             }
 
             $error = $refunds->resolveUnlinked((int) $resolve, mb_substr($reason, 0, 191), 'console');
+
+            if ($error === 'already_resolved') {
+                $row = $refunds->row((int) $resolve);
+                $this->error(Lang::get('console_refund_resolve_taken', ['id' => $resolve, 'by' => $row?->resolved_by ?? '-', 'at' => $row?->resolved_at ?? '-',
+                    'reason' => $row?->resolution_reason ?? '-']));
+
+                return self::FAILURE;
+            }
 
             if ($error !== null) {
                 $this->error(Lang::get('console_refund_resolve_refused', ['reason' => $error]));

@@ -84,6 +84,24 @@ final class RefundLog
     }
 
     /**
+     * Resolves a row still under review and linked to `$reviewId` (null: to no item), keeping who, when and why; answers
+     * false when it was not so any more (another person or pass got there first), and nothing is overwritten.
+     */
+    public function resolve(int $id, ?int $reviewId, ?string $reason, ?string $by, string $at): bool
+    {
+        $query = $this->db()->table(self::TABLE)->where('id', $id)->where('status', self::REVIEW);
+        $query = $reviewId === null ? $query->whereNull('review_id') : $query->where('review_id', $reviewId);
+
+        return $query->update([
+            'status' => self::RESOLVED,
+            'resolution_reason' => $reason === null || $reason === '' ? null : mb_substr($reason, 0, 191),
+            'resolved_by' => $by === null || $by === '' ? null : mb_substr($by, 0, 64),
+            'resolved_at' => $at,
+            'updated_at' => Carbon::now(),
+        ]) === 1;
+    }
+
+    /**
      * @template T
      * @param \Closure(ConnectionInterface): T $work
      * @return T
