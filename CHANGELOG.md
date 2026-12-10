@@ -152,6 +152,7 @@ All notable changes to this package are recorded here. The format follows
   cancel rules, payment removal and the switches `correction_multiple`, `correction_payment_positive`,
   `cancel_paid_refused`, `fire_returns_document`, `correction_non_vat_payer` and `correction_ignores_price_mode`.
 
+- Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
 ### Changed
 
 - The deadline of a tax document for a received payment follows the account's country and the day of receipt:

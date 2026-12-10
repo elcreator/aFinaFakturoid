@@ -539,6 +539,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   kept and stated on the correction) and then
   raises `REFUND_NOT_IN_SHOP`: record the refund in the shop by hand. Under the `tax_document` scenario the money
   sits on advance documents, so the command ends in `REFUND_ON_ADVANCE` for a person.
+- **Known limits.** Two refunds by hand of the same order, amount and day are taken as one: the second run counts
+  as a repeat of the first and records nothing. Enter the second one in Fakturoid by hand. If the process stops
+  between marking a refund for review and raising its review item, the refund's correction deadline is not watched;
+  check `fakturoid_refunds` rows in `review` that have no open review item.
 
 ## Inbound: webhooks and polling
 
