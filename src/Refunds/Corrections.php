@@ -30,6 +30,7 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Mappings\MappingDomains;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -95,7 +96,7 @@ final class Corrections
      *
      * @param array<string, mixed> $invoice the invoice as Fakturoid answers it now
      * @return array{lines: list<array<string, mixed>>, mode: string}
-     * @throws ReviewRequired REFUND_MIXED_RATES, REFUND_LINE_UNKNOWN
+     * @throws ReviewRequired REFUND_MIXED_RATES, REFUND_LINE_UNKNOWN, REFUND_LINE_AMBIGUOUS
      */
     public function refundLines(Connection $connection, OrderSnapshot $order, ?OrderSnapshot $shopOrder, array $invoice, Refund $refund): array
     {
@@ -375,7 +376,7 @@ final class Corrections
      * line key). A line key the order or the invoice does not know is a review, never a guess.
      *
      * @return list<array<string, mixed>>
-     * @throws ReviewRequired REFUND_LINE_UNKNOWN
+     * @throws ReviewRequired REFUND_LINE_UNKNOWN, REFUND_LINE_AMBIGUOUS
      */
     private function namedLines(OrderSnapshot $order, ?OrderSnapshot $shopOrder, array $invoice, Refund $refund): array
     {
@@ -393,15 +394,26 @@ final class Corrections
                 }
             }
 
-            $match = null;
+            $candidates = [];
 
             foreach ($invoiceLines as $i => $line) {
                 if (!isset($used[$i]) && $orderLine !== null && (string) ($line['name'] ?? '') === $orderLine->name) {
-                    $match = $i;
-
-                    break;
+                    $candidates[$i] = self::number((float) ($line['vat_rate'] ?? 0));
                 }
             }
+
+            // Same-name lines at several rates: only the order line's own rate tells them apart, else a person decides.
+            if (count(array_unique($candidates)) > 1) {
+                $rate = MappingDomains::rate($orderLine->taxRate);
+                $candidates = array_filter($candidates, static fn (string $r) => $r === $rate);
+
+                if ($candidates === []) {
+                    throw new ReviewRequired(ReviewRequired::REFUND_LINE_AMBIGUOUS, "The refund names order line {$refunded->lineKey}, which matches several lines at different VAT rates on Fakturoid invoice {$invoice['number']}; no correction was issued.",
+                        SubjectResolver::orderKey($order), ['invoice_id' => (int) $invoice['id'], 'line_key' => substr($refunded->lineKey, 0, 64)]);
+                }
+            }
+
+            $match = array_key_first($candidates);
 
             if ($match === null) {
                 throw new ReviewRequired(ReviewRequired::REFUND_LINE_UNKNOWN, "The refund names order line {$refunded->lineKey}, which is not found on Fakturoid invoice {$invoice['number']}; no correction was issued.",

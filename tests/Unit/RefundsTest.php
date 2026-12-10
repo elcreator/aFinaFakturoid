@@ -151,6 +151,28 @@ it('corrects the refunded order lines when the refund names them', function () {
         ->and($correction['total'])->toBe(-112.0);
 });
 
+it('corrects a refunded line at its own rate when the invoice has another line of the same name', function () {
+    ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(['name' => 'Book']), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
+    $this->fake->advance(3600);
+
+    $outcome = ($this->refund)(['amount' => 11200, 'lines' => [['l2', 11200, '1']]]);
+
+    expect($outcome->receipt)->toHaveKey('correction_id')
+        ->and(($this->corrections)()[0]['lines'][0])->toMatchArray(['name' => 'Book', 'unit_price' => 112.0, 'vat_rate' => 12.0]);
+});
+
+it('raises REFUND_LINE_AMBIGUOUS when same-name lines differ in rate and none has the order line\'s rate', function () {
+    ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(['name' => 'Book']), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
+    $this->fake->advance(3600);
+    $id = (string) ($this->invoice)()['id'];
+    $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][$id]['lines'][1]['vat_rate'] = 10;
+
+    $outcome = ($this->refund)(['amount' => 11200, 'lines' => [['l2', 11200, '1']]]);
+
+    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_LINE_AMBIGUOUS])
+        ->and(($this->corrections)())->toBe([]);
+});
+
 it('raises REFUND_LINE_UNKNOWN for a refunded line the invoice does not have', function () {
     ($this->paid)();
     $this->fake->advance(3600);

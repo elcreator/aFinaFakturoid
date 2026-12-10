@@ -259,6 +259,8 @@ return [
     'remedy_refund_mixed_rates' => 'Issue the correction in Fakturoid by hand, splitting the refund by VAT rate, then resolve the review item.',
     'error_refund_line_unknown' => 'The refund names an order line that is not found on the Fakturoid invoice.',
     'remedy_refund_line_unknown' => 'Issue the correction in Fakturoid by hand for the refunded lines, then resolve the review item.',
+    'error_refund_line_ambiguous' => 'The refund names an order line that matches several lines of the same name at different VAT rates on the Fakturoid invoice.',
+    'remedy_refund_line_ambiguous' => 'Issue the correction in Fakturoid by hand at the refunded line\'s VAT rate, then resolve the review item.',
     'error_refund_on_advance' => 'The refunded money went on a Fakturoid proforma or a final invoice that settles advances; the advance documents are not corrected automatically.',
     'remedy_refund_on_advance' => 'Correct the tax documents of the advances (or the final invoice) in Fakturoid with your accountant, then resolve the review item.',
     'error_refund_before_invoice' => 'The Fakturoid invoice was issued after the refund; it may already carry the lower amount.',

@@ -524,7 +524,7 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   close by themselves once it is corrected or its review is closed. A correction whose total is under review
   (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
-  have (`REFUND_LINE_UNKNOWN`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
+  have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
   after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
   correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
   invoice is skipped.

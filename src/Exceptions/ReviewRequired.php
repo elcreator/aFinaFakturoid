@@ -36,6 +36,7 @@ final class ReviewRequired extends FakturoidException
     public const CORRECTION_TOTAL_MISMATCH = 'CORRECTION_TOTAL_MISMATCH';
     public const REFUND_MIXED_RATES = 'REFUND_MIXED_RATES';
     public const REFUND_LINE_UNKNOWN = 'REFUND_LINE_UNKNOWN';
+    public const REFUND_LINE_AMBIGUOUS = 'REFUND_LINE_AMBIGUOUS';
     public const REFUND_ON_ADVANCE = 'REFUND_ON_ADVANCE';
     public const REFUND_BEFORE_INVOICE = 'REFUND_BEFORE_INVOICE';
     public const REFUND_NOT_IN_SHOP = 'REFUND_NOT_IN_SHOP';
