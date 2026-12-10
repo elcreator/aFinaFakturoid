@@ -126,6 +126,36 @@ final class RefundDeadlines
         return $out;
     }
 
+    /**
+     * A person resolves a refund under review linked to no item (fakturoid:advances --resolve-refund): it leaves the
+     * deadline watch and its alerts close with the reason. Answers an error code, or null when done.
+     */
+    public function resolveUnlinked(int $rowId, string $reason): ?string
+    {
+        $row = $this->log->byId($rowId);
+
+        if ($row === null || $row->status !== RefundLog::REVIEW || $row->review_id !== null) {
+            return 'not_unlinked';
+        }
+
+        try {
+            $connection = $this->connections->get((string) $row->connection_id);
+        } catch (ConnectionException) {
+            return 'connection_unknown';
+        }
+
+        $this->log->update($rowId, ['status' => RefundLog::RESOLVED]);
+        $this->close($connection, $row, $reason);
+
+        return null;
+    }
+
+    /** @return list<object> */
+    public function unlinked(): array
+    {
+        return $this->log->unlinked();
+    }
+
     /** Closes the refund's open deadline alerts; answers how many. */
     public function close(Connection $connection, object $row, string $reason): int
     {
@@ -189,7 +219,8 @@ final class RefundDeadlines
 
     /**
      * Whether the refund's own review item (linked on the row when raised) was closed by a person. A row without one
-     * (the process stopped between the row and its item, or a row from before the link) leaves the deadline watched.
+     * (a row from before the link that migration 100013 could not link unambiguously) leaves the deadline watched until
+     * a person resolves it (resolveUnlinked).
      */
     private function reviewClosed(object $row): bool
     {

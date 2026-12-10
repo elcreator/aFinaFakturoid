@@ -64,6 +64,11 @@ final class RefundLog
         return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $connectionId)->where('fact_ref', substr($factRef, 0, 191))->first();
     }
 
+    public function byId(int $id): ?object
+    {
+        return $this->db()->table(self::TABLE)->where('id', $id)->first();
+    }
+
     /** What the refunds by hand of an order add up to in a currency, the skipped ones and the fact `$exceptFact` left out. */
     public function manualSum(string $connectionId, string $source, string $localId, string $currency, string $exceptFact): int
     {
@@ -92,6 +97,12 @@ final class RefundLog
     public function open(int $afterId, int $limit): array
     {
         return $this->db()->table(self::TABLE)->whereIn('status', self::OPEN)->whereNotNull('due_on')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    /** @return list<object> rows under review linked to no item (from before FK09b, and not backfilled): only a person resolves them */
+    public function unlinked(int $limit = 200): array
+    {
+        return $this->db()->table(self::TABLE)->where('status', self::REVIEW)->whereNull('review_id')->orderBy('id')->limit($limit)->get()->all();
     }
 
     /** @return list<object> rows that left the open set but may still carry a deadline alert */

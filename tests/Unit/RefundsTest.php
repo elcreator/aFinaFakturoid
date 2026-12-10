@@ -860,6 +860,33 @@ it('keeps watching a refund under review until its review item is closed, not wh
         ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::OVERDUE))->toBe([]);
 });
 
+it('lets a person list and resolve a refund under review that has no linked item, closing its alerts', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE]);
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+    $this->s['refundDeadlines']->run();
+    $advances = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), $input, $advances, $this->s['refundDeadlines']);
+
+    $alerts = ($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::OVERDUE);
+    [$listed, $list] = $command(['--unlinked-refunds' => true]);
+    [$noReason] = $command(['--resolve-refund' => (string) $row->id]);
+    [$resolved] = $command(['--resolve-refund' => (string) $row->id, '--reason' => 'corrected by hand']);
+    [$again] = $command(['--resolve-refund' => (string) $row->id, '--reason' => 'twice']);
+
+    expect($alerts)->toHaveCount(1)
+        ->and($listed)->toBe(0)
+        ->and($list)->toContain("Refund row {$row->id} ")->toContain('REFUND_ON_ADVANCE')
+        ->and($noReason)->toBe(1)
+        ->and($resolved)->toBe(0)
+        ->and($again)->toBe(1)
+        ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('resolved')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::OVERDUE))->toBe([]);
+});
+
 it('keeps watching a refund under review whose own item is not raised, though an earlier refund\'s item was closed after the row', function () {
     ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
     ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
