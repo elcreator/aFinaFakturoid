@@ -361,10 +361,13 @@ it('links a refund under review from before its link to its item only where that
     $two = $row('f4', '3', '2026-12-08 10:00:00');
     $item('3', '2026-12-08 10:00:05', 'resolved');
     $item('3', '2026-12-08 10:00:06');
+    // An earlier refund's item in the row's own second may not be its own: left to the operator.
+    $sameSecond = $row('f5', '4', '2026-12-08 10:00:00');
+    $item('4', '2026-12-08 10:00:00', 'resolved');
     $backfill = fn () => require fakturoidPath('database/migrations/2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php');
     $backfill()->up();
     $backfill()->up();
     $links = DB::table('fakturoid_refunds')->orderBy('id')->pluck('review_id', 'id')->map(fn ($id) => $id === null ? null : (int) $id)->all();
 
-    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null]);
+    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null, $sameSecond => null]);
 });
