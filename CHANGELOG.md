@@ -152,9 +152,12 @@ All notable changes to this package are recorded here. The format follows
   cancel rules, payment removal and the switches `correction_multiple`, `correction_payment_positive`,
   `cancel_paid_refused`, `fire_returns_document`, `correction_non_vat_payer` and `correction_ignores_price_mode`.
 
-- Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
+- `fakturoid:refund --ref=…`: the operator's id of a refund by hand (e.g. the bank transfer's number), so two refunds
+  of the same amount and day are recorded as two; without it a run with the same values is a repeat, as before.
 ### Changed
 
+- The correction deadline of a refund under review is dropped only once a person closes its review item, not while
+  the item is missing (the process stopped before raising it) or only an earlier refund's item of the order is closed.
 - The deadline of a tax document for a received payment follows the account's country and the day of receipt:
   CZ 15 days; SK 15 days or the end of the month of receipt, whichever is later, before 2027, 15 days from
   2027-01-01 and 10 days from 2030-07-01; none elsewhere. A deadline alert closes by itself once the tax document

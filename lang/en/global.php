@@ -286,7 +286,7 @@ return [
     'error_refund_correction_overdue' => 'A refund is not corrected in Fakturoid, and the deadline of its correction has passed.',
     'remedy_refund_correction_overdue' => 'Issue the correction in Fakturoid now (or settle the refund\'s review) and tell your accountant it is late, then resolve the review item.',
     'console_refunds_done' => 'Refunds: :due due alert(s), :overdue overdue alert(s), :closed alert(s) closed.',
-    'console_refund_options' => 'Give the amount, the day and the reason: --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…".',
+    'console_refund_options' => 'Give the amount, the day and the reason: --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…". Optionally --ref=… (at most 64 characters) tells two refunds of the same amount and day apart.',
     'console_refund_skipped' => 'Nothing was corrected in Fakturoid (:reason).',
     'console_refund_review' => 'No correction: a review item was raised (:code). :message',
     'console_refund_corrected' => 'Issued Fakturoid correction :number (id :id), kept in aFina as document :document.',

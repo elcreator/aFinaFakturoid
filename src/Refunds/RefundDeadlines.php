@@ -22,7 +22,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * - **run()** (hourly, with `fakturoid:advances`): a refund still to be corrected (parked, or under a review)
  *   raises REFUND_CORRECTION_DUE `advance.alert_days` before its deadline and REFUND_CORRECTION_OVERDUE after it, each
  *   once; by default only for a business buyer (`advance.deadline_alerts`). A row whose review was closed by a person
- *   is `resolved`; the alerts of a corrected, cancelled or resolved refund close by themselves.
+ *   (an item closed after the row was made, not merely none open) is `resolved`; the alerts of a corrected, cancelled or resolved refund close by themselves.
  */
 final class RefundDeadlines
 {
@@ -98,8 +98,7 @@ final class RefundDeadlines
                 }
 
                 // A review a person closed: the refund is theirs now, and its alerts go with it.
-                if ($row->status === RefundLog::REVIEW && $row->review_code !== null
-                    && $this->reviews->findOpen($connection->id(), (string) $row->review_code, self::orderKey($row)) === null) {
+                if ($row->status === RefundLog::REVIEW && $row->review_code !== null && $this->reviewClosed($connection, $row)) {
                     $this->log->update((int) $row->id, ['status' => RefundLog::RESOLVED]);
                     $out['closed'] += $this->close($connection, $row, 'The refund\'s review was closed.');
 
@@ -186,6 +185,24 @@ final class RefundDeadlines
         }
 
         return $cache[$id];
+    }
+
+    /**
+     * Whether the refund's review was closed by a person: none open, and one closed since the row was made. No item at
+     * all (the process stopped between the row and its review) or only one closed for an earlier refund of the order
+     * leaves the deadline watched.
+     */
+    private function reviewClosed(Connection $connection, object $row): bool
+    {
+        $code = (string) $row->review_code;
+
+        if ($this->reviews->findOpen($connection->id(), $code, self::orderKey($row)) !== null) {
+            return false;
+        }
+
+        $closed = $this->reviews->lastClosed($connection->id(), $code, self::orderKey($row));
+
+        return $closed !== null && strtotime($closed->updatedAt) >= strtotime((string) $row->created_at);
     }
 
     private static function orderKey(object $row): string
