@@ -84,9 +84,10 @@ final class PaymentPoster
             throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The capture is in {$capture->money->currency} and the Fakturoid invoice {$invoice->number} in {$currency}.");
         }
 
-        // A payment 0.1.10 began under the old ref keeps it: its intent's key names this invoice, so it is never
-        // another order's of the same local id.
-        if ($capture->legacyRef !== null && $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef)) !== null) {
+        // A payment 0.1.10 began under the old ref keeps it. An old ref two orders of the event shared is matched only
+        // by its intent, whose key names this invoice; one of a single order also by its reference, as 0.1.10 did.
+        if ($capture->legacyRef !== null && ((!$capture->legacyShared && $this->references->find($this->query($connection, $capture->legacyRef)) !== null)
+            || $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef)) !== null)) {
             $capture = $capture->legacy();
         }
 

@@ -727,6 +727,38 @@ it('meets a payment of several orders that 0.1.10 posted under its old ref again
         ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-old:1001', 'fact-old:1002']);
 });
 
+it('tells apart an old ref two sources shared by the invoice, and matches an unshared one on any document as 0.1.10 did', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    [$a, $b] = array_map(fn ($o) => $this->s['orderRefs']->invoice($this->s['connection'], $o), $orders);
+    $post = fn (int $i, Capture $capture, $invoice) => $this->s['poster']->post($this->s['connection'], $orders[$i], $invoice, $capture, $this->s['client']);
+    $payments = fn () => array_map(fn ($i) => count($i['payments']), ($this->invoices)());
+
+    // Two sources' orders 1001 in one event: 0.1.10 posted the first under `fact-s:1001`.
+    [$shop, $other] = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-s', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['other', '1001', 12100]]]));
+    $old = $post(0, $shop->legacy(), $a);
+    $second = $post(1, $other, $b);
+    $retried = $post(0, $shop, $a);
+    $shared = $payments();
+
+    // One order 1001 in the event: its old payment is met even on another document.
+    [$only] = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-u', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]));
+    $first = $post(0, $only->legacy(), $a);
+    $elsewhere = $post(1, $only, $b);
+
+    expect($second['payment_id'])->not->toBe($old['payment_id'])
+        ->and($retried['payment_id'])->toBe($old['payment_id'])
+        ->and($shared)->toBe([1, 1])
+        ->and($elsewhere['payment_id'])->toBe($first['payment_id'])
+        ->and($payments())->toBe([2, 1]);
+});
+
 it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {
     ($this->order)();
     ($this->order)(['localId' => '1002']);

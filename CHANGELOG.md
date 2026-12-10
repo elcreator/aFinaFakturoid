@@ -153,6 +153,7 @@ All notable changes to this package are recorded here. The format follows
   `cancel_paid_refused`, `fire_returns_document`, `correction_non_vat_payer` and `correction_ignores_price_mode`.
 
 - Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
+
 ### Changed
 
 - A payment of several orders keys each order's Fakturoid payment by its source as well

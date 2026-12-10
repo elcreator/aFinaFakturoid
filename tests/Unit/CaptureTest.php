@@ -26,7 +26,8 @@ it('bounds a long key by a hash of the whole instead of cutting the order away, 
         ->and($a->legacyRef)->toBe(substr($long . ':1001', 0, 156) . '/h-' . substr(hash('sha256', $long . ':1001'), 0, 32))
         ->and(Capture::ref($a->factRef))->toBe($a->factRef)
         ->and([$short[0]->factRef, $short[1]->factRef])->toBe(['fact-1:shop:1001', 'fact-1:shop:1002'])
-        ->and([$short[0]->legacyRef, $short[1]->legacyRef])->toBe(['fact-1:1001', 'fact-1:1002']);
+        ->and([$short[0]->legacyRef, $short[1]->legacyRef])->toBe(['fact-1:1001', 'fact-1:1002'])
+        ->and($short[0]->legacyShared)->toBeFalse();
 });
 
 it('keys two orders of one local id from two sources apart, and leaves a payment of one order as it was', function () {
@@ -35,6 +36,7 @@ it('keys two orders of one local id from two sources apart, and leaves a payment
 
     expect([$a->factRef, $b->factRef])->toBe(['fact-2:shop:1001', 'fact-2:shop%3Aeu%2F2:1001'])
         ->and($a->legacyRef)->toBe($b->legacyRef)
+        ->and([$a->legacyShared, $b->legacyShared])->toBe([true, true])
         ->and([$one->factRef, $one->legacyRef, $one->legacy()->factRef])->toBe(['fact-3', null, 'fact-3'])
         ->and($a->legacy()->factRef)->toBe('fact-2:1001')
         ->and($a->legacy()->legacyRef)->toBeNull();

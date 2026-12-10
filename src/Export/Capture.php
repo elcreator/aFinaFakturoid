@@ -17,7 +17,7 @@ use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
  *   event per capture, the same on every redelivery; the provider reference is shared by all captures of a payment);
  *   with several orders, `<fact>:<source>:<order>` (both url-encoded), one per order;
  * - `legacyRef`: with several orders, the ref 0.1.10 keyed them by (`<fact>:<order>`), so a payment it recorded is
- *   met again on a retry instead of posted twice;
+ *   met again on a retry instead of posted twice; `legacyShared` when another order of the event had the same one;
  * - `paymentId`: what the K44 document links as the payment: the Finance payment uuid when the event is Finance's,
  *   else the provider reference;
  * - `paidAt`: `captured_at`, else the event's `occurred_at`.
@@ -41,6 +41,7 @@ final readonly class Capture
         public string $eventId,
         public ?string $financePaymentId = null,
         public ?string $legacyRef = null,
+        public bool $legacyShared = false,
     ) {
     }
 
@@ -87,6 +88,7 @@ final readonly class Capture
         $capturedAt = is_string($fact->details['captured_at'] ?? null) ? $fact->details['captured_at'] : $event->occurred_at;
         $paidAt = Timestamp::parse($capturedAt) ?? Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable($event->occurred_at);
         $count = count($fact->allocations);
+        $localIds = array_count_values(array_map(static fn ($a) => $a->orderLocalId, $fact->allocations));
         $captures = [];
 
         foreach ($fact->allocations as $allocation) {
@@ -111,6 +113,7 @@ final readonly class Capture
                 $event->event_id,
                 $finance,
                 $count === 1 ? null : self::ref($factRef . ':' . $allocation->orderLocalId),
+                $localIds[$allocation->orderLocalId] > 1,
             );
         }
 
