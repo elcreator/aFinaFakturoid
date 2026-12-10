@@ -53,6 +53,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100012_add_fakturoid_refunds_review_id.php',
         '2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php',
         '2026_12_08_100014_add_fakturoid_refunds_resolution.php',
+        '2026_12_08_100015_add_fakturoid_payment_intents_event_id.php',
     ]);
 
     ($this->migration)()->up();
@@ -116,6 +117,20 @@ it('adds the Finance payment to payment intents, harmlessly twice and reversibly
 
     expect($added)->toBeTrue()
         ->and(Schema::hasColumn('fakturoid_payment_intents', 'finance_payment_id'))->toBeFalse();
+});
+
+it('adds the opening event to payment intents, harmlessly twice and reversibly', function () {
+    $event = fn () => require fakturoidPath('database/migrations/2026_12_08_100015_add_fakturoid_payment_intents_event_id.php');
+    ($this->migration)()->up();
+
+    $event()->up();
+    $event()->up();
+    $added = Schema::hasColumn('fakturoid_payment_intents', 'event_id');
+    $event()->down();
+    $event()->down();
+
+    expect($added)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_payment_intents', 'event_id'))->toBeFalse();
 });
 
 it('adds the send times to payment intents, harmlessly twice and reversibly', function () {

@@ -841,6 +841,113 @@ it('never takes a single-order fact `<fact>:<order>` for the 0.1.10 payment of a
         ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 2]);
 });
 
+// Two orders with room for two payments each, invoiced by hand; posting goes straight to the poster.
+function fakturoidTwoInvoices(object $t): \Closure
+{
+    ($t->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($t->order)($double), ($t->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $t->s['exporter']->export($t->s['connection'], $order, $t->s['client'], InvoiceExporter::MANUAL, null, $t->s['clock']->now());
+    }
+
+    return fn (int $i, Capture $capture) => $t->s['poster']->post($t->s['connection'], $orders[$i], $t->s['orderRefs']->invoice($t->s['connection'], $orders[$i]), $capture, $t->s['client']);
+}
+
+/** Order 1001's capture of a payment of orders 1001 and 1003 (`$source` afina: a Finance payment). */
+function fakturoidSplitCapture(string $fact, ?string $event = null, string $source = 'afina'): Capture
+{
+    return Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'eventId' => $event, 'source' => $source, 'amount' => 24200,
+        'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0];
+}
+
+function fakturoidSingleCapture(string $fact, string $order, ?string $event = null, string $source = 'afina'): Capture
+{
+    return Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'eventId' => $event, 'source' => $source, 'amount' => 12100, 'allocations' => [['shop', $order, 12100]]]))[0];
+}
+
+function fakturoidReviewOf(\Closure $call): ?string
+{
+    try {
+        $call();
+    } catch (ReviewRequired $e) {
+        return $e->errorCode;
+    }
+
+    return null;
+}
+
+it('meets a split payment 0.1.10 posted again when its fact comes back under another event, and reviews one nothing proves', function () {
+    $post = fakturoidTwoInvoices($this);
+    $uuid = fn () => \Illuminate\Support\Str::uuid()->toString();
+
+    // A Finance payment: the 0.1.10 intent on the invoice names the same Finance payment, whatever the event.
+    $old = $post(0, fakturoidSplitCapture('fin', $uuid())->legacy());
+    $writes = count($this->fake->calls('POST'));
+    $again = $post(0, fakturoidSplitCapture('fin', $uuid()));
+    // A gateway's payment: only the event that wrote the ref proves it.
+    $post(0, fakturoidSplitCapture('gw', $uuid(), 'gateway')->legacy());
+    $gateway = count($this->fake->calls('POST'));
+    $refused = fakturoidReviewOf(fn () => $post(0, fakturoidSplitCapture('gw', $uuid(), 'gateway')));
+
+    expect($again['payment_id'])->toBe($old['payment_id'])
+        ->and($gateway)->toBe($writes + 1)
+        ->and($refused)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and(count($this->fake->calls('POST')))->toBe($gateway)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 0]);
+});
+
+it('reviews an intent under the old ref of an order of a split fact that it cannot prove its own, never sending beside it', function () {
+    $post = fakturoidTwoInvoices($this);
+
+    // A single-order fact `x:1001` of order 1001 in flight on the same invoice: the same intent key as split `x`'s 0.1.10 one.
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    expect(fn () => $post(0, fakturoidSingleCapture('x:1001', '1001')))->toThrow(InDoubt::class);
+    $writes = count($this->fake->calls('POST'));
+    $foreign = fakturoidReviewOf(fn () => $post(0, fakturoidSplitCapture('x')));
+
+    // Split `z`'s own 0.1.10 intent in flight, as 0.1.10 left it: no event, and here no Finance payment either.
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    $event = \Illuminate\Support\Str::uuid()->toString();
+    expect(fn () => $post(0, fakturoidSplitCapture('z', $event, 'gateway')->legacy()))->toThrow(InDoubt::class);
+    DB::table(PaymentIntents::TABLE)->where('fact_ref', 'z:1001')->update(['event_id' => null]);
+    $sent = count($this->fake->calls('POST'));
+    $unproven = fakturoidReviewOf(fn () => $post(0, fakturoidSplitCapture('z', $event, 'gateway')));
+
+    expect($foreign)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and($sent)->toBe($writes + 1)
+        ->and($unproven)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and(count($this->fake->calls('POST')))->toBe($sent)
+        ->and(DB::table(PaymentIntents::TABLE)->where('fact_ref', 'like', '%/%')->count())->toBe(0);
+});
+
+it('never lets a single-order fact `<fact>:<order>` take the payment 0.1.10 posted for that order of split `<fact>`', function () {
+    $post = fakturoidTwoInvoices($this);
+    $uuid = fn () => \Illuminate\Support\Str::uuid()->toString();
+
+    $split = $post(0, fakturoidSplitCapture('x', $uuid())->legacy());
+    $writes = count($this->fake->calls('POST'));
+    $taken = fakturoidReviewOf(fn () => $post(0, fakturoidSingleCapture('x:1001', '1001')));
+
+    // A single-order fact of that shape meets its own payment again: by its event, or by its Finance payment.
+    $event = $uuid();
+    $own = $post(1, fakturoidSingleCapture('y:1002', '1002', $event));
+    $sameEvent = $post(1, fakturoidSingleCapture('y:1002', '1002', $event));
+    $otherEvent = $post(1, fakturoidSingleCapture('y:1002', '1002', $uuid()));
+    // A gateway's has neither under another event: a person decides.
+    $post(1, fakturoidSingleCapture('g:1002', '1002', $uuid(), 'gateway'));
+    $gateway = fakturoidReviewOf(fn () => $post(1, fakturoidSingleCapture('g:1002', '1002', $uuid(), 'gateway')));
+
+    expect($taken)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and($sameEvent['payment_id'])->toBe($own['payment_id'])
+        ->and($otherEvent['payment_id'])->toBe($own['payment_id'])
+        ->and($gateway)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and(count($this->fake->calls('POST')))->toBe($writes + 2)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 2])
+        ->and($split['payment_id'])->not->toBe($own['payment_id']);
+});
+
 it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {
     ($this->order)();
     ($this->order)(['localId' => '1002']);

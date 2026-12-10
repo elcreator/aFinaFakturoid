@@ -56,6 +56,15 @@ final readonly class Capture
     }
 
     /**
+     * Whether this single-order ref could also be one 0.1.10 gave an order of a split fact (`<fact>:<order>`, or such
+     * a ref past REF_MAX, kept as its start and hash).
+     */
+    public function spellsLegacy(): bool
+    {
+        return !$this->split && (str_contains($this->factRef, ':') || (strlen($this->factRef) === self::REF_MAX && preg_match('~/h-[0-9a-f]{32}$~', $this->factRef) === 1));
+    }
+
+    /**
      * One capture per allocation of the event.
      *
      * @return list<self>
