@@ -138,6 +138,21 @@ it('raises REFUND_MIXED_RATES when the invoice has several rates and the refund 
         ->and(($this->corrections)())->toBe([]);
 });
 
+it('counts a small genuine line\'s rate and leaves out only the rounding line', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $id = (string) ($this->invoice)()['id'];
+    $lines = &$this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][$id]['lines'];
+    $lines[] = ['name' => 'Rounding', 'quantity' => 1.0, 'unit_price' => 0.01, 'vat_rate' => 0.0];
+
+    $rounded = ($this->refund)(['amount' => 2420]);
+    $lines[] = ['name' => 'Sticker', 'quantity' => 1.0, 'unit_price' => 0.04, 'vat_rate' => 12.0];
+
+    expect($rounded->receipt)->toHaveKey('correction_id')
+        ->and(($this->corrections)()[0]['lines'][0])->toMatchArray(['vat_rate' => 21.0])
+        ->and($this->s['corrections']->rates($this->s['connection'], ($this->invoice)()))->toEqualCanonicalizing(['21', '12']);
+});
+
 it('corrects the refunded order lines when the refund names them', function () {
     ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
     $this->fake->advance(3600);

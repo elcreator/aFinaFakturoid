@@ -349,11 +349,16 @@ final class Corrections
         return null;
     }
 
-    /** The VAT rates of the invoice's lines larger than a rounding line, as Fakturoid writes them. @return list<string> */
+    /**
+     * The VAT rates of the invoice's lines with an amount, as Fakturoid writes them, leaving out only the rounding line
+     * the package adds (its name, no rate or 0 %, within the tolerance). @return list<string>
+     */
     public function rates(Connection $connection, array $invoice): array
     {
         $currency = (string) ($invoice['currency'] ?? '');
         $small = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
+        $names = $this->settings->get($connection, 'rounding.line_name', []);
+        $names = array_merge(is_array($names) ? array_values(array_filter($names, 'is_string')) : [], [Lang::get('line_rounding')]);
         $rates = [];
 
         foreach (is_array($invoice['lines'] ?? null) ? $invoice['lines'] : [] as $line) {
@@ -362,9 +367,11 @@ final class Corrections
             }
 
             $amount = Decimal::minor(number_format((float) ($line['quantity'] ?? 1) * (float) ($line['unit_price'] ?? 0), 2, '.', ''), $currency) ?? 0;
+            $rate = self::number((float) ($line['vat_rate'] ?? 0));
+            $rounding = $rate === '0' && abs($amount) <= $small && in_array((string) ($line['name'] ?? ''), $names, true);
 
-            if (abs($amount) > $small) {
-                $rates[self::number((float) ($line['vat_rate'] ?? 0))] = true;
+            if ($amount !== 0 && !$rounding) {
+                $rates[$rate] = true;
             }
         }
 
