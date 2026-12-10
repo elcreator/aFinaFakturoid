@@ -46,6 +46,9 @@ final class ReviewRequired extends FakturoidException
     public const CANCEL_NEEDS_DECISION = 'CANCEL_NEEDS_DECISION';
     public const REFUND_EXCEEDS_INVOICE = 'REFUND_EXCEEDS_INVOICE';
 
+    /** The item already raised for this failure (a refund links its row to it); settle() reuses it instead of raising again. */
+    public ?int $reviewId = null;
+
     /** @param array<string, mixed> $details */
     public function __construct(string $errorCode, string $message, public readonly string $subjectKey, public readonly array $details = [], ?int $httpStatus = null)
     {

@@ -21,8 +21,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   regime from 2027-01-01 (LB-SK-VAT-85O-6C) and 10 days from 2030-07-01 (LB-SK-VAT-73-2030). Other countries have none.
  * - **run()** (hourly, with `fakturoid:advances`): a refund still to be corrected (parked, or under a review)
  *   raises REFUND_CORRECTION_DUE `advance.alert_days` before its deadline and REFUND_CORRECTION_OVERDUE after it, each
- *   once; by default only for a business buyer (`advance.deadline_alerts`). A row whose review was closed by a person
- *   is `resolved`; the alerts of a corrected, cancelled or resolved refund close by themselves.
+ *   once; by default only for a business buyer (`advance.deadline_alerts`). A row whose own review item (`review_id`)
+ *   was closed by a person is `resolved`; the alerts of a corrected, cancelled or resolved refund close by themselves.
  */
 final class RefundDeadlines
 {
@@ -98,8 +98,7 @@ final class RefundDeadlines
                 }
 
                 // A review a person closed: the refund is theirs now, and its alerts go with it.
-                if ($row->status === RefundLog::REVIEW && $row->review_code !== null
-                    && $this->reviews->findOpen($connection->id(), (string) $row->review_code, self::orderKey($row)) === null) {
+                if ($row->status === RefundLog::REVIEW && $this->reviewClosed($row)) {
                     $this->log->update((int) $row->id, ['status' => RefundLog::RESOLVED]);
                     $out['closed'] += $this->close($connection, $row, 'The refund\'s review was closed.');
 
@@ -125,6 +124,42 @@ final class RefundDeadlines
         }
 
         return $out;
+    }
+
+    /**
+     * A person resolves a refund under review linked to no item (fakturoid:advances --resolve-refund): it leaves the
+     * deadline watch, the row keeps who, when and why, and its alerts close with the reason. Answers an error code, or
+     * null when done.
+     */
+    public function resolveUnlinked(int $rowId, string $reason, string $by = 'console'): ?string
+    {
+        $row = $this->log->byId($rowId);
+
+        if ($row === null || $row->status !== RefundLog::REVIEW || $row->review_id !== null) {
+            return 'not_unlinked';
+        }
+
+        try {
+            $connection = $this->connections->get((string) $row->connection_id);
+        } catch (ConnectionException) {
+            return 'connection_unknown';
+        }
+
+        $this->log->update($rowId, [
+            'status' => RefundLog::RESOLVED,
+            'resolution_reason' => mb_substr($reason, 0, 191),
+            'resolved_by' => mb_substr($by, 0, 64),
+            'resolved_at' => \DateTime::createFromInterface($this->clock->now())->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
+        ]);
+        $this->close($connection, $row, $reason);
+
+        return null;
+    }
+
+    /** @return list<object> */
+    public function unlinked(): array
+    {
+        return $this->log->unlinked();
     }
 
     /** Closes the refund's open deadline alerts; answers how many. */
@@ -167,7 +202,8 @@ final class RefundDeadlines
         $this->reviews->raise($connection->id(), $connection->environment(), $alert === 'overdue' ? self::OVERDUE : self::DUE, RefundLog::subjectKey($row), [
             'order_local_id' => (string) $row->order_local_id, 'amount_minor' => (int) $row->amount_minor, 'currency' => (string) $row->currency,
             'refunded_on' => substr((string) $row->refunded_on, 0, 10), 'due_on' => $due,
-        ] + array_filter(['review' => $row->review_code]));
+        ] + array_filter(['review' => $row->review_code,
+            'action' => $row->status === RefundLog::REVIEW && $row->review_id === null ? "fakturoid:advances --resolve-refund={$row->id} --reason=..." : null]));
         $this->log->update((int) $row->id, ['alerted' => $alert]);
 
         return $alert;
@@ -188,9 +224,15 @@ final class RefundDeadlines
         return $cache[$id];
     }
 
-    private static function orderKey(object $row): string
+    /**
+     * Whether the refund's own review item (linked on the row when raised) was closed by a person. A row without one
+     * (a row from before the link that migration 100013 could not link unambiguously) leaves the deadline watched until
+     * a person resolves it (resolveUnlinked).
+     */
+    private function reviewClosed(object $row): bool
     {
-        // SubjectResolver::orderKey() of the refund's order.
-        return substr("order:{$row->order_source}:{$row->order_local_id}", 0, 128);
+        $item = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+
+        return $item !== null && !$item->isOpen();
     }
 }

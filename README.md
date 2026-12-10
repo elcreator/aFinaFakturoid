@@ -526,7 +526,13 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   (LB-CZ-VAT-42), SK 15 days from the end of its month (LB-SK-VAT-73-1E; 10 days from 2030-07-01). The hourly
   `fakturoid:advances` raises `REFUND_CORRECTION_DUE` (`advance.alert_days` before) and `REFUND_CORRECTION_OVERDUE`
   for a refund still parked or under review, by default for business buyers only (`advance.deadline_alerts`); they
-  close by themselves once it is corrected or its review is closed. A correction whose total is under review
+  close by themselves once it is corrected or its review is closed. Each refund under review has its own item (subject
+  `fakturoid_refund:<id>`), so two refunds of one order are closed apart. A refund under review from before that link
+  which could not be linked unambiguously is listed by `fakturoid:advances --unlinked-refunds` and resolved by hand
+  with `--resolve-refund=<id> --reason="…"` (its alert names the action); the row keeps the reason, who and when
+  (`resolution_reason`, `resolved_by`, `resolved_at`). **Known limit:** the backfill links only an item raised after
+  the row's second, so a legacy refund whose item was raised in that same second stays unlinked and is resolved by
+  hand rather than risk taking an earlier refund's item. A correction whose total is under review
   (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
@@ -544,10 +550,11 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   kept and stated on the correction) and then
   raises `REFUND_NOT_IN_SHOP`: record the refund in the shop by hand. Under the `tax_document` scenario the money
   sits on advance documents, so the command ends in `REFUND_ON_ADVANCE` for a person.
-- **Known limits.** Two refunds by hand of the same order, amount and day are taken as one: the second run counts
-  as a repeat of the first and records nothing. Enter the second one in Fakturoid by hand. If the process stops
-  between marking a refund for review and raising its review item, the refund's correction deadline is not watched;
-  check `fakturoid_refunds` rows in `review` that have no open review item.
+- **Repeats and `--ref`.** The same order, amount and day run again is a repeat and records nothing new. Two
+  refunds of the same amount on the same day are told apart by `--ref=…` (the bank transfer's number, at most 64
+  characters): another ref is another refund, with its own row in `fakturoid_refunds` and its own correction
+  deadline. An invoice takes one correction, so a second refund of a corrected invoice ends in `CORRECTION_EXISTS`
+  for a person. A refund under review stays watched for its deadline until a person closes its review item.
 
 ## Inbound: webhooks and polling
 

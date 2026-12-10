@@ -50,6 +50,9 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100009_create_fakturoid_issue_intents.php',
         '2026_12_08_100010_add_fakturoid_advances_tracking.php',
         '2026_12_08_100011_create_fakturoid_refunds.php',
+        '2026_12_08_100012_add_fakturoid_refunds_review_id.php',
+        '2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php',
+        '2026_12_08_100014_add_fakturoid_refunds_resolution.php',
     ]);
 
     ($this->migration)()->up();
@@ -320,4 +323,66 @@ it('creates the refunds table with one row per connection and refund fact, witho
     $refunds()->down();
 
     expect(Schema::hasTable('fakturoid_refunds'))->toBeFalse();
+});
+
+it('links a refund to its review item, harmlessly twice and reversibly', function () {
+    $refunds = fn () => require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php');
+    $link = fn () => require fakturoidPath('database/migrations/2026_12_08_100012_add_fakturoid_refunds_review_id.php');
+    $refunds()->up();
+    $link()->up();
+    $link()->up();
+    $added = Schema::hasColumn('fakturoid_refunds', 'review_id');
+    $link()->down();
+    $link()->down();
+
+    expect($added)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_refunds', 'review_id'))->toBeFalse()
+        ->and(Schema::hasColumn('fakturoid_refunds', 'review_code'))->toBeTrue();
+});
+
+it('adds who resolved a refund by hand, when and why, harmlessly twice and reversibly', function () {
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    $resolution = fn () => require fakturoidPath('database/migrations/2026_12_08_100014_add_fakturoid_refunds_resolution.php');
+    $resolution()->up();
+    $resolution()->up();
+    $columns = Schema::getColumnListing('fakturoid_refunds');
+    $resolution()->down();
+    $resolution()->down();
+
+    expect($columns)->toContain('resolution_reason', 'resolved_by', 'resolved_at')
+        ->and(Schema::hasColumn('fakturoid_refunds', 'resolution_reason'))->toBeFalse()
+        ->and(Schema::hasColumn('fakturoid_refunds', 'resolved_at'))->toBeFalse();
+});
+
+it('links a refund under review from before its link to its item only where that is unambiguous, harmlessly twice', function () {
+    ($this->migration)()->up();
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    (require fakturoidPath('database/migrations/2026_12_08_100012_add_fakturoid_refunds_review_id.php'))->up();
+    $conn = '0192a4f0-7c1e-7d3a-9b1e-000000000001';
+    $row = fn (string $fact, string $order, string $at, string $code = 'REFUND_ON_ADVANCE') => DB::table('fakturoid_refunds')->insertGetId([
+        'connection_id' => $conn, 'order_source' => 'shop', 'order_local_id' => $order, 'fact_ref' => $fact, 'amount_minor' => 100, 'currency' => 'CZK',
+        'refunded_on' => '2026-12-08', 'status' => 'review', 'review_code' => $code, 'created_at' => $at, 'updated_at' => $at]);
+    $item = fn (string $order, string $at, string $status = 'open', string $code = 'REFUND_ON_ADVANCE') => DB::table('fakturoid_reviews')->insertGetId(fakturoidReview([
+        'code' => $code, 'subject_key' => "order:shop:{$order}", 'created_at' => $at, 'updated_at' => $at, 'status' => $status, 'open_marker' => $status === 'open' ? true : null]));
+    // One row, one item since it: linked, even closed.
+    $single = $row('f1', '1', '2026-12-08 10:00:00');
+    $singleItem = $item('1', '2026-12-08 10:00:01', 'resolved');
+    $item('1', '2026-12-07 10:00:00', 'resolved');
+    // Two rows of one order and code, one item: neither.
+    $shared1 = $row('f2', '2', '2026-12-08 10:00:00');
+    $shared2 = $row('f3', '2', '2026-12-08 10:00:00');
+    $item('2', '2026-12-08 10:00:05');
+    // One row, two items since it: none.
+    $two = $row('f4', '3', '2026-12-08 10:00:00');
+    $item('3', '2026-12-08 10:00:05', 'resolved');
+    $item('3', '2026-12-08 10:00:06');
+    // An earlier refund's item in the row's own second may not be its own: left to the operator.
+    $sameSecond = $row('f5', '4', '2026-12-08 10:00:00');
+    $item('4', '2026-12-08 10:00:00', 'resolved');
+    $backfill = fn () => require fakturoidPath('database/migrations/2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php');
+    $backfill()->up();
+    $backfill()->up();
+    $links = DB::table('fakturoid_refunds')->orderBy('id')->pluck('review_id', 'id')->map(fn ($id) => $id === null ? null : (int) $id)->all();
+
+    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null, $sameSecond => null]);
 });

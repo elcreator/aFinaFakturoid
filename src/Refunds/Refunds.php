@@ -79,7 +79,7 @@ final class Refunds
         try {
             $receipt = $this->correct($connection, $refund, $shop, $client);
         } catch (ReviewRequired $e) {
-            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode]);
+            $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e);
 
             throw $e;
         }
@@ -91,7 +91,7 @@ final class Refunds
             default => RefundLog::SKIPPED,
         };
         $this->log->update((int) $row->id, array_filter(['status' => $status, 'invoice_id' => $receipt['invoice_id'] ?? null, 'correction_id' => $receipt['correction_id'] ?? null,
-            'review_code' => $receipt['review'] ?? null]));
+            'review_code' => $receipt['review'] ?? null, 'review_id' => $receipt['review_id'] ?? null]));
 
         if ($this->deadlines !== null) {
             $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef), 'The refund is corrected.');
@@ -105,6 +105,24 @@ final class Refunds
         }
 
         return $receipt;
+    }
+
+    /**
+     * Raises the refund's own review item, keyed by its row (not the order): two refunds of one order are closed apart,
+     * and RefundDeadlines resolves a refund only once its linked item is closed. A replay keeps the item already linked.
+     */
+    private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e): int
+    {
+        // One transaction: a stop between the item and the row's link leaves neither, and the replay raises it again.
+        return $this->log->transaction(function ($db) use ($connection, $row, $refund, $e): int {
+            $linked = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+            $id = $linked !== null && $linked->isOpen() && $linked->code === $e->errorCode ? $linked->id
+                : $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, RefundLog::subjectKey($row),
+                    $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef])->id;
+            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id], $db);
+
+            return $id;
+        });
     }
 
     /**
@@ -213,11 +231,13 @@ final class Refunds
      * A bank transfer refunded outside Finance (`fakturoid:refund`, until KR-17): the order must hold a Finance capture
      * of a Fakturoid payment; the refund goes the same way as one from Finance, and REFUND_NOT_IN_SHOP is raised once
      * Fakturoid has it (a correction or a cancel), since the shop learns nothing of it. A review instead is thrown.
+     * The refund is known by its order, amount, day and the operator's `$ref` (a bank transfer number): the same values
+     * again are a repeat, another ref is another refund.
      *
      * @return array<string, mixed>
      * @throws FakturoidException
      */
-    public function bankRefund(Connection $connection, OrderSnapshot $order, Money $money, \DateTimeImmutable $refundedAt, FakturoidClient $client, ?string $reason = null): array
+    public function bankRefund(Connection $connection, OrderSnapshot $order, Money $money, \DateTimeImmutable $refundedAt, FakturoidClient $client, ?string $reason = null, ?string $ref = null): array
     {
         $payments = ($this->financePayments)($order) ?? [];
         $bank = array_values(array_filter($payments, static fn (PaymentRecord $p) => $p->provider === 'fakturoid' && $p->currency === $money->currency));
@@ -226,7 +246,10 @@ final class Refunds
             throw new OrderRefused(OrderRefused::REFUND_NOT_BANK, "Order {$order->localId} has no bank transfer captured from Fakturoid; a gateway payment is refunded through aFina, which issues the correction itself.");
         }
 
-        $fact = 'manual-' . substr(hash('sha256', implode('|', [$order->source, $order->localId, $money->amount_minor, $money->currency, $refundedAt->format('Y-m-d')])), 0, 24);
+        $key = [$order->source, $order->localId, $money->amount_minor, $money->currency, $refundedAt->format('Y-m-d')];
+        $ref = trim((string) $ref);
+        // Without a ref the key stays as before, so a refund recorded earlier is still found on a repeat.
+        $fact = 'manual-' . substr(hash('sha256', implode('|', $ref === '' ? $key : [...$key, 'ref:' . $ref])), 0, 24);
         // What the bank transfers have left: refunded in Finance or by hand here before (a replay of this very refund aside).
         $left = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $bank))
             - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact);
@@ -244,7 +267,10 @@ final class Refunds
             return $receipt;
         }
 
-        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP, SubjectResolver::orderKey($order),
+        // Keyed by the refund's row: another refund by hand of the order is another item, not a repeat of this one.
+        $row = $this->log->find($connection->id(), $fact);
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP,
+            $row !== null ? RefundLog::subjectKey($row) : SubjectResolver::orderKey($order),
             array_filter(['order_local_id' => $order->localId, 'amount_minor' => $money->amount_minor, 'currency' => $money->currency, 'fact_ref' => $fact,
                 'reason' => $reason === null ? null : mb_substr($reason, 0, 191)]));
 

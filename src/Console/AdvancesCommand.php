@@ -20,12 +20,47 @@ class AdvancesCommand extends Command
     protected $signature = 'fakturoid:advances'
         . ' {--issue-late= : Fakturoid payment id whose overdue tax document is issued now, once}'
         . ' {--connection= : Connection id, when the payment id is known in several}'
-        . ' {--reason= : Why it is issued late (closes the overdue review)}';
+        . ' {--reason= : Why it is issued late (closes the overdue review), or why the refund is resolved}'
+        . ' {--unlinked-refunds : List refunds under review linked to no review item (from before their link)}'
+        . ' {--resolve-refund= : Refund row id (subject fakturoid_refund:<id>) under review without an item, resolved by hand}';
 
     protected $description = 'Check the tax document deadlines of Fakturoid proforma payments and retry what waits.';
 
     public function handle(AdvanceDeadlines $deadlines, RefundDeadlines $refunds): int
     {
+        if ($this->option('unlinked-refunds')) {
+            foreach ($refunds->unlinked() as $row) {
+                $this->line(Lang::get('console_refund_unlinked', ['id' => $row->id, 'order' => $row->order_local_id, 'code' => $row->review_code ?? '-',
+                    'amount' => $row->amount_minor, 'currency' => $row->currency, 'day' => substr((string) $row->refunded_on, 0, 10)]));
+            }
+
+            return self::SUCCESS;
+        }
+
+        $resolve = trim((string) $this->option('resolve-refund'));
+
+        if ($resolve !== '') {
+            $reason = trim((string) $this->option('reason'));
+
+            if (preg_match('~^[1-9]\d*$~', $resolve) !== 1 || $reason === '') {
+                $this->error(Lang::get('console_refund_resolve_options'));
+
+                return self::FAILURE;
+            }
+
+            $error = $refunds->resolveUnlinked((int) $resolve, mb_substr($reason, 0, 191), 'console');
+
+            if ($error !== null) {
+                $this->error(Lang::get('console_refund_resolve_refused', ['reason' => $error]));
+
+                return self::FAILURE;
+            }
+
+            $this->info(Lang::get('console_refund_resolved', ['id' => $resolve]));
+
+            return self::SUCCESS;
+        }
+
         $payment = trim((string) $this->option('issue-late'));
 
         if ($payment === '') {
