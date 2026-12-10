@@ -455,6 +455,22 @@ it('settles a review of one refunded order and corrects the others', function ()
         ->and(($this->corrections)())->toHaveCount(1);
 });
 
+it('corrects the later refunded orders when an earlier one fails for good, with a review on the failed one', function () {
+    ($this->paid)();
+    $this->s['orders']->put(fakturoidOrder(['localId' => '1002', 'total' => 12100]));
+    $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['eventId' => '0192a4f0-0000-7000-8000-0000000000c2', 'orderId' => '1002']));
+    $this->fake->advance(3600);
+    // Order 1002 comes first: its correction is refused.
+    $this->fake->inject(Fault::refused('lines', 'is invalid'), 'POST', 'accounts/*/invoices.json');
+
+    $outcome = ($this->refund)(['amount' => 3000, 'allocations' => [['shop', '1002', 1000], ['shop', '1001', 2000]]]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::PERMANENT)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0]['total'])->toBe(-20.0)
+        ->and(array_map(fn ($r) => [$r->code, $r->subjectKey], ($this->reviews)()))->toBe([['VALIDATION_LINES', 'order:shop:1002']]);
+});
+
 it('retries a refund whose payment back is in doubt, and finds the payment instead of sending it twice', function () {
     ($this->paid)();
     $this->fake->advance(3600);
