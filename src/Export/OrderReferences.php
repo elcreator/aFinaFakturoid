@@ -54,13 +54,13 @@ final class OrderReferences
     /** Whether the order has an invoice or a proforma referenced in the connection (an order cancel may concern it). */
     public function hasDocuments(Connection $connection, string $orderSource, string $orderLocalId): bool
     {
-        foreach ([self::ROLE_INVOICE, self::ROLE_PROFORMA] as $role) {
-            if ($this->references->find(new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $orderLocalId, $connection->id(), $connection->environment(), $orderSource, $role)) !== null) {
-                return true;
-            }
-        }
+        return $this->has($connection, $orderSource, $orderLocalId, self::ROLE_INVOICE) || $this->has($connection, $orderSource, $orderLocalId, self::ROLE_PROFORMA);
+    }
 
-        return false;
+    /** Whether the order has a document of `$role` referenced in the connection. */
+    public function has(Connection $connection, string $orderSource, string $orderLocalId, string $role): bool
+    {
+        return $this->references->find(new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $orderLocalId, $connection->id(), $connection->environment(), $orderSource, $role)) !== null;
     }
 
     private function issued(Connection $connection, OrderSnapshot $order, string $role): ?IssuedInvoice

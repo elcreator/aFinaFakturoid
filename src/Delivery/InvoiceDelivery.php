@@ -203,13 +203,15 @@ final class InvoiceDelivery
         $pending = $this->proformas !== null && $event->source_entity_type === 'order' && $this->proformas->pending($connection, $event->source, $event->source_entity_id);
         // Documents of the order in this connection: its cancellation concerns them whatever the triggers (§13.3).
         $documents = $this->cancellations !== null && $event->source_entity_type === 'order' && $this->cancellations->concerns($connection, $event->source, $event->source_entity_id);
+        // An invoice whose create is in flight: its cancellation waits until the reference is attached.
+        $inFlight = $this->cancellations !== null && $event->source_entity_type === 'order' && $this->cancellations->invoiceInFlight($connection, $event->source, $event->source_entity_id);
 
-        if (!$onStatus && !$onOrder && !$pending && !$documents) {
+        if (!$onStatus && !$onOrder && !$pending && !$documents && !$inFlight) {
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
         // The intent was made for this source: a source setting changed since does not stop its lookup.
-        if ($event->source_entity_type !== 'order' || (!$pending && !$documents && !$this->ourSource($connection, $event->source))) {
+        if ($event->source_entity_type !== 'order' || (!$pending && !$documents && !$inFlight && !$this->ourSource($connection, $event->source))) {
             return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
         }
 
@@ -217,6 +219,11 @@ final class InvoiceDelivery
             try {
                 $order = $this->orders->read($connection, $event->source_entity_id);
             } catch (OrderRefused $e) {
+                if ($e->errorCode === OrderRefused::ORDER_CANCELLED && $inFlight) {
+                    return $this->mapper->map(new WaitingFor(WaitingFor::AWAITING_INVOICE, "The invoice of order {$event->source_entity_id} may be issued but is not attached yet; its cancellation is handled once it is.",
+                        [['source' => $event->source, 'entity_type' => 'order', 'entity_id' => $event->source_entity_id]]));
+                }
+
                 if ($e->errorCode === OrderRefused::ORDER_CANCELLED && $this->cancellations !== null && ($pending || $documents)) {
                     return DeliveryOutcome::succeeded($this->cancelled($connection, $event, $pending, $e));
                 }

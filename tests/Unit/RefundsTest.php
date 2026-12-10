@@ -330,6 +330,28 @@ it('cancels an unpaid proforma of a cancelled order', function () {
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toHaveCount(1);
 });
 
+it('parks the cancel of an order whose invoice create is in flight, and corrects the invoice once it is attached', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+
+    try {
+        ($this->unpaid)();
+    } catch (\Throwable) {
+        // The create's answer is lost: its intent is sent, its reference is not attached.
+    }
+
+    $parked = ($this->cancelled)();
+    $this->fake->advance(3600);
+    ($this->unpaid)();
+    $outcome = ($this->cancelled)();
+
+    expect($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($parked->code)->toBe('AWAITING_INVOICE')
+        ->and(array_map(fn ($subject) => $subject->toArray(), $parked->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001']])
+        ->and($outcome->receipt['cancellation']['invoice'])->toHaveKey('correction_id')
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
 it('corrects the whole unpaid invoice of a VAT payer when its order is cancelled', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     ($this->unpaid)();

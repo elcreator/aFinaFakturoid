@@ -29,6 +29,7 @@ use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -65,6 +66,7 @@ final class Cancellations
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?IssueIntents $intents = null,
     ) {
     }
 
@@ -72,6 +74,22 @@ final class Cancellations
     public function concerns(Connection $connection, string $orderSource, string $orderLocalId): bool
     {
         return $this->references->hasDocuments($connection, $orderSource, $orderLocalId);
+    }
+
+    /** Whether an invoice of the order may be in Fakturoid without its reference attached yet: its create is in flight. */
+    public function invoiceInFlight(Connection $connection, string $orderSource, string $orderLocalId): bool
+    {
+        if ($this->intents === null || $this->references->has($connection, $orderSource, $orderLocalId, OrderReferences::ROLE_INVOICE)) {
+            return false;
+        }
+
+        foreach ([InvoiceIssuer::INVOICE, InvoiceIssuer::FINAL] as $type) {
+            if ($this->intents->mayExist($connection->id(), $orderSource, $orderLocalId, $type)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -761,7 +761,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['corrections'] = new \Elcreator\aFinaFakturoid\Refunds\Corrections($s['issuer'], $s['issueIntents'], $s['orderRefs'], $s['recorder'], $s['queries'], $s['registry'],
         $s['runner'], $s['reviews'], $s['settings'], $s['clock']);
     $s['cancellations'] = new \Elcreator\aFinaFakturoid\Refunds\Cancellations($s['runner'], $s['orderRefs'], $s['corrections'], $s['queries'], $s['registry'], $s['reviews'],
-        $s['settings'], $s['clock']);
+        $s['settings'], $s['clock'], $s['issueIntents']);
     $s['refundLog'] = new \Elcreator\aFinaFakturoid\Refunds\RefundLog();
     $s['refundDeadlines'] = new \Elcreator\aFinaFakturoid\Refunds\RefundDeadlines($s['refundLog'], $s['repo'], $s['reviews'], $s['settings'], $s['clock']);
     $s['refunds'] = new \Elcreator\aFinaFakturoid\Refunds\Refunds($s['reader'], $s['orderRefs'], $s['corrections'], $s['cancellations'], $s['issueIntents'], $s['router'],

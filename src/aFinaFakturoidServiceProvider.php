@@ -401,6 +401,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(IssueIntents::class),
         ));
         $this->app->singleton(Refunds::class, static fn ($app) => new Refunds(
             $app->make(OrderReader::class),
