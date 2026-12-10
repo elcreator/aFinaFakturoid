@@ -317,6 +317,8 @@ only by its members, and a view without `allocations`, or with an allocation mis
   final payment issued it. In a payment of several orders each order goes on its own: the ready ones are issued
   and paid, one that fails for good gets a review on its own order (with the failure's code), and the event waits
   for the others; it fails only when none is left waiting.
+  Each order's Fakturoid payment is keyed `<fact>:<order source>:<order id>` (both url-encoded); one posted by 0.1.10
+  under `<fact>:<order id>` is found again on a retry and not posted twice.
   The order's route is pinned to the connection before its first invoice is created; an invoice found without the
   pin pins it, and a pin to another connection is the review `ROUTE_PIN_CONFLICT` (nothing is issued).
   `on_status` issues it when the order reaches one of `invoice.supply_statuses` (the shop's status codes).

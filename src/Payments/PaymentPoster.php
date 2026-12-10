@@ -84,6 +84,12 @@ final class PaymentPoster
             throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The capture is in {$capture->money->currency} and the Fakturoid invoice {$invoice->number} in {$currency}.");
         }
 
+        // A payment 0.1.10 began under the old ref keeps it: its intent's key names this invoice, so it is never
+        // another order's of the same local id.
+        if ($capture->legacyRef !== null && $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef)) !== null) {
+            $capture = $capture->legacy();
+        }
+
         $stored = $this->references->find($this->query($connection, $capture->factRef));
 
         if ($stored !== null) {
@@ -92,7 +98,7 @@ final class PaymentPoster
 
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
         $amount = $capture->money->amount_minor;
-        $key = InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoice->id . '/fact-' . $capture->factRef);
+        $key = $this->operationKey($connection, $invoice->id, $capture->factRef);
         $intent = $this->intents->claim($connection, $invoice->id, $amount, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
 
         if ($intent === null || $intent->status === PaymentIntents::VOID) {
@@ -268,6 +274,11 @@ final class PaymentPoster
     public function query(Connection $connection, string $factRef): ReferenceQuery
     {
         return new ReferenceQuery('fakturoid', self::ENTITY, self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
+    }
+
+    private function operationKey(Connection $connection, int $invoiceId, string $factRef): string
+    {
+        return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoiceId . '/fact-' . $factRef);
     }
 
     /** @return array{payment_id: int, adopted: bool} */

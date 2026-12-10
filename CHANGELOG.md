@@ -155,6 +155,10 @@ All notable changes to this package are recorded here. The format follows
 - Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
 ### Changed
 
+- A payment of several orders keys each order's Fakturoid payment by its source as well
+  (`<fact>:<source>:<order>`, both url-encoded), so two orders of one local id from two sources get two payments; a
+  payment 0.1.10 posted under `<fact>:<order>` is found again on a retry and not posted twice.
+
 - The deadline of a tax document for a received payment follows the account's country and the day of receipt:
   CZ 15 days; SK 15 days or the end of the month of receipt, whichever is later, before 2027, 15 days from
   2027-01-01 and 10 days from 2030-07-01; none elsewhere. A deadline alert closes by itself once the tax document

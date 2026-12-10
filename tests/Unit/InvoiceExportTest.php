@@ -705,6 +705,38 @@ it('posts one payment per order for a payment of several orders with a fact id o
         ->and(DB::table(PaymentIntents::TABLE)->distinct()->count('fact_ref'))->toBe(2);
 });
 
+it('meets a payment of several orders that 0.1.10 posted under its old ref again instead of posting it twice', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    $orders = [($this->order)(), ($this->order)(['localId' => '1002'])];
+    $event = ['amount' => 24200, 'factId' => 'fact-old', 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    // What 0.1.10 did: one payment per order keyed `<fact>:<order>`.
+    foreach (Capture::fromEvent(fakturoidCaptured($event)) as $i => $capture) {
+        $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture->legacy(), $this->s['client']);
+    }
+    $writes = count($this->fake->calls('POST'));
+
+    $again = ($this->deliver)($event);
+
+    expect($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 1])
+        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-old:1001', 'fact-old:1002']);
+});
+
+it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {
+    ($this->order)();
+    ($this->order)(['localId' => '1002']);
+
+    $both = ($this->deliver)(['amount' => 24200, 'factId' => 'fact-new', 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]]);
+
+    expect($both->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-new:shop:1001', 'fact-new:shop:1002']);
+});
+
 it('fails a payment of two orders with one incomplete allocation permanently, without touching either order', function () {
     ($this->order)();
     ($this->order)(['localId' => '1002']);
