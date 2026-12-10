@@ -326,8 +326,8 @@ only by its members, and a view without `allocations`, or with an allocation mis
   Known limits: what nothing proves this capture's is the review `POSSIBLE_DUPLICATE_PAYMENT` and nothing is posted:
   a payment of another fact under that ref; a 0.1.10 payment of a provider other than Finance whose fact comes back
   under another event id; an intent 0.1.10 left in flight (it kept no event) of such a payment; and a single-order
-  fact of such a provider whose id holds a colon, delivered again under another event id after its intent was
-  opened before this version. Check the payments on the invoice and enter the order's payment in Fakturoid by hand
+  fact of such a provider whose id holds a colon, delivered again under another event id once anything of it is
+  stored. Check the payments on the invoice and enter the order's payment in Fakturoid by hand
   if it is missing.
   The order's route is pinned to the connection before its first invoice is created; an invoice found without the
   pin pins it, and a pin to another connection is the review `ROUTE_PIN_CONFLICT` (nothing is issued).
@@ -533,7 +533,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   no fact id can spell it; one handled by 0.1.11 to 0.1.13 under `<fact>:<source>:<order id>` is met again under
   that row when it holds the same order, refund id and amount. **Known limit:** a row of another refund under either
   ref (a single-order fact whose id spells `<fact>:<source>:<order id>`) is the review `POSSIBLE_DUPLICATE_REFUND`,
-  and nothing is corrected; compare both refunds and correct the missing one by hand.
+  and nothing is corrected; compare both refunds and correct the missing one by hand. A single-order refund met that
+  way has no row of its own, so no correction deadline is watched for it.
 - **Deadlines.** `fakturoid_refunds` keeps each refund with the deadline of its correction: CZ 15 days from the refund
   (LB-CZ-VAT-42), SK 15 days from the end of its month (LB-SK-VAT-73-1E; 10 days from 2030-07-01). The hourly
   `fakturoid:advances` raises `REFUND_CORRECTION_DUE` (`advance.alert_days` before) and `REFUND_CORRECTION_OVERDUE`

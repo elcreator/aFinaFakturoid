@@ -77,13 +77,14 @@ final class Refunds
         $foreign = null;
 
         // An order of a refund of several that 0.1.11 to 0.1.13 handled keeps its old row and keys. A row there of
-        // another refund (a single-order fact spelling `<fact>:<source>:<order>`) is a person's decision.
-        if ($refund->split && $refund->legacyRef !== null && $this->log->find($connection->id(), $refund->factRef, split: true) === null) {
-            $old = $this->log->find($connection->id(), $refund->legacyRef);
+        // another refund (a single-order fact spelling `<fact>:<source>:<order>`) is a person's decision, on every
+        // delivery; only one written after this refund's own row is no concern of it.
+        if ($refund->split && $refund->legacyRef !== null && ($old = $this->log->find($connection->id(), $refund->legacyRef)) !== null) {
+            $own = $this->log->find($connection->id(), $refund->factRef, split: true);
 
-            if ($old !== null && RefundLog::holds($old, $refund)) {
+            if ($own === null && RefundLog::holds($old, $refund)) {
                 $refund = $refund->legacy();
-            } elseif ($old !== null) {
+            } elseif ($own === null || (int) $old->id < (int) $own->id || RefundLog::holds($old, $refund)) {
                 $foreign = $this->duplicate($connection, $refund, $shop, $old);
             }
         }

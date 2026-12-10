@@ -1119,9 +1119,12 @@ it('reviews a refund whose old or own ref another refund holds, touching neither
     fakturoidHandleRefund($this, fakturoidSingleRefund('rf-x:shop:1001'));
     $writes = count($this->fake->writes());
     $splitAfter = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-x'));
+    // Delivered again (another order of the refund was parked): still a review.
+    $again = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-x'));
     $own = DB::table('fakturoid_refunds')->where('split', true)->first();
 
     expect($splitAfter)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+        ->and($again)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
         ->and(count($this->fake->writes()))->toBe($writes)
         ->and([$own->fact_ref, $own->status, $own->review_code])->toBe(['rf-x/shop/1001', 'review', ReviewRequired::POSSIBLE_DUPLICATE_REFUND])
         ->and(DB::table('fakturoid_refunds')->where('fact_ref', 'rf-x:shop:1001')->value('status'))->toBe('corrected');
@@ -1139,4 +1142,17 @@ it('never lets a single-order fact `<fact>:<source>:<order>` take the row 0.1.13
         ->and(($this->corrections)())->toHaveCount(1)
         ->and(DB::table('fakturoid_refunds')->get(['fact_ref', 'order_local_id', 'status'])->map(fn ($r) => (array) $r)->all())
         ->toBe([['fact_ref' => 'rf-y:shop:1001', 'order_local_id' => '1001', 'status' => 'corrected']]);
+});
+
+it('keeps correcting a split refund under its own ref when a single-order fact spells its old one only later', function () {
+    fakturoidTwoPaid($this);
+
+    $first = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-w'));
+    fakturoidHandleRefund($this, fakturoidSingleRefund('rf-w:shop:1001'));
+    $writes = count($this->fake->writes());
+    $later = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-w'));
+
+    expect($later['correction_id'])->toBe($first['correction_id'])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount(2);
 });
