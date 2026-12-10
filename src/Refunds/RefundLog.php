@@ -78,6 +78,16 @@ final class RefundLog
         ($db ?? $this->db())->table(self::TABLE)->where('id', $id)->update($values + ['updated_at' => Carbon::now()]);
     }
 
+    /**
+     * @template T
+     * @param \Closure(ConnectionInterface): T $work
+     * @return T
+     */
+    public function transaction(\Closure $work): mixed
+    {
+        return $this->db()->transaction(fn () => $work($this->db()));
+    }
+
     /** @return list<object> rows whose correction may still be due and has a deadline */
     public function open(int $afterId, int $limit): array
     {

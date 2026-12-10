@@ -302,6 +302,24 @@ it('asks a person about every partial refund of a non-VAT payer, not only the fi
         ->and(($this->reviews)(ReviewRequired::PARTIAL_REFUND_NON_VAT)[0]->details)->toMatchArray(['order_local_id' => '1001', 'fact_ref' => 'refund-fact-1']);
 });
 
+it('raises a refund\'s review item and links it to the row together, so a stop between them leaves neither', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    DB::connection()->beforeExecuting(function (string $sql) {
+        if (str_starts_with(strtolower($sql), 'update') && str_contains($sql, 'fakturoid_refunds') && str_contains($sql, 'review_id')) {
+            throw new \RuntimeException('stopped');
+        }
+    });
+
+    try {
+        ($this->refund)(['amount' => 12200]);
+    } catch (\RuntimeException) {
+    }
+
+    expect(($this->reviews)(ReviewRequired::REFUND_EXCEEDS_INVOICE))->toBe([])
+        ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['status' => 'pending', 'review_id' => null]);
+});
+
 it('resolves only the refund whose own review item is closed, not another refund of the order under the same code', function () {
     ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
     ($this->paid)();

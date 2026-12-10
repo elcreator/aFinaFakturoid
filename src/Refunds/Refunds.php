@@ -113,13 +113,16 @@ final class Refunds
      */
     private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e): int
     {
-        $linked = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
-        $id = $linked !== null && $linked->isOpen() && $linked->code === $e->errorCode ? $linked->id
-            : $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, RefundLog::subjectKey($row),
-                $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef])->id;
-        $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id]);
+        // One transaction: a stop between the item and the row's link leaves neither, and the replay raises it again.
+        return $this->log->transaction(function ($db) use ($connection, $row, $refund, $e): int {
+            $linked = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+            $id = $linked !== null && $linked->isOpen() && $linked->code === $e->errorCode ? $linked->id
+                : $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, RefundLog::subjectKey($row),
+                    $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef])->id;
+            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id], $db);
 
-        return $id;
+            return $id;
+        });
     }
 
     /**
