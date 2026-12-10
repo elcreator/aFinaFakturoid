@@ -379,10 +379,18 @@ it('links a refund under review from before its link to its item only where that
     // An earlier refund's item in the row's own second may not be its own: left to the operator.
     $sameSecond = $row('f5', '4', '2026-12-08 10:00:00');
     $item('4', '2026-12-08 10:00:00', 'resolved');
+    // A later row's item in its own second may be its own, so an earlier row of the order may not take it.
+    $earlier = $row('f6', '5', '2026-12-08 10:00:00');
+    $later = $row('f7', '5', '2026-12-08 10:00:05');
+    $item('5', '2026-12-08 10:00:05');
+    // One item in the row's second and one after it: not a sole candidate.
+    $mixed = $row('f8', '6', '2026-12-08 10:00:00');
+    $item('6', '2026-12-08 10:00:00', 'resolved');
+    $item('6', '2026-12-08 10:00:07');
     $backfill = fn () => require fakturoidPath('database/migrations/2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php');
     $backfill()->up();
     $backfill()->up();
     $links = DB::table('fakturoid_refunds')->orderBy('id')->pluck('review_id', 'id')->map(fn ($id) => $id === null ? null : (int) $id)->all();
 
-    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null, $sameSecond => null]);
+    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null, $sameSecond => null, $earlier => null, $later => null, $mixed => null]);
 });
