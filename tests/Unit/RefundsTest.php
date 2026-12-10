@@ -864,3 +864,29 @@ it('refuses a refund by hand of an order paid by a gateway', function () {
     expect($code)->toBe(1)
         ->and(($this->corrections)())->toBe([]);
 });
+
+it('caps a refund by hand of a bank and gateway order at what the bank payments have left to refund', function () {
+    ($this->paid)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(6000, '0192a4f0-7c1e-7d3a-9b1e-00000000bank', 'fakturoid', 'CZK', '1001', 1000),
+        fakturoidFinancePayment(6100, '0192a4f0-7c1e-7d3a-9b1e-00000000card', 'card')];
+    $input = fn (string $amount) => ['order' => '1001', '--amount' => $amount, '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank'];
+
+    [$over, $out] = ($this->command)($input('50.01'));
+    $rows = DB::table('fakturoid_refunds')->count();
+    [$code] = ($this->command)($input('30.00'));
+    [$again] = ($this->command)($input('30.00'));
+    [$more, $moreOut] = ($this->command)($input('20.01'));
+
+    expect($over)->toBe(1)
+        ->and($out)->toContain(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and($rows)->toBe(0)
+        ->and($code)->toBe(0)
+        ->and($again)->toBe(0)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0]['total'])->toBe(-30.0)
+        ->and($more)->toBe(1)
+        ->and($moreOut)->toContain(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and(DB::table('fakturoid_refunds')->count())->toBe(1)
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('error_refund_exceeds_bank'))->toBeTrue()
+        ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('remedy_refund_exceeds_bank'))->toBeTrue();
+});

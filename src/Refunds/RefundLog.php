@@ -64,6 +64,14 @@ final class RefundLog
         return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $connectionId)->where('fact_ref', substr($factRef, 0, 191))->first();
     }
 
+    /** What the refunds by hand of an order add up to in a currency, the skipped ones and the fact `$exceptFact` left out. */
+    public function manualSum(string $connectionId, string $source, string $localId, string $currency, string $exceptFact): int
+    {
+        return (int) $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('order_source', substr($source, 0, 64))
+            ->where('order_local_id', substr($localId, 0, 191))->where('currency', $currency)->where('manual', true)
+            ->where('status', '!=', self::SKIPPED)->where('fact_ref', '!=', substr($exceptFact, 0, 191))->sum('amount_minor');
+    }
+
     /** @param array<string, mixed> $values */
     public function update(int $id, array $values, ?ConnectionInterface $db = null): void
     {

@@ -227,6 +227,15 @@ final class Refunds
         }
 
         $fact = 'manual-' . substr(hash('sha256', implode('|', [$order->source, $order->localId, $money->amount_minor, $money->currency, $refundedAt->format('Y-m-d')])), 0, 24);
+        // What the bank transfers have left: refunded in Finance or by hand here before (a replay of this very refund aside).
+        $left = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $bank))
+            - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact);
+
+        if ($money->amount_minor > $left) {
+            throw new OrderRefused(OrderRefused::REFUND_EXCEEDS_BANK, "The refund of order {$order->localId} is larger than what its bank transfers captured from Fakturoid have left to refund ("
+                . max(0, $left) . " minor units of {$money->currency}).");
+        }
+
         $refund = new Refund($order->source, $order->localId, $money, 'fakturoid', $refundedAt, $fact, $fact, [], true, $reason);
 
         $receipt = $this->handle($connection, $refund, $client);

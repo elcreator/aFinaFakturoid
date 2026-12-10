@@ -279,6 +279,8 @@ return [
     'remedy_cancel_needs_decision' => 'Issue the correction of the invoice in Fakturoid (or set invoice.cancel_mode to correction and redeliver), then resolve the review item.',
     'error_refund_not_bank' => 'The order has no bank transfer captured from Fakturoid.',
     'remedy_refund_not_bank' => 'Refund a gateway payment through aFina (Payments tab): the correction follows by itself.',
+    'error_refund_exceeds_bank' => 'The refund is larger than what the order\'s bank transfers from Fakturoid have left to refund.',
+    'remedy_refund_exceeds_bank' => 'Refund by hand at most what is left of the bank transfers; refund the rest of a gateway payment through aFina (Payments tab).',
     'error_refund_correction_due' => 'A refund is not corrected in Fakturoid yet, and the deadline of its correction is near.',
     'remedy_refund_correction_due' => 'Settle the refund\'s review, or wait until its invoice is issued, so that the correction is issued before the deadline the review item names. The alert closes once it is.',
     'error_refund_correction_overdue' => 'A refund is not corrected in Fakturoid, and the deadline of its correction has passed.',

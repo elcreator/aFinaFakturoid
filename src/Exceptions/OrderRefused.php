@@ -52,6 +52,7 @@ final class OrderRefused extends FakturoidException
 
     // Refunds (spec §13).
     public const REFUND_NOT_BANK = 'REFUND_NOT_BANK';
+    public const REFUND_EXCEEDS_BANK = 'REFUND_EXCEEDS_BANK';
 
     public function retryable(): bool
     {
