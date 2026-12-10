@@ -116,6 +116,14 @@ final class OrderReferences
         return $this->references->find($this->query($connection, $order, self::ROLE_PROFORMA));
     }
 
+    /** What the order's correction was issued for: `cancel`, a refund's fact ref; null when not known. */
+    public function correctionRef(Connection $connection, OrderSnapshot $order): ?string
+    {
+        $ref = $this->references->find($this->query($connection, $order, self::ROLE_CORRECTION))?->metadata['correction']['ref'] ?? null;
+
+        return is_string($ref) && $ref !== '' ? $ref : null;
+    }
+
     public function query(Connection $connection, OrderSnapshot $order, string $role): ReferenceQuery
     {
         return new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $order->localId, $connection->id(), $connection->environment(), $order->source, $role);

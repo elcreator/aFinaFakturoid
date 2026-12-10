@@ -32,6 +32,7 @@ use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
+use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Settings;
 
 /**
@@ -47,7 +48,9 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   - an unpaid invoice: cancelled for a non-VAT payer (LB-CZ-VAT-NON-PAYER), corrected in full for a VAT payer
  *     (`invoice.cancel_mode = correction`, LB-CZ-VAT-42) or CANCEL_NEEDS_DECISION (`review`);
  *   - a paid invoice: nothing (the refund decides); a partly paid one or a final invoice that settles advances:
- *     CANCEL_WITH_PAYMENTS.
+ *     CANCEL_WITH_PAYMENTS;
+ *   - an unpaid invoice corrected already: done when the correction is the cancel's or takes back the whole invoice;
+ *     a partial refund's correction is CORRECTION_EXISTS (one correction per invoice: a person corrects the rest).
  */
 final class Cancellations
 {
@@ -184,7 +187,15 @@ final class Cancellations
 
         // Corrected already: its record (K44, PDF) is finished first, in case it stopped between the reference and the record.
         if (($correction = $this->references->correction($connection, $order)) !== null) {
-            return ['skipped' => 'corrected', 'invoice_id' => $issued->id] + $this->corrections->record($connection, $order, $correction, $client);
+            $recorded = $this->corrections->record($connection, $order, $correction, $client);
+
+            // A partial refund's correction leaves the rest of an unpaid invoice due, and the invoice takes no second one.
+            if (!$paid && !$this->correctsAll($connection, $order, $issued, $invoice, $correction)) {
+                throw new ReviewRequired(ReviewRequired::CORRECTION_EXISTS, "Order {$order->localId} is cancelled, but the correction {$correction->number} of its unpaid Fakturoid invoice {$issued->number} takes back only a part; "
+                    . 'one invoice takes one correction, so a person corrects the rest.', SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'correction_id' => $correction->id]);
+            }
+
+            return ['skipped' => 'corrected', 'invoice_id' => $issued->id] + $recorded;
         }
 
         if ($paid) {
@@ -211,6 +222,19 @@ final class Cancellations
         // LB-CZ-VAT-42: a VAT payer's invoice is corrected in full, never cancelled.
         return ['invoice_id' => $issued->id] + $this->corrections->issue($connection, $order, $issued, $invoice, Corrections::CANCEL, Corrections::cancelLines($invoice),
             (string) ($invoice['vat_price_mode'] ?? 'without_vat'), $day, 'orders.cancel_reason', abs((int) ($issued->totalMinor ?? 0)), $client);
+    }
+
+    /** Whether the correction is the order's cancel or takes back the whole invoice (a full refund), within the rounding tolerance. */
+    private function correctsAll(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, array $invoice, IssuedInvoice $correction): bool
+    {
+        if ($this->references->correctionRef($connection, $order) === Corrections::CANCEL) {
+            return true;
+        }
+
+        $total = Decimal::minor($invoice['total'] ?? null, (string) ($invoice['currency'] ?? $issued->currency)) ?? $issued->totalMinor;
+        $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
+
+        return $total !== null && $correction->totalMinor !== null && abs($correction->totalMinor) >= abs($total) - $tolerance;
     }
 
     private function proforma(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, bool $invoicePaid): array
