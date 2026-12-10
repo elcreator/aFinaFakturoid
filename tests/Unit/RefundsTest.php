@@ -505,6 +505,25 @@ it('retries a refund whose payment back is in doubt, and finds the payment inste
         ->and(($this->corrections)())->toHaveCount(1);
 });
 
+it('does not take an earlier partial payment of the same day for a refund payment in doubt', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->inject(Fault::serverError(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    $lost = ($this->refund)(['amount' => 2420]);
+    $correction = ($this->corrections)()[0];
+    $partial = $this->fake->merchant()->pay((int) $correction['id'], 10.0, '2026-12-08');
+    $this->fake->advance(600);
+    $found = ($this->refund)(['amount' => 2420]);
+    $correction = ($this->corrections)()[0];
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($found->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($found->receipt['refund_payment_id'])->not->toBe($partial)
+        ->and($correction['payments'])->toHaveCount(2)
+        ->and($correction['status'])->toBe('paid');
+});
+
 it('pays nothing back on a correction whose total a person must check', function () {
     ($this->paid)();
     $this->fake->advance(3600);

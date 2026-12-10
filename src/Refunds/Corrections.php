@@ -257,7 +257,8 @@ final class Corrections
     /**
      * Pays the correction back on the refund's day (`refund.payment`, a financial write): the correction read afresh
      * first, already paid back → that payment; else a payment without an amount (Fakturoid pays what is left). Recovery
-     * reads the correction's payments of that day. Answers the payment id, null when it is not known yet.
+     * reads the correction's payments of that day once it is paid back in full. Answers the payment id, null when it is
+     * not known yet.
      *
      * @throws FakturoidException
      */
@@ -287,7 +288,7 @@ final class Corrections
 
                 $paid = self::paymentOn($document, null);
 
-                if ($paid !== null && (($document['status'] ?? null) === 'paid' || abs((float) ($document['remaining_amount'] ?? 0)) < 0.005)) {
+                if ($paid !== null && self::settled($document)) {
                     return ['payment_id' => $paid, 'existing' => true];
                 }
 
@@ -313,10 +314,14 @@ final class Corrections
             },
             function (OperationContext $context) use ($connection, $client, $correctionId, $day): Recovery {
                 try {
-                    $found = self::paymentOn((array) $client->get("invoices/{$correctionId}.json")->data, $day);
+                    $document = (array) $client->get("invoices/{$correctionId}.json")->data;
                 } catch (FakturoidException $e) {
                     return Recovery::inconclusive($e->errorCode);
                 }
+
+                // This payment is sent without an amount and pays all that is left: a payment of the day on a correction
+                // still owing is someone else's partial one, not this one.
+                $found = self::settled($document) ? self::paymentOn($document, $day) : null;
 
                 if ($found !== null) {
                     return Recovery::found(['payment_id' => $found, 'existing' => true]);
@@ -432,6 +437,12 @@ final class Corrections
         $text = rtrim(rtrim(number_format($value, 4, '.', ''), '0'), '.');
 
         return $text === '-0' ? '0' : $text;
+    }
+
+    /** Whether the document is paid back in full. */
+    private static function settled(array $document): bool
+    {
+        return ($document['status'] ?? null) === 'paid' || abs((float) ($document['remaining_amount'] ?? 0)) < 0.005;
     }
 
     /** The id of the document's last payment, of `$day` when given. */
