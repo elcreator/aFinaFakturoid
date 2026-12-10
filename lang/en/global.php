@@ -289,6 +289,7 @@ return [
     'console_refund_review' => 'No correction: a review item was raised (:code). :message',
     'console_refund_corrected' => 'Issued Fakturoid correction :number (id :id), kept in aFina as document :document.',
     'console_refund_cancelled' => 'Cancelled Fakturoid invoice :id.',
+    'console_refund_payment_review' => 'The refund payment waits for review item :id (the correction\'s total): run this command again once it is resolved.',
     'console_refund_not_in_shop' => 'The shop does not learn of this refund: record it there by hand (review item REFUND_NOT_IN_SHOP).',
 
     'line_shipping' => 'Shipping',

@@ -123,6 +123,15 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
+    /** The latest closed (resolved or dismissed) item of a connection, code and subject, if any. */
+    public function lastClosed(string $connectionId, string $code, string $subjectKey): ?ReviewItem
+    {
+        $row = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)
+            ->where('status', '!=', ReviewItem::OPEN)->orderByDesc('id')->first();
+
+        return $row === null ? null : self::hydrate($row);
+    }
+
     /**
      * Open items oldest first, one page after `$afterId`.
      *

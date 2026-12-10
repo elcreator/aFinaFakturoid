@@ -605,7 +605,7 @@ it('does not take an earlier partial payment of the same day for a refund paymen
         ->and($correction['status'])->toBe('paid');
 });
 
-it('pays nothing back on a correction whose total a person must check', function () {
+it('parks the refund payment on a correction whose total a person must check, and pays it once the review is resolved', function () {
     ($this->paid)();
     $this->fake->advance(3600);
     $this->fake->switch('correction_ignores_price_mode');
@@ -613,13 +613,42 @@ it('pays nothing back on a correction whose total a person must check', function
 
     $outcome = ($this->refund)();
     $again = ($this->refund)();
+    $review = ($this->reviews)(ReviewRequired::CORRECTION_TOTAL_MISMATCH)[0];
 
-    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'refund_payment' => 'review'])
-        ->and($again->receipt)->toMatchArray(['refund_payment' => 'review'])
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(array_map(fn ($subject) => $subject->toArray(), $outcome->wakeOn))->toContain(['source' => 'afinafakturoid', 'entity_type' => 'fakturoid_review', 'entity_id' => (string) $review->id])
+        ->and($again->kind)->toBe(DeliveryOutcome::PARKED)
         ->and(($this->corrections)()[0]['payments'])->toBe([])
         ->and($this->fake->writes('accounts/*/invoices/*/payments.json'))->toBe([])
         // The correction exists: no deadline alert on it.
         ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['status' => 'corrected', 'review_code' => ReviewRequired::CORRECTION_TOTAL_MISMATCH]);
+
+    $this->s['reviews']->resolve($review->id, 'admin', 'the total is right');
+    $woken = ($this->refund)();
+    $replay = ($this->refund)();
+
+    expect($woken->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($woken->receipt['refund_payment_id'])->toBe(($this->corrections)()[0]['payments'][0]['id'])
+        ->and($replay->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->fake->writes('accounts/*/invoices/*/payments.json'))->toHaveCount(1)
+        ->and(($this->corrections)()[0]['payments'])->toHaveCount(1)
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('pays nothing back on a correction whose total review was dismissed', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->switch('correction_ignores_price_mode');
+    $this->fake->clearJournal();
+
+    ($this->refund)();
+    $this->s['reviews']->dismiss(($this->reviews)(ReviewRequired::CORRECTION_TOTAL_MISMATCH)[0]->id, 'admin', 'handled by hand');
+    $woken = ($this->refund)();
+
+    expect($woken->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($woken->receipt)->toMatchArray(['refund_payment' => 'review_dismissed'])
+        ->and($this->fake->writes('accounts/*/invoices/*/payments.json'))->toBe([])
+        ->and(($this->reviews)())->toBe([]);
 });
 
 it('finishes the record of a correction that stopped between its reference and K44', function () {
@@ -788,6 +817,28 @@ it('corrects the follow-up invoice of a bank transfer sent back by hand and rais
         ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['manual' => 1, 'reason' => 'sent back by bank', 'status' => 'corrected'])
         ->and($this->s['references']->find($this->s['orderRefs']->query($this->s['connection'], fakturoidOrder(), OrderReferences::ROLE_CORRECTION))->metadata['correction'])
         ->toMatchArray(['reason' => 'sent back by bank']);
+});
+
+it('leaves the refund payment of a bank transfer sent back by hand to a re-run once the correction\'s total is resolved', function () {
+    ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']]);
+    ($this->bankPaid)();
+    $this->fake->switch('correction_ignores_price_mode');
+    $input = ['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank'];
+
+    [$code, $out] = ($this->command)($input);
+    $unpaid = ($this->corrections)()[0]['payments'];
+    $this->s['reviews']->resolve(($this->reviews)(ReviewRequired::CORRECTION_TOTAL_MISMATCH)[0]->id, 'admin', 'the total is right');
+    [$rerun] = ($this->command)($input);
+    [$again] = ($this->command)($input);
+
+    expect($code)->toBe(0)
+        ->and($out)->toContain('run this command again')
+        ->and($unpaid)->toBe([])
+        ->and($rerun)->toBe(0)
+        ->and($again)->toBe(0)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->corrections)()[0]['payments'])->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::CORRECTION_TOTAL_MISMATCH))->toBe([]);
 });
 
 it('asks a person about a bank transfer sent back under the tax_document scenario, without REFUND_NOT_IN_SHOP', function () {

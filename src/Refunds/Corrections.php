@@ -31,6 +31,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Mappings\MappingDomains;
+use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -223,7 +224,14 @@ final class Corrections
         $receipt = $this->record($connection, $order, $correction, $client) + array_filter(['adopted' => $correction->adopted ?: null]);
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
 
-        if ($correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance) {
+        // A person already closed the review of this very total: resolved, it stands accepted; dismissed, it is final.
+        $closed = $this->reviews->lastClosed($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order));
+        $decided = $closed !== null && (int) ($closed->details['correction_id'] ?? 0) === $correction->id
+            && (int) ($closed->details['total_minor'] ?? 0) === $correction->totalMinor ? $closed : null;
+
+        if ($decided?->status === ReviewItem::DISMISSED) {
+            $receipt += ['review_dismissed' => $decided->id];
+        } elseif ($decided === null && $correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance) {
             $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order),
                 ['correction_id' => $correction->id, 'expected_minor' => -$expectedMinor, 'total_minor' => $correction->totalMinor]);
             $receipt += ['review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'review_id' => $item->id];

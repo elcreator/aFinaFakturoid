@@ -110,6 +110,10 @@ class RefundCommand extends Command
             $this->warn(Lang::get('console_refund_skipped', ['reason' => (string) ($receipt['skipped'] ?? '-')]));
         }
 
+        if (($receipt['refund_payment'] ?? null) === 'review') {
+            $this->warn(Lang::get('console_refund_payment_review', ['id' => $receipt['payment_review_id'] ?? '-']));
+        }
+
         if (isset($receipt['review']) && $receipt['review'] === ReviewRequired::REFUND_NOT_IN_SHOP) {
             $this->warn(Lang::get('console_refund_not_in_shop'));
         }

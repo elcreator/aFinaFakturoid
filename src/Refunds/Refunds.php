@@ -97,6 +97,13 @@ final class Refunds
             $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef), 'The refund is corrected.');
         }
 
+        // The delivery parks on the review; closing it wakes the delivery, which then pays the correction back (or not, dismissed).
+        // A refund by hand has no delivery: its command is run again.
+        if (($receipt['refund_payment'] ?? null) === 'review' && !$refund->manual) {
+            throw new WaitingFor(WaitingFor::AWAITING_REVIEW, "The total of correction {$receipt['number']} waits for review item {$receipt['payment_review_id']}; the refund payment is posted once it is resolved.",
+                [ReviewQueue::subject((int) $receipt['payment_review_id'])]);
+        }
+
         return $receipt;
     }
 
@@ -180,9 +187,16 @@ final class Refunds
 
         $this->corrections->linkRefund((string) $receipt['document_id'], $refund->refundId);
 
+        if (isset($receipt['review_dismissed'])) {
+            return $base + $receipt + ['refund_payment' => 'review_dismissed'];
+        }
+
         // A total a person must check first, raised now or on an earlier delivery: the refund payment waits for them.
-        if (isset($receipt['review']) || $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order)) !== null) {
-            return $base + $receipt + ['refund_payment' => 'review'];
+        $review = isset($receipt['review']) ? (int) $receipt['review_id']
+            : $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order))?->id;
+
+        if ($review !== null) {
+            return $base + $receipt + ['refund_payment' => 'review', 'payment_review_id' => $review];
         }
 
         if (($invoice['status'] ?? null) !== 'paid') {
