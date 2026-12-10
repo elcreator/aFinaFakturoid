@@ -410,7 +410,7 @@ it('never issues a tax document after its deadline, even from a job queued in ti
     $pass = $deadlines->run();
     fakturoidWork($this->s, 10);
     $late = ['posts' => $posts(), 'row' => ($this->rows)()[0], 'overdue' => ($this->reviews)(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::OVERDUE)];
-    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), $input, $deadlines);
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), $input, $deadlines, $this->s['refundDeadlines']);
     $refused = $command(['--issue-late' => (string) $paymentId]);
     $allowed = $command(['--issue-late' => (string) $paymentId, '--reason' => 'accountant approved the late document']);
     fakturoidWork($this->s, 10);

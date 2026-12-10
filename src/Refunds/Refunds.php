@@ -83,16 +83,16 @@ final class Refunds
             throw $e;
         }
 
+        // A correction under review (its total) exists all the same: no deadline alert for it.
         $status = match (true) {
-            isset($receipt['correction_id']) && isset($receipt['review']) => RefundLog::REVIEW,
             isset($receipt['correction_id']) => RefundLog::CORRECTED,
             isset($receipt['cancelled']) => RefundLog::CANCELLED,
             default => RefundLog::SKIPPED,
         };
         $this->log->update((int) $row->id, array_filter(['status' => $status, 'invoice_id' => $receipt['invoice_id'] ?? null, 'correction_id' => $receipt['correction_id'] ?? null,
-            'review_code' => $status === RefundLog::REVIEW ? $receipt['review'] : null]));
+            'review_code' => $receipt['review'] ?? null]));
 
-        if ($status !== RefundLog::REVIEW && $this->deadlines !== null) {
+        if ($this->deadlines !== null) {
             $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef), 'The refund is corrected.');
         }
 
@@ -116,7 +116,11 @@ final class Refunds
         $base = ['invoice_id' => $issued->id, 'order_local_id' => $refund->orderLocalId];
 
         if (($invoice['status'] ?? null) === 'cancelled') {
-            return $base + ['skipped' => 'invoice_cancelled'];
+            // A non-payer's full refund whose cancel answer was lost: its cancel is found, not skipped.
+            $whole = $refund->money->amount_minor >= abs(Decimal::minor($invoice['total'] ?? null, (string) ($invoice['currency'] ?? '')) ?? PHP_INT_MAX);
+
+            return $base + (AccountSnapshots::vatPayer($connection) === false && $whole
+                ? $this->cancellations->cancel($connection, $order, $issued->id, $issued->number, $client) : ['skipped' => 'invoice_cancelled']);
         }
 
         if (($invoice['document_type'] ?? 'invoice') === InvoiceIssuer::FINAL) {
@@ -175,8 +179,8 @@ final class Refunds
 
         $this->corrections->linkRefund((string) $receipt['document_id'], $refund->refundId);
 
-        // A total a person must check first: the refund payment waits for them.
-        if (isset($receipt['review'])) {
+        // A total a person must check first, raised now or on an earlier delivery: the refund payment waits for them.
+        if (isset($receipt['review']) || $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order)) !== null) {
             return $base + $receipt + ['refund_payment' => 'review'];
         }
 

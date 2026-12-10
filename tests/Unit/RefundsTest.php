@@ -236,6 +236,37 @@ it('cancels the whole invoice of a non-VAT payer on a full refund, and asks a pe
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json')[0]->query)->toBe(['event' => 'cancel']);
 });
 
+it('asks a person about every partial refund of a non-VAT payer, not only the first', function () {
+    ($this->setUp)([], false);
+    ($this->paid)(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+    $this->fake->advance(3600);
+
+    $first = ($this->refund)(['amount' => 4000]);
+    $second = ($this->refund)(['amount' => 1000, 'factId' => 'refund-fact-2']);
+
+    expect($first->receipt)->toMatchArray(['review' => ReviewRequired::PARTIAL_REFUND_NON_VAT])
+        ->and($second->receipt)->toMatchArray(['review' => ReviewRequired::PARTIAL_REFUND_NON_VAT])
+        ->and(($this->reviews)(ReviewRequired::CORRECTION_EXISTS))->toBe([])
+        ->and(DB::table('fakturoid_refunds')->pluck('review_code')->all())->toBe([ReviewRequired::PARTIAL_REFUND_NON_VAT, ReviewRequired::PARTIAL_REFUND_NON_VAT]);
+});
+
+it('finds the cancel of a non-VAT payer\'s full refund whose answer was lost', function () {
+    ($this->setUp)([], false);
+    ($this->paid)(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+    $this->fake->advance(3600);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/fire.json');
+
+    $lost = ($this->refund)(['amount' => 10000]);
+    $this->fake->advance(600);
+    $found = ($this->refund)(['amount' => 10000]);
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($found->receipt)->toMatchArray(['cancelled' => ($this->invoice)()['id']])
+        ->and($found->receipt)->not->toHaveKey('skipped')
+        ->and($this->fake->writes('accounts/*/invoices/*/fire.json'))->toHaveCount(1)
+        ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('cancelled');
+});
+
 // ---- Cancelled orders (spec §13.3) ----------------------------------------------------------------------------
 
 it('cancels an unpaid proforma of a cancelled order', function () {
@@ -314,6 +345,7 @@ it('raises CANCEL_REFUSED when Fakturoid refuses the cancel, and changes nothing
 it('reads a cancel whose answer was lost before sending it again', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     $issued = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $hold = $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PROFORMA_ORDER_CHANGED, 'order:shop:1001', ['fields' => ['total']]);
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/fire.json');
 
     $lost = ($this->cancelled)();
@@ -321,7 +353,8 @@ it('reads a cancel whose answer was lost before sending it again', function () {
     $found = ($this->cancelled)();
 
     expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
-        ->and($found->receipt['cancellation']['proforma'])->toMatchArray(['skipped' => 'cancelled'])
+        ->and($found->receipt['cancellation']['proforma'])->toMatchArray(['skipped' => 'cancelled', 'hold_closed' => $hold->id])
+        ->and($this->s['reviews']->find($hold->id)->isOpen())->toBeFalse()
         ->and($this->fake->writes('accounts/*/invoices/*/fire.json'))->toHaveCount(1)
         ->and($this->fake->record('invoices', (int) $issued['proforma_id'])['status'])->toBe('cancelled')
         ->and($this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $issued['proforma_id'])->status(DocumentStatus::LIFECYCLE))
@@ -443,12 +476,17 @@ it('pays nothing back on a correction whose total a person must check', function
     ($this->paid)();
     $this->fake->advance(3600);
     $this->fake->switch('correction_ignores_price_mode');
+    $this->fake->clearJournal();
 
     $outcome = ($this->refund)();
+    $again = ($this->refund)();
 
     expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'refund_payment' => 'review'])
+        ->and($again->receipt)->toMatchArray(['refund_payment' => 'review'])
         ->and(($this->corrections)()[0]['payments'])->toBe([])
-        ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('review');
+        ->and($this->fake->writes('accounts/*/invoices/*/payments.json'))->toBe([])
+        // The correction exists: no deadline alert on it.
+        ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['status' => 'corrected', 'review_code' => ReviewRequired::CORRECTION_TOTAL_MISMATCH]);
 });
 
 it('finishes the record of a correction that stopped between its reference and K44', function () {
@@ -564,6 +602,20 @@ it('alerts on a business refund whose correction is due, then overdue, and close
         ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('corrected');
 });
 
+it('raises the refund deadline alerts on the hourly fakturoid:advances run', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['companyId' => '27074358'])]);
+    ($this->refund)();
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+    $advances = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+
+    [$code, $out] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), [], $advances, $this->s['refundDeadlines']);
+
+    expect($code)->toBe(0)
+        ->and($out)->toContain('Refunds: 0 due alert(s), 1 overdue alert(s), 0 alert(s) closed.')
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::OVERDUE))->toHaveCount(1);
+});
+
 it('raises no deadline alert for a consumer\'s refund unless asked, nor for a non-VAT payer', function () {
     ($this->order)();
     ($this->refund)();
@@ -600,7 +652,9 @@ it('corrects the follow-up invoice of a bank transfer sent back by hand and rais
             'note' => 'sent back by bank'])
         ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP))->toHaveCount(1)
         ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP)[0]->details)->toMatchArray(['reason' => 'sent back by bank'])
-        ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['manual' => 1, 'reason' => 'sent back by bank', 'status' => 'corrected']);
+        ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['manual' => 1, 'reason' => 'sent back by bank', 'status' => 'corrected'])
+        ->and($this->s['references']->find($this->s['orderRefs']->query($this->s['connection'], fakturoidOrder(), OrderReferences::ROLE_CORRECTION))->metadata['correction'])
+        ->toMatchArray(['reason' => 'sent back by bank']);
 });
 
 it('asks a person about a bank transfer sent back under the tax_document scenario, without REFUND_NOT_IN_SHOP', function () {

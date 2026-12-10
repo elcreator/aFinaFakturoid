@@ -24,16 +24,13 @@ class AdvancesCommand extends Command
 
     protected $description = 'Check the tax document deadlines of Fakturoid proforma payments and retry what waits.';
 
-    public function handle(AdvanceDeadlines $deadlines, ?RefundDeadlines $refunds = null): int
+    public function handle(AdvanceDeadlines $deadlines, RefundDeadlines $refunds): int
     {
         $payment = trim((string) $this->option('issue-late'));
 
         if ($payment === '') {
             $this->line(Lang::get('console_advances_done', $deadlines->run()));
-
-            if ($refunds !== null) {
-                $this->line(Lang::get('console_refunds_done', $refunds->run()));
-            }
+            $this->line(Lang::get('console_refunds_done', $refunds->run()));
 
             return self::SUCCESS;
         }

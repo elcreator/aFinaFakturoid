@@ -202,6 +202,7 @@ it('registers the internal payment source fakturoid with Finance and builds the 
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
 });

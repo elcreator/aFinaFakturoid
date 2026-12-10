@@ -220,7 +220,8 @@ final class Cancellations
         if (self::cancelled($proforma)) {
             $this->lifecycle($connection, $issued->id);
 
-            return ['skipped' => 'cancelled', 'proforma_id' => $issued->id];
+            // Also after a lost answer to the package's own cancel.
+            return $this->closeHold($connection, $order, ['skipped' => 'cancelled', 'proforma_id' => $issued->id]);
         }
 
         $payments = is_array($proforma['payments'] ?? null) ? $proforma['payments'] : [];
@@ -233,8 +234,12 @@ final class Cancellations
             throw self::withPayments($order, $issued);
         }
 
-        $receipt = ['proforma_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client);
-        // A hold on the proforma has nothing left to hold (owner default 2026-12-08).
+        return $this->closeHold($connection, $order, ['proforma_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client));
+    }
+
+    /** A hold on a cancelled proforma has nothing left to hold (owner default 2026-12-08): closed, and named in the receipt. */
+    private function closeHold(Connection $connection, OrderSnapshot $order, array $receipt): array
+    {
         $hold = $this->reviews->findOpen($connection->id(), ReviewRequired::PROFORMA_ORDER_CHANGED, SubjectResolver::orderKey($order));
 
         if ($hold !== null) {

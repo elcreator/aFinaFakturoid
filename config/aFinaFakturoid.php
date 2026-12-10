@@ -103,7 +103,8 @@ return [
         // ['SK' => ['days' => 15, 'or_month_end' => true]]; a country set to null has no deadline. See docs/legal-basis.md.
         'document_deadlines' => [],
         // business: DUE/OVERDUE alerts only for a business buyer (IČO, DIČ or VAT id, or marked a company), as the duty
-        // covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72); all: for every buyer.
+        // covers supplies to businesses (LB-CZ-VAT-28-1D, LB-SK-VAT-72); all: for every buyer. Both settings also drive
+        // the alerts on refunds still to be corrected (RefundDeadlines: LB-CZ-VAT-42, LB-SK-VAT-73-1E).
         'deadline_alerts' => 'business',
         'alert_days' => 3,
     ],
