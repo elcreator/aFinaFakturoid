@@ -58,6 +58,8 @@ final class PaymentPoster
     public const SCOPE = 'fakturoid.payment.write';
     public const ENTITY = 'payment';
     public const LOCAL_TYPE = 'payment_fact';
+    /** The refs of a capture of several orders, apart from any fact id (`Capture::$split`). */
+    public const LOCAL_TYPE_SPLIT = 'payment_allocation';
     public const ROLE = 'payment';
 
     public function __construct(
@@ -91,7 +93,7 @@ final class PaymentPoster
             $capture = $capture->legacy();
         }
 
-        $stored = $this->references->find($this->query($connection, $capture->factRef));
+        $stored = $this->references->find($this->query($connection, $capture->factRef, $capture->split));
 
         if ($stored !== null) {
             return ['payment_id' => (int) $stored->externalId, 'adopted' => false];
@@ -99,7 +101,7 @@ final class PaymentPoster
 
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
         $amount = $capture->money->amount_minor;
-        $key = $this->operationKey($connection, $invoice->id, $capture->factRef);
+        $key = $this->operationKey($connection, $invoice->id, $capture->factRef, $capture->split);
         $intent = $this->intents->claim($connection, $invoice->id, $amount, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
 
         if ($intent === null || $intent->status === PaymentIntents::VOID) {
@@ -271,21 +273,21 @@ final class PaymentPoster
         return null;
     }
 
-    /** The reference of a capture's Fakturoid payment (`fakturoid/payment/payment_fact/<fact ref>`). */
-    public function query(Connection $connection, string $factRef): ReferenceQuery
+    /** The reference of a capture's Fakturoid payment (`fakturoid/payment/payment_fact/<fact ref>`; `payment_allocation` when split). */
+    public function query(Connection $connection, string $factRef, bool $split = false): ReferenceQuery
     {
-        return new ReferenceQuery('fakturoid', self::ENTITY, self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
+        return new ReferenceQuery('fakturoid', self::ENTITY, $split ? self::LOCAL_TYPE_SPLIT : self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
     }
 
-    private function operationKey(Connection $connection, int $invoiceId, string $factRef): string
+    private function operationKey(Connection $connection, int $invoiceId, string $factRef, bool $split = false): string
     {
-        return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoiceId . '/fact-' . $factRef);
+        return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoiceId . ($split ? '/split-' : '/fact-') . $factRef);
     }
 
     /** @return array{payment_id: int, adopted: bool} */
     private function finish(Connection $connection, Capture $capture, int $paymentId, bool $adopted): array
     {
-        $this->references->attach(new ReferenceBinding($this->query($connection, $capture->factRef), (string) $paymentId, ['event_id' => $capture->eventId]));
+        $this->references->attach(new ReferenceBinding($this->query($connection, $capture->factRef, $capture->split), (string) $paymentId, ['event_id' => $capture->eventId]));
 
         return ['payment_id' => $paymentId, 'adopted' => $adopted];
     }

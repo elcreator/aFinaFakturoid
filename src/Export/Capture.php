@@ -15,8 +15,9 @@ use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
  *
  * - `factRef`: what the payment is keyed by in Fakturoid operations: the canonical fact id, else the event id (one
  *   event per capture, the same on every redelivery; the provider reference is shared by all captures of a payment);
- *   with several orders, `<fact>/<source>/<order>` (both url-encoded), one per order; the `/` after the fact is never
- *   a `:`, so it cannot equal the old ref of another order whose local id holds a colon;
+ *   with several orders, `<fact>/<source>/<order>` (both url-encoded), one per order;
+ * - `split`: the ref is one of several orders. Such refs are stored and keyed apart from single-order and 0.1.10 refs
+ *   (`PaymentPoster::query`), since a fact id may hold any characters and so spell any split ref;
  * - `legacyRef`: with several orders, the ref 0.1.10 keyed them by (`<fact>:<order>`), so a payment it recorded is
  *   met again on a retry instead of posted twice; `legacyShared` when another order of the event had the same one;
  * - `paymentId`: what the K44 document links as the payment: the Finance payment uuid when the event is Finance's,
@@ -43,6 +44,7 @@ final readonly class Capture
         public ?string $financePaymentId = null,
         public ?string $legacyRef = null,
         public bool $legacyShared = false,
+        public bool $split = false,
     ) {
     }
 
@@ -115,6 +117,7 @@ final readonly class Capture
                 $finance,
                 $count === 1 ? null : self::ref($factRef . ':' . $allocation->orderLocalId),
                 $localIds[$allocation->orderLocalId] > 1,
+                $count > 1,
             );
         }
 

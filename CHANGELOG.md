@@ -159,7 +159,8 @@ All notable changes to this package are recorded here. The format follows
 - A payment of several orders keys each order's Fakturoid payment by its source as well
   (`<fact>/<source>/<order>`, both url-encoded), so two orders of one local id from two sources get two payments; a
   payment 0.1.10 posted under `<fact>:<order>` is found again on a retry and not posted twice, and never taken for
-  another order's payment when a local id holds a colon.
+  another order's payment when a local id holds a colon. These refs are stored apart from single-order fact ids
+  (reference type `payment_allocation`), so no fact id, whatever it holds, can be taken for one.
 
 - The deadline of a tax document for a received payment follows the account's country and the day of receipt:
   CZ 15 days; SK 15 days or the end of the month of receipt, whichever is later, before 2027, 15 days from

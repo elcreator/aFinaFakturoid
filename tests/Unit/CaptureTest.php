@@ -39,7 +39,8 @@ it('keys two orders of one local id from two sources apart, and leaves a payment
         ->and([$a->legacyShared, $b->legacyShared])->toBe([true, true])
         ->and([$one->factRef, $one->legacyRef, $one->legacy()->factRef])->toBe(['fact-3', null, 'fact-3'])
         ->and($a->legacy()->factRef)->toBe('fact-2:1001')
-        ->and($a->legacy()->legacyRef)->toBeNull();
+        ->and($a->legacy()->legacyRef)->toBeNull()
+        ->and([$a->split, $b->split, $one->split, $a->legacy()->split])->toBe([true, true, false, false]);
 });
 
 it('never gives an order a new ref equal to the old ref of another order whose local id holds a colon', function () {

@@ -783,6 +783,28 @@ it('never takes another order\'s new ref for an order\'s old one when a local id
         ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 2]);
 });
 
+it('never takes a single-order fact whose id looks like a split ref for an order of a split capture, either way', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    $post = fn (int $i, Capture $capture) => $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture, $this->s['client']);
+    $single = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 12100, 'allocations' => [['shop', '1002', 12100]]]))[0];
+    $split = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0];
+
+    // A fact `x/shop/1001` of one order, then fact `x` split over order 1001 and another.
+    $singleFirst = [$post(1, $single('x/shop/1001')), $post(0, $split('x'))];
+    $splitFirst = [$post(0, $split('y')), $post(1, $single('y/shop/1001'))];
+
+    expect($singleFirst[1]['payment_id'])->not->toBeNull()->not->toBe($singleFirst[0]['payment_id'])
+        ->and($splitFirst[1]['payment_id'])->not->toBeNull()->not->toBe($splitFirst[0]['payment_id'])
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 2]);
+});
+
 it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {
     ($this->order)();
     ($this->order)(['localId' => '1002']);
