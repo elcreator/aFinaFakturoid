@@ -266,7 +266,8 @@ final class RefundDeadlines
 
     private static function utc(\DateTimeInterface|string $at): string
     {
-        $time = is_string($at) ? new \DateTimeImmutable($at, new \DateTimeZone('UTC')) : \DateTimeImmutable::createFromInterface($at);
+        // A stored time without a zone was written by Carbon::now() in the default (app) zone.
+        $time = is_string($at) ? new \DateTimeImmutable($at) : \DateTimeImmutable::createFromInterface($at);
 
         return $time->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }

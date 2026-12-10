@@ -950,6 +950,28 @@ it('copies who closed a refund\'s review item, when and why onto the row it reso
         ->and(substr((string) $after->resolved_at, 0, 19))->toBe('2026-12-10 08:30:00');
 });
 
+it('keeps the close time of a refund\'s review item in UTC when the app runs in another zone', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    $item = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, "fakturoid_refund:{$row->id}");
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE, 'review_id' => $item->id]);
+    $this->s['reviews']->resolve($item->id, 'admin-7', 'corrected');
+    // Written by Carbon::now() in Prague time (UTC+1 in December).
+    DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $item->id)->update(['updated_at' => '2026-12-10 09:30:00']);
+    fakturoidFreeze($this->fake, '2026-12-11T10:00:00Z');
+    $zone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Prague');
+
+    try {
+        $this->s['refundDeadlines']->run();
+    } finally {
+        date_default_timezone_set($zone);
+    }
+
+    expect(substr((string) DB::table('fakturoid_refunds')->value('resolved_at'), 0, 19))->toBe('2026-12-10 08:30:00');
+});
+
 it('resolves a refund under review once: a second person is refused and the first one\'s reason stays', function () {
     ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
     ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
