@@ -79,9 +79,7 @@ final class Refunds
         try {
             $receipt = $this->correct($connection, $refund, $shop, $client);
         } catch (ReviewRequired $e) {
-            // The row keeps the id of its own item: RefundDeadlines resolves the refund only once that item is closed.
-            $e->reviewId = $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, $e->subjectKey, $e->details)->id;
-            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $e->reviewId]);
+            $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e);
 
             throw $e;
         }
@@ -107,6 +105,21 @@ final class Refunds
         }
 
         return $receipt;
+    }
+
+    /**
+     * Raises the refund's own review item, keyed by its row (not the order): two refunds of one order are closed apart,
+     * and RefundDeadlines resolves a refund only once its linked item is closed. A replay keeps the item already linked.
+     */
+    private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e): int
+    {
+        $linked = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+        $id = $linked !== null && $linked->isOpen() && $linked->code === $e->errorCode ? $linked->id
+            : $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, RefundLog::subjectKey($row),
+                $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef])->id;
+        $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id]);
+
+        return $id;
     }
 
     /**
@@ -251,7 +264,10 @@ final class Refunds
             return $receipt;
         }
 
-        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP, SubjectResolver::orderKey($order),
+        // Keyed by the refund's row: another refund by hand of the order is another item, not a repeat of this one.
+        $row = $this->log->find($connection->id(), $fact);
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP,
+            $row !== null ? RefundLog::subjectKey($row) : SubjectResolver::orderKey($order),
             array_filter(['order_local_id' => $order->localId, 'amount_minor' => $money->amount_minor, 'currency' => $money->currency, 'fact_ref' => $fact,
                 'reason' => $reason === null ? null : mb_substr($reason, 0, 191)]));
 

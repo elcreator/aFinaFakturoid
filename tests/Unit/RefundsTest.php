@@ -294,9 +294,29 @@ it('asks a person about every partial refund of a non-VAT payer, not only the fi
         ->and($second->receipt)->toMatchArray(['review' => ReviewRequired::PARTIAL_REFUND_NON_VAT])
         ->and(($this->reviews)(ReviewRequired::CORRECTION_EXISTS))->toBe([])
         ->and(DB::table('fakturoid_refunds')->pluck('review_code')->all())->toBe([ReviewRequired::PARTIAL_REFUND_NON_VAT, ReviewRequired::PARTIAL_REFUND_NON_VAT])
-        // Each row links the item it raised; settling reuses it, so the item counts one repeat per refund.
+        // Each refund has its own item, keyed by its row; settling reuses it, so neither counts a repeat.
         ->and(DB::table('fakturoid_refunds')->pluck('review_id')->map(fn ($id) => (int) $id)->all())->toBe([$first->receipt['review_id'], $second->receipt['review_id']])
-        ->and(($this->reviews)(ReviewRequired::PARTIAL_REFUND_NON_VAT)[0]->count)->toBe(2);
+        ->and($first->receipt['review_id'])->not->toBe($second->receipt['review_id'])
+        ->and(array_map(fn ($i) => [$i->subjectKey, $i->count], ($this->reviews)(ReviewRequired::PARTIAL_REFUND_NON_VAT)))
+        ->toBe(DB::table('fakturoid_refunds')->orderBy('id')->pluck('id')->map(fn ($id) => ['fakturoid_refund:' . $id, 1])->all())
+        ->and(($this->reviews)(ReviewRequired::PARTIAL_REFUND_NON_VAT)[0]->details)->toMatchArray(['order_local_id' => '1001', 'fact_ref' => 'refund-fact-1']);
+});
+
+it('resolves only the refund whose own review item is closed, not another refund of the order under the same code', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->paid)();
+    $this->fake->advance(3600);
+
+    $first = ($this->refund)(['amount' => 12200]);
+    $second = ($this->refund)(['amount' => 12300, 'factId' => 'refund-fact-2']);
+    $replay = ($this->refund)(['amount' => 12200]);
+    $this->s['reviews']->resolve($first->receipt['review_id'], 'admin', 'corrected by hand');
+    $this->s['refundDeadlines']->run();
+
+    expect($first->receipt['review_id'])->not->toBe($second->receipt['review_id'])
+        ->and($replay->receipt['review_id'])->toBe($first->receipt['review_id'])
+        ->and(DB::table('fakturoid_refunds')->orderBy('id')->pluck('status')->all())->toBe(['resolved', 'review'])
+        ->and(($this->reviews)(ReviewRequired::REFUND_EXCEEDS_INVOICE))->toHaveCount(1);
 });
 
 it('finds the cancel of a non-VAT payer\'s full refund whose answer was lost', function () {
@@ -859,6 +879,7 @@ it('corrects the follow-up invoice of a bank transfer sent back by hand and rais
             'note' => 'sent back by bank'])
         ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP))->toHaveCount(1)
         ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP)[0]->details)->toMatchArray(['reason' => 'sent back by bank'])
+        ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP)[0]->subjectKey)->toBe('fakturoid_refund:' . DB::table('fakturoid_refunds')->value('id'))
         ->and(DB::table('fakturoid_refunds')->first())->toMatchObject(['manual' => 1, 'reason' => 'sent back by bank', 'status' => 'corrected'])
         ->and($this->s['references']->find($this->s['orderRefs']->query($this->s['connection'], fakturoidOrder(), OrderReferences::ROLE_CORRECTION))->metadata['correction'])
         ->toMatchArray(['reason' => 'sent back by bank']);
