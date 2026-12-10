@@ -326,6 +326,19 @@ it('asks a person about a cancelled order whose unpaid invoice has a partial ref
         ->and(($this->invoice)()['status'])->not->toBe('cancelled');
 });
 
+it('takes a full refund\'s correction of an unpaid invoice as the cancelled order\'s correction', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    ($this->unpaid)();
+    $this->fake->advance(3600);
+    ($this->refund)(['amount' => 12100]);
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['invoice'])->toMatchArray(['skipped' => 'corrected', 'correction_id' => ($this->corrections)()[0]['id']])
+        ->and(($this->reviews)())->toBe([])
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
 it('asks a person when invoice.cancel_mode is review, and leaves a paid invoice to its refund', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]], 'invoice' => ['cancel_mode' => 'review']]);
     ($this->unpaid)();
