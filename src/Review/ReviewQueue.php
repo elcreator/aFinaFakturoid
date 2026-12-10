@@ -81,9 +81,17 @@ final class ReviewQueue
      */
     public function settle(ReviewRequired $error, Connection $connection): DeliveryOutcome
     {
-        $item = $this->raise($connection->id(), $connection->environment(), $error->errorCode, $error->subjectKey, $error->details);
+        $item = $this->raiseFor($error, $connection);
 
         return DeliveryOutcome::succeeded(['review' => $error->errorCode, 'review_id' => $item->id]);
+    }
+
+    /** The item of a failure: the one already raised for it (ReviewRequired::$reviewId), else a new one. */
+    public function raiseFor(ReviewRequired $error, Connection $connection): ReviewItem
+    {
+        $item = $error->reviewId !== null ? $this->find($error->reviewId) : null;
+
+        return $item ?? $this->raise($connection->id(), $connection->environment(), $error->errorCode, $error->subjectKey, $error->details);
     }
 
     public function resolve(int $id, string $actorId, string $reason): ReviewItem

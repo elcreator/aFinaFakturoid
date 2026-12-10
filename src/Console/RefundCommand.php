@@ -85,7 +85,7 @@ class RefundCommand extends Command
                 $ref);
         } catch (ReviewRequired $e) {
             if ($connection !== null) {
-                $reviews->raise($connection->id(), $connection->environment(), $e->errorCode, $e->subjectKey, $e->details);
+                $reviews->raiseFor($e, $connection);
             }
 
             $this->error(Lang::get('console_refund_review', ['code' => $e->errorCode, 'message' => $e->getMessage()]));

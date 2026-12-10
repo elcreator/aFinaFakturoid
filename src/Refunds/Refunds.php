@@ -79,7 +79,9 @@ final class Refunds
         try {
             $receipt = $this->correct($connection, $refund, $shop, $client);
         } catch (ReviewRequired $e) {
-            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode]);
+            // The row keeps the id of its own item: RefundDeadlines resolves the refund only once that item is closed.
+            $e->reviewId = $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, $e->subjectKey, $e->details)->id;
+            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $e->reviewId]);
 
             throw $e;
         }
@@ -91,7 +93,7 @@ final class Refunds
             default => RefundLog::SKIPPED,
         };
         $this->log->update((int) $row->id, array_filter(['status' => $status, 'invoice_id' => $receipt['invoice_id'] ?? null, 'correction_id' => $receipt['correction_id'] ?? null,
-            'review_code' => $receipt['review'] ?? null]));
+            'review_code' => $receipt['review'] ?? null, 'review_id' => $receipt['review_id'] ?? null]));
 
         if ($this->deadlines !== null) {
             $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef), 'The refund is corrected.');

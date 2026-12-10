@@ -157,7 +157,8 @@ All notable changes to this package are recorded here. The format follows
 ### Changed
 
 - The correction deadline of a refund under review is dropped only once a person closes its review item, not while
-  the item is missing (the process stopped before raising it) or only an earlier refund's item of the order is closed.
+  the item is missing (the process stopped before raising it) or only an earlier refund's item of the order is closed:
+  the refund's row keeps the id of the item it raised (`fakturoid_refunds.review_id`).
 - The deadline of a tax document for a received payment follows the account's country and the day of receipt:
   CZ 15 days; SK 15 days or the end of the month of receipt, whichever is later, before 2027, 15 days from
   2027-01-01 and 10 days from 2030-07-01; none elsewhere. A deadline alert closes by itself once the tax document

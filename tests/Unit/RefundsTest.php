@@ -293,7 +293,10 @@ it('asks a person about every partial refund of a non-VAT payer, not only the fi
     expect($first->receipt)->toMatchArray(['review' => ReviewRequired::PARTIAL_REFUND_NON_VAT])
         ->and($second->receipt)->toMatchArray(['review' => ReviewRequired::PARTIAL_REFUND_NON_VAT])
         ->and(($this->reviews)(ReviewRequired::CORRECTION_EXISTS))->toBe([])
-        ->and(DB::table('fakturoid_refunds')->pluck('review_code')->all())->toBe([ReviewRequired::PARTIAL_REFUND_NON_VAT, ReviewRequired::PARTIAL_REFUND_NON_VAT]);
+        ->and(DB::table('fakturoid_refunds')->pluck('review_code')->all())->toBe([ReviewRequired::PARTIAL_REFUND_NON_VAT, ReviewRequired::PARTIAL_REFUND_NON_VAT])
+        // Each row links the item it raised; settling reuses it, so the item counts one repeat per refund.
+        ->and(DB::table('fakturoid_refunds')->pluck('review_id')->map(fn ($id) => (int) $id)->all())->toBe([$first->receipt['review_id'], $second->receipt['review_id']])
+        ->and(($this->reviews)(ReviewRequired::PARTIAL_REFUND_NON_VAT)[0]->count)->toBe(2);
 });
 
 it('finds the cancel of a non-VAT payer\'s full refund whose answer was lost', function () {
@@ -806,6 +809,7 @@ it('keeps watching a refund under review until its review item is closed, not wh
     $missing = $this->s['refundDeadlines']->run();
     $status = DB::table('fakturoid_refunds')->value('status');
     $item = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, $key);
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['review_id' => $item->id]);
     $open = $this->s['refundDeadlines']->run();
     $this->s['reviews']->resolve($item->id, 'admin', 'corrected by hand');
     $closed = $this->s['refundDeadlines']->run();
@@ -816,6 +820,20 @@ it('keeps watching a refund under review until its review item is closed, not wh
         ->and($closed)->toMatchArray(['closed' => 1])
         ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('resolved')
         ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::OVERDUE))->toBe([]);
+});
+
+it('keeps watching a refund under review whose own item is not raised, though an earlier refund\'s item was closed after the row', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    $old = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, "order:{$row->order_source}:{$row->order_local_id}");
+    // The earlier refund's item is closed in the same second as (or after) this row was made; this row's item never got raised.
+    $this->s['reviews']->resolve($old->id, 'admin', 'an earlier refund');
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE]);
+    fakturoidFreeze($this->fake, '2026-12-24T10:00:00Z');
+
+    expect($this->s['refundDeadlines']->run())->toMatchArray(['overdue' => 1, 'closed' => 0])
+        ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('review');
 });
 
 // ---- A bank transfer sent back by hand (until KR-17) ----------------------------------------------------------

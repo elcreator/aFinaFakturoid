@@ -21,8 +21,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   regime from 2027-01-01 (LB-SK-VAT-85O-6C) and 10 days from 2030-07-01 (LB-SK-VAT-73-2030). Other countries have none.
  * - **run()** (hourly, with `fakturoid:advances`): a refund still to be corrected (parked, or under a review)
  *   raises REFUND_CORRECTION_DUE `advance.alert_days` before its deadline and REFUND_CORRECTION_OVERDUE after it, each
- *   once; by default only for a business buyer (`advance.deadline_alerts`). A row whose review was closed by a person
- *   (an item closed after the row was made, not merely none open) is `resolved`; the alerts of a corrected, cancelled or resolved refund close by themselves.
+ *   once; by default only for a business buyer (`advance.deadline_alerts`). A row whose own review item (`review_id`)
+ *   was closed by a person is `resolved`; the alerts of a corrected, cancelled or resolved refund close by themselves.
  */
 final class RefundDeadlines
 {
@@ -98,7 +98,7 @@ final class RefundDeadlines
                 }
 
                 // A review a person closed: the refund is theirs now, and its alerts go with it.
-                if ($row->status === RefundLog::REVIEW && $row->review_code !== null && $this->reviewClosed($connection, $row)) {
+                if ($row->status === RefundLog::REVIEW && $this->reviewClosed($row)) {
                     $this->log->update((int) $row->id, ['status' => RefundLog::RESOLVED]);
                     $out['closed'] += $this->close($connection, $row, 'The refund\'s review was closed.');
 
@@ -188,26 +188,13 @@ final class RefundDeadlines
     }
 
     /**
-     * Whether the refund's review was closed by a person: none open, and one closed since the row was made. No item at
-     * all (the process stopped between the row and its review) or only one closed for an earlier refund of the order
-     * leaves the deadline watched.
+     * Whether the refund's own review item (linked on the row when raised) was closed by a person. A row without one
+     * (the process stopped between the row and its item, or a row from before the link) leaves the deadline watched.
      */
-    private function reviewClosed(Connection $connection, object $row): bool
+    private function reviewClosed(object $row): bool
     {
-        $code = (string) $row->review_code;
+        $item = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
 
-        if ($this->reviews->findOpen($connection->id(), $code, self::orderKey($row)) !== null) {
-            return false;
-        }
-
-        $closed = $this->reviews->lastClosed($connection->id(), $code, self::orderKey($row));
-
-        return $closed !== null && strtotime($closed->updatedAt) >= strtotime((string) $row->created_at);
-    }
-
-    private static function orderKey(object $row): string
-    {
-        // SubjectResolver::orderKey() of the refund's order.
-        return substr("order:{$row->order_source}:{$row->order_local_id}", 0, 128);
+        return $item !== null && !$item->isOpen();
     }
 }

@@ -50,6 +50,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100009_create_fakturoid_issue_intents.php',
         '2026_12_08_100010_add_fakturoid_advances_tracking.php',
         '2026_12_08_100011_create_fakturoid_refunds.php',
+        '2026_12_08_100012_add_fakturoid_refunds_review_id.php',
     ]);
 
     ($this->migration)()->up();
@@ -320,4 +321,19 @@ it('creates the refunds table with one row per connection and refund fact, witho
     $refunds()->down();
 
     expect(Schema::hasTable('fakturoid_refunds'))->toBeFalse();
+});
+
+it('links a refund to its review item, harmlessly twice and reversibly', function () {
+    $refunds = fn () => require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php');
+    $link = fn () => require fakturoidPath('database/migrations/2026_12_08_100012_add_fakturoid_refunds_review_id.php');
+    $refunds()->up();
+    $link()->up();
+    $link()->up();
+    $added = Schema::hasColumn('fakturoid_refunds', 'review_id');
+    $link()->down();
+    $link()->down();
+
+    expect($added)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_refunds', 'review_id'))->toBeFalse()
+        ->and(Schema::hasColumn('fakturoid_refunds', 'review_code'))->toBeTrue();
 });
