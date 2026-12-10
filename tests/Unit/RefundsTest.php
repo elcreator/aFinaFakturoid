@@ -216,6 +216,15 @@ it('handles each refunded order of a refund on its own', function () {
         ->and(Refund::fromEvent(fakturoidRefunded(['allocations' => []])))->toBe([]);
 });
 
+it('keys the refunded orders of two sources with the same local id apart', function () {
+    $refunds = Refund::fromEvent(fakturoidRefunded(['amount' => 3000, 'allocations' => [['shop', '1001', 2000], ['other', '1001', 1000]]]));
+
+    $key = fn (Refund $r) => \Elcreator\aFinaFakturoid\Refunds\Corrections::operationKey($this->s['connection'], fakturoidOrder(), $r->factRef);
+
+    expect($refunds[0]->factRef)->not->toBe($refunds[1]->factRef)
+        ->and($key($refunds[0]))->not->toBe($key($refunds[1]));
+});
+
 // ---- A non-VAT payer (LB-CZ-VAT-NON-PAYER) --------------------------------------------------------------------
 
 it('cancels the whole invoice of a non-VAT payer on a full refund, and asks a person about a partial one', function () {
