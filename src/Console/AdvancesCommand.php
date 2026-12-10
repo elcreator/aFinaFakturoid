@@ -50,6 +50,14 @@ class AdvancesCommand extends Command
 
             $error = $refunds->resolveUnlinked((int) $resolve, mb_substr($reason, 0, 191), 'console');
 
+            if ($error === 'already_resolved') {
+                $row = $refunds->row((int) $resolve);
+                $this->error(Lang::get('console_refund_resolve_taken', ['id' => $resolve, 'by' => $row?->resolved_by ?? '-', 'at' => $row?->resolved_at ?? '-',
+                    'reason' => $row?->resolution_reason ?? '-']));
+
+                return self::FAILURE;
+            }
+
             if ($error !== null) {
                 $this->error(Lang::get('console_refund_resolve_refused', ['reason' => $error]));
 

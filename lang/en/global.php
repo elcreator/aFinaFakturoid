@@ -289,6 +289,7 @@ return [
     'console_refund_unlinked' => 'Refund row :id (order :order, :code, :amount minor units of :currency, :day) is under review without a linked item: resolve it with --resolve-refund=:id --reason="…" once handled.',
     'console_refund_resolve_options' => 'Give the refund row id and the reason: --resolve-refund=<id> --reason="…".',
     'console_refund_resolve_refused' => 'The refund was not resolved (:reason).',
+    'console_refund_resolve_taken' => 'Refund row :id was already resolved by :by at :at (:reason); nothing was changed.',
     'console_refund_resolved' => 'Refund row :id is resolved; its deadline alerts are closed.',
     'console_refund_options' => 'Give the amount, the day and the reason: --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…". Optionally --ref=… (at most 64 characters) tells two refunds of the same amount and day apart.',
     'console_refund_skipped' => 'Nothing was corrected in Fakturoid (:reason).',

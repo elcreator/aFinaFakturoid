@@ -8,6 +8,7 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
+use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Dates;
@@ -97,10 +98,13 @@ final class RefundDeadlines
                     continue;
                 }
 
-                // A review a person closed: the refund is theirs now, and its alerts go with it.
-                if ($row->status === RefundLog::REVIEW && $this->reviewClosed($row)) {
-                    $this->log->update((int) $row->id, ['status' => RefundLog::RESOLVED]);
-                    $out['closed'] += $this->close($connection, $row, 'The refund\'s review was closed.');
+                // A review a person closed: the refund is theirs now, with their name, time and reason, and its alerts go with it.
+                $item = $row->status === RefundLog::REVIEW ? $this->closedItem($row) : null;
+
+                if ($item !== null) {
+                    if ($this->log->resolve((int) $row->id, $item->id, $item->reason, $item->resolvedBy, self::utc($item->updatedAt))) {
+                        $out['closed'] += $this->close($connection, $row, 'The refund\'s review was closed.');
+                    }
 
                     continue;
                 }
@@ -129,11 +133,15 @@ final class RefundDeadlines
     /**
      * A person resolves a refund under review linked to no item (fakturoid:advances --resolve-refund): it leaves the
      * deadline watch, the row keeps who, when and why, and its alerts close with the reason. Answers an error code, or
-     * null when done.
+     * null when done; `already_resolved` when another person resolved it in the meantime (their reason stays).
      */
     public function resolveUnlinked(int $rowId, string $reason, string $by = 'console'): ?string
     {
         $row = $this->log->byId($rowId);
+
+        if ($row !== null && $row->status === RefundLog::RESOLVED) {
+            return 'already_resolved';
+        }
 
         if ($row === null || $row->status !== RefundLog::REVIEW || $row->review_id !== null) {
             return 'not_unlinked';
@@ -145,15 +153,19 @@ final class RefundDeadlines
             return 'connection_unknown';
         }
 
-        $this->log->update($rowId, [
-            'status' => RefundLog::RESOLVED,
-            'resolution_reason' => mb_substr($reason, 0, 191),
-            'resolved_by' => mb_substr($by, 0, 64),
-            'resolved_at' => \DateTime::createFromInterface($this->clock->now())->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
-        ]);
+        if (!$this->log->resolve($rowId, null, $reason, $by, self::utc($this->clock->now()))) {
+            return 'already_resolved';
+        }
+
         $this->close($connection, $row, $reason);
 
         return null;
+    }
+
+    /** The refund's row, as kept (who resolved it, when and why). */
+    public function row(int $rowId): ?object
+    {
+        return $this->log->byId($rowId);
     }
 
     /** @return list<object> */
@@ -225,14 +237,21 @@ final class RefundDeadlines
     }
 
     /**
-     * Whether the refund's own review item (linked on the row when raised) was closed by a person. A row without one
+     * The refund's own review item (linked on the row when raised) once a person closed it. A row without one
      * (a row from before the link that migration 100013 could not link unambiguously) leaves the deadline watched until
      * a person resolves it (resolveUnlinked).
      */
-    private function reviewClosed(object $row): bool
+    private function closedItem(object $row): ?ReviewItem
     {
         $item = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
 
-        return $item !== null && !$item->isOpen();
+        return $item !== null && !$item->isOpen() ? $item : null;
+    }
+
+    private static function utc(\DateTimeInterface|string $at): string
+    {
+        $time = is_string($at) ? new \DateTimeImmutable($at, new \DateTimeZone('UTC')) : \DateTimeImmutable::createFromInterface($at);
+
+        return $time->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 }
