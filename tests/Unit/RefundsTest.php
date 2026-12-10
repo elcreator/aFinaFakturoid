@@ -11,6 +11,7 @@ use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Refunds\Refund;
+use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -906,6 +907,101 @@ it('keeps who resolved an unlinked refund under review, when and why, though it 
         ->and(substr((string) $after->resolved_at, 0, 19))->toBe('2026-12-09 10:00:00');
 });
 
+it('lists with an unlinked refund under review the order\'s items it may belong to, without linking any', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    $key = "order:{$row->order_source}:{$row->order_local_id}";
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE, 'created_at' => '2026-12-08 10:00:00']);
+    $at = fn (int $id, string $time) => DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $id)->update(['created_at' => $time]);
+    $before = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, $key);
+    $at($before->id, '2026-12-08 09:59:59');
+    $this->s['reviews']->resolve($before->id, 'admin', 'an earlier refund');
+    $same = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, $key);
+    $at($same->id, '2026-12-08 10:00:00');
+    $this->s['reviews']->resolve($same->id, 'admin', 'same second');
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_EXCEEDS_INVOICE, $key);
+    $advances = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+
+    [$code, $list] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), ['--unlinked-refunds' => true], $advances, $this->s['refundDeadlines']);
+
+    expect($code)->toBe(0)
+        ->and($list)->toContain("raised since (any may be another refund's): {$same->id}.")
+        ->and($list)->not->toContain((string) $other->id . '.')
+        ->and(DB::table('fakturoid_refunds')->value('review_id'))->toBeNull();
+});
+
+it('copies who closed a refund\'s review item, when and why onto the row it resolves', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    $item = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, "fakturoid_refund:{$row->id}");
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE, 'review_id' => $item->id]);
+    $this->s['reviews']->resolve($item->id, 'admin-7', 'corrected the advance by hand');
+    DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $item->id)->update(['updated_at' => '2026-12-10 08:30:00']);
+    fakturoidFreeze($this->fake, '2026-12-11T10:00:00Z');
+
+    $this->s['refundDeadlines']->run();
+    $after = DB::table('fakturoid_refunds')->first();
+
+    expect($after->status)->toBe('resolved')
+        ->and($after->resolved_by)->toBe('admin-7')
+        ->and($after->resolution_reason)->toBe('corrected the advance by hand')
+        ->and(substr((string) $after->resolved_at, 0, 19))->toBe('2026-12-10 08:30:00');
+});
+
+it('keeps the close time of a refund\'s review item in UTC when the app runs in another zone', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    $item = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, "fakturoid_refund:{$row->id}");
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE, 'review_id' => $item->id]);
+    $this->s['reviews']->resolve($item->id, 'admin-7', 'corrected');
+    // Written by Carbon::now() in Prague time (UTC+1 in December).
+    DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $item->id)->update(['updated_at' => '2026-12-10 09:30:00']);
+    fakturoidFreeze($this->fake, '2026-12-11T10:00:00Z');
+    $zone = date_default_timezone_get();
+    date_default_timezone_set('Europe/Prague');
+
+    try {
+        $this->s['refundDeadlines']->run();
+    } finally {
+        date_default_timezone_set($zone);
+    }
+
+    expect(substr((string) DB::table('fakturoid_refunds')->value('resolved_at'), 0, 19))->toBe('2026-12-10 08:30:00');
+});
+
+it('resolves a refund under review once: a second person is refused and the first one\'s reason stays', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE]);
+    fakturoidFreeze($this->fake, '2026-12-09T10:00:00Z');
+    $log = new \Elcreator\aFinaFakturoid\Refunds\RefundLog();
+    $advances = new \Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'],
+        $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), $input, $advances, $this->s['refundDeadlines']);
+
+    // Two people who both read the row while it was still open: only the first update lands.
+    $first = $log->resolve((int) $row->id, null, 'corrected by hand', 'alice', '2026-12-09 10:00:00');
+    $second = $log->resolve((int) $row->id, null, 'twice', 'bob', '2026-12-09 10:00:01');
+    // A linked item's pass does not take it over either.
+    $linkedPass = $log->resolve((int) $row->id, 99, 'the item was closed', 'admin', '2026-12-09 10:00:02');
+    $refused = $this->s['refundDeadlines']->resolveUnlinked((int) $row->id, 'third', 'console');
+    [$code, $out] = $command(['--resolve-refund' => (string) $row->id, '--reason' => 'fourth']);
+    $after = DB::table('fakturoid_refunds')->first();
+
+    expect([$first, $second, $linkedPass])->toBe([true, false, false])
+        ->and($refused)->toBe('already_resolved')
+        ->and($code)->toBe(1)
+        ->and($out)->toContain('already resolved by alice')->toContain('corrected by hand')
+        ->and($after->resolution_reason)->toBe('corrected by hand')
+        ->and($after->resolved_by)->toBe('alice')
+        ->and(substr((string) $after->resolved_at, 0, 19))->toBe('2026-12-09 10:00:00');
+});
+
 it('keeps watching a refund under review whose own item is not raised, though an earlier refund\'s item was closed after the row', function () {
     ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
     ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
@@ -1170,4 +1266,14 @@ it('tells refunds apart by their whole refund id, not its first 64 characters', 
     expect($split)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
         ->and(count($this->fake->writes()))->toBe($writes)
         ->and(DB::table('fakturoid_refunds')->where('split', false)->value('refund_id'))->toBe(hash('sha256', $fact . ':shop:1001'));
+});
+
+it('keeps the whole refund id for comparing, hashing it before any truncation', function () {
+    $a = Refund::fromEvent(fakturoidRefunded(['factId' => 'f1', 'refundId' => str_repeat('r', 191) . 'A', 'orderId' => '1001']))[0];
+    $b = Refund::fromEvent(fakturoidRefunded(['factId' => 'f1', 'refundId' => str_repeat('r', 191) . 'B', 'orderId' => '1001']))[0];
+    $row = (object) ['order_source' => $a->commerceSource, 'order_local_id' => $a->orderLocalId, 'refund_id' => RefundLog::refundId($a->refundId),
+        'amount_minor' => $a->money->amount_minor, 'currency' => $a->money->currency];
+
+    expect(RefundLog::holds($row, $a))->toBeTrue()
+        ->and(RefundLog::holds($row, $b))->toBeFalse();
 });

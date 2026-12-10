@@ -7,10 +7,10 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Links a refund under review from before FK09b to its item where that is unambiguous: one item of the order and code
- * raised after the row's second (one in that same second may be an earlier refund's), and no other unlinked row of the
- * order that could claim it. Any other row stays watched; `fakturoid:advances --unlinked-refunds` lists it and
- * `--resolve-refund` closes it by hand.
+ * Links a refund under review from before FK09b to its item where that is unambiguous: the only item of the order and
+ * code raised since the row's second, raised after that second (one in that same second may be an earlier refund's),
+ * and no other unlinked row of the order made by then (in the item's own second too) that could claim it. Any other
+ * row stays watched; `fakturoid:advances --unlinked-refunds` lists it and `--resolve-refund` closes it by hand.
  */
 return new class () extends Migration {
     public function up(): void
@@ -25,10 +25,12 @@ return new class () extends Migration {
         $claims = [];
 
         foreach ($rows as $row) {
-            $ids = DB::table('fakturoid_reviews')->where('connection_id', $row->connection_id)->where('code', $row->review_code)
+            $items = fn (string $op) => DB::table('fakturoid_reviews')->where('connection_id', $row->connection_id)->where('code', $row->review_code)
                 ->where('subject_key', substr("order:{$row->order_source}:{$row->order_local_id}", 0, 128))
-                ->where('created_at', '>', $row->created_at)->pluck('id')->map(static fn ($id) => (int) $id)->all();
-            $candidates[$row->id] = $ids;
+                ->where('created_at', $op, $row->created_at)->orderBy('id')->pluck('id')->map(static fn ($id) => (int) $id)->all();
+            // Claims count from the row's own second; a link needs the one claimed item to be strictly later.
+            $ids = $items('>=');
+            $candidates[$row->id] = $ids === $items('>') ? $ids : [];
 
             foreach ($ids as $id) {
                 $claims[$id] = ($claims[$id] ?? 0) + 1;

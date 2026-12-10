@@ -131,6 +131,13 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
+    /** @return list<int> ids of the items of a connection, code and subject raised since `$since` (its second included), oldest first */
+    public function idsSince(string $connectionId, string $code, string $subjectKey, string $since): array
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)
+            ->where('created_at', '>=', $since)->orderBy('id')->pluck('id')->map(static fn ($id) => (int) $id)->all();
+    }
+
     /** The latest closed (resolved or dismissed) item of a connection, code and subject, if any. */
     public function lastClosed(string $connectionId, string $code, string $subjectKey): ?ReviewItem
     {

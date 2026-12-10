@@ -98,7 +98,7 @@ final readonly class Refund
                 $fact->provider,
                 \DateTimeImmutable::createFromInterface($refundedAt),
                 Capture::ref($count === 1 ? $factRef : $factRef . '/' . rawurlencode($allocation->commerceSource) . '/' . rawurlencode($allocation->orderLocalId)),
-                substr($refundId, 0, 191),
+                $refundId,
                 $count === 1 ? $fact->lines : [],
                 split: $count > 1,
                 legacyRef: $count === 1 ? null : Capture::ref($factRef . ':' . rawurlencode($allocation->commerceSource) . ':' . rawurlencode($allocation->orderLocalId)),

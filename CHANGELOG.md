@@ -155,9 +155,17 @@ All notable changes to this package are recorded here. The format follows
 - `fakturoid:refund --ref=…`: the operator's id of a refund by hand (e.g. the bank transfer's number), so two refunds
   of the same amount and day are recorded as two; without it a run with the same values is a repeat, as before.
 - Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
+- A refund resolved because its review item was closed keeps who closed it, when and why (`resolved_by`,
+  `resolved_at`, `resolution_reason`). `fakturoid:advances --unlinked-refunds` lists the order's review items a legacy
+  refund may belong to.
 
 ### Changed
 
+- The legacy refund backfill (migration 100013) counts a refund made in an item's own second as a claimant of it and
+  links no refund that has an item in its own second. Migration `2026_12_10_200001` removes the links its first
+  version made where they were not unambiguous; the refund is watched again and resolved by hand.
+- A refund under review is resolved once: `fakturoid:advances --resolve-refund` and the hourly pass update it only
+  while it is still under review, so a second person is refused (`already_resolved`) and the first reason stays.
 - A payment of several orders keys each order's Fakturoid payment by its source as well
   (`<fact>/<source>/<order>`, both url-encoded), so two orders of one local id from two sources get two payments; a
   payment 0.1.10 posted under `<fact>:<order>` is found again on a retry and not posted twice, and never taken for

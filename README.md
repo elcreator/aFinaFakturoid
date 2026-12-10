@@ -544,9 +544,16 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `fakturoid_refund:<id>`), so two refunds of one order are closed apart. A refund under review from before that link
   which could not be linked unambiguously is listed by `fakturoid:advances --unlinked-refunds` and resolved by hand
   with `--resolve-refund=<id> --reason="…"` (its alert names the action); the row keeps the reason, who and when
-  (`resolution_reason`, `resolved_by`, `resolved_at`). **Known limit:** the backfill links only an item raised after
-  the row's second, so a legacy refund whose item was raised in that same second stays unlinked and is resolved by
-  hand rather than risk taking an earlier refund's item. A correction whose total is under review
+  (`resolution_reason`, `resolved_by`, `resolved_at`). A refund whose own item a person closes is resolved with that
+  person, time and reason copied from the item. Either way only the first close counts: a second one is refused with
+  who resolved it, and the first reason stays. **Known limit:** the backfill links a legacy refund only to the one item
+  of its order and code raised since the row's second, raised after it, that no other refund of the order made by then
+  (in the item's own second too) could claim. A legacy refund with an item in its own second stays unlinked and is
+  resolved by hand: legacy items name the order, not the refund, and no field tells which refund raised one (an
+  amount may repeat), so it is not guessed. `--unlinked-refunds` lists the order's items of the code raised since the
+  row's second to help the person decide. Migration `2026_12_10_200001` removes the links the first version of the
+  backfill made where they were not that unambiguous; a refund such a link already resolved stays resolved and is
+  worth checking by hand. A correction whose total is under review
   (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued

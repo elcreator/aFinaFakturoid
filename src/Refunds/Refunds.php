@@ -234,7 +234,7 @@ final class Refunds
                 SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor, 'total_minor' => $total]);
         }
 
-        $this->corrections->linkRefund((string) $receipt['document_id'], $refund->refundId);
+        $this->corrections->linkRefund((string) $receipt['document_id'], substr($refund->refundId, 0, 191));
 
         if (isset($receipt['review_dismissed'])) {
             return $base + $receipt + ['refund_payment' => 'review_dismissed'];

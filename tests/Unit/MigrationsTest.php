@@ -55,6 +55,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100014_add_fakturoid_refunds_resolution.php',
         '2026_12_08_100015_add_fakturoid_payment_intents_event_id.php',
         '2026_12_08_100016_add_fakturoid_refunds_split.php',
+        '2026_12_10_200001_unlink_fakturoid_refunds_ambiguous_reviews.php',
     ]);
 
     ($this->migration)()->up();
@@ -430,10 +431,66 @@ it('links a refund under review from before its link to its item only where that
     // An earlier refund's item in the row's own second may not be its own: left to the operator.
     $sameSecond = $row('f5', '4', '2026-12-08 10:00:00');
     $item('4', '2026-12-08 10:00:00', 'resolved');
+    // A later row's item in its own second may be its own, so an earlier row of the order may not take it.
+    $earlier = $row('f6', '5', '2026-12-08 10:00:00');
+    $later = $row('f7', '5', '2026-12-08 10:00:05');
+    $item('5', '2026-12-08 10:00:05');
+    // One item in the row's second and one after it: not a sole candidate.
+    $mixed = $row('f8', '6', '2026-12-08 10:00:00');
+    $item('6', '2026-12-08 10:00:00', 'resolved');
+    $item('6', '2026-12-08 10:00:07');
     $backfill = fn () => require fakturoidPath('database/migrations/2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php');
     $backfill()->up();
     $backfill()->up();
     $links = DB::table('fakturoid_refunds')->orderBy('id')->pluck('review_id', 'id')->map(fn ($id) => $id === null ? null : (int) $id)->all();
 
-    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null, $sameSecond => null]);
+    expect($links)->toBe([$single => $singleItem, $shared1 => null, $shared2 => null, $two => null, $sameSecond => null, $earlier => null, $later => null, $mixed => null]);
+});
+
+it('removes the links the first backfill made where they were not unambiguous, and keeps the rest, harmlessly twice', function () {
+    ($this->migration)()->up();
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    (require fakturoidPath('database/migrations/2026_12_08_100012_add_fakturoid_refunds_review_id.php'))->up();
+    $conn = '0192a4f0-7c1e-7d3a-9b1e-000000000001';
+    $item = fn (string $subject, string $at, string $code = 'REFUND_ON_ADVANCE') => DB::table('fakturoid_reviews')->insertGetId(fakturoidReview([
+        'code' => $code, 'subject_key' => $subject, 'created_at' => $at, 'updated_at' => $at, 'status' => 'resolved', 'open_marker' => null]));
+    // The state the first backfill (items since the row's second, claimed by unlinked rows only) left behind.
+    $row = fn (string $fact, string $order, string $at, ?int $review, string $status = 'review', string $code = 'REFUND_ON_ADVANCE') => DB::table('fakturoid_refunds')->insertGetId([
+        'connection_id' => $conn, 'order_source' => 'shop', 'order_local_id' => $order, 'fact_ref' => $fact, 'amount_minor' => 100, 'currency' => 'CZK',
+        'refunded_on' => '2026-12-08', 'status' => $status, 'review_code' => $code, 'review_id' => $review, 'created_at' => $at, 'updated_at' => $at]);
+    // Sole item after the row's second, no other claimant: kept.
+    $good = $row('f1', '1', '2026-12-08 10:00:00', $item('order:shop:1', '2026-12-08 10:00:01'));
+    // An item in the row's own second may be an earlier refund's: removed.
+    $sameSecond = $row('f2', '2', '2026-12-08 10:00:00', $item('order:shop:2', '2026-12-08 10:00:00'));
+    // A later row's item in its own second, taken by the earlier row (the later one linked too): removed.
+    $later = $item('order:shop:3', '2026-12-08 10:00:05');
+    $earlier = $row('f3', '3', '2026-12-08 10:00:00', $later);
+    $laterRow = $row('f4', '3', '2026-12-08 10:00:05', null);
+    // Another refund of the order, since resolved by hand, may own the item: removed.
+    $contested = $row('f5', '4', '2026-12-08 10:00:00', $item('order:shop:4', '2026-12-08 10:00:09'));
+    $row('f6', '4', '2026-12-08 10:00:02', null, 'resolved');
+    // A refund's own item, and an order's item linked to a corrected refund: not the backfill's, kept.
+    $ownRow = $row('f7', '5', '2026-12-08 10:00:00', null);
+    $ownItem = $item("fakturoid_refund:{$ownRow}", '2026-12-08 10:00:00');
+    DB::table('fakturoid_refunds')->where('id', $ownRow)->update(['review_id' => $ownItem]);
+    $total = $item('order:shop:6', '2026-12-08 10:00:00', 'CORRECTION_TOTAL_MISMATCH');
+    $corrected = $row('f8', '6', '2026-12-08 10:00:00', $total, 'corrected', 'CORRECTION_TOTAL_MISMATCH');
+    // A refund of the order linked to its own item is no claimant.
+    $alone = $row('f9', '7', '2026-12-08 10:00:00', $item('order:shop:7', '2026-12-08 10:00:03'));
+    $ownOther = $row('f10', '7', '2026-12-08 10:00:01', null);
+    $ownOtherItem = $item("fakturoid_refund:{$ownOther}", '2026-12-08 10:00:01');
+    DB::table('fakturoid_refunds')->where('id', $ownOther)->update(['review_id' => $ownOtherItem]);
+    $goodItem = (int) DB::table('fakturoid_refunds')->where('id', $good)->value('review_id');
+    $aloneItem = (int) DB::table('fakturoid_refunds')->where('id', $alone)->value('review_id');
+    $repair = fn () => require fakturoidPath('database/migrations/2026_12_10_200001_unlink_fakturoid_refunds_ambiguous_reviews.php');
+    DB::table('fakturoid_refunds')->whereIn('id', [$sameSecond, $good])->update(['alerted' => 'due']);
+    $repair()->up();
+    $repair()->up();
+    // An unlinked row is alerted again (with the manual action); a row that keeps its link keeps its marker.
+    expect(DB::table('fakturoid_refunds')->whereIn('id', [$sameSecond, $good])->orderBy('id')->pluck('alerted', 'id')->all())->toBe([$good => 'due', $sameSecond => null]);
+    $links = DB::table('fakturoid_refunds')->whereIn('id', [$good, $sameSecond, $earlier, $laterRow, $contested, $ownRow, $corrected, $alone])
+        ->orderBy('id')->pluck('review_id', 'id')->map(fn ($id) => $id === null ? null : (int) $id)->all();
+
+    expect($links)->toBe([$good => $goodItem, $sameSecond => null, $earlier => null, $laterRow => null, $contested => null, $ownRow => $ownItem,
+        $corrected => $total, $alone => $aloneItem]);
 });
