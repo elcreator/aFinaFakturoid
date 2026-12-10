@@ -531,7 +531,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   of the others. Such an order is keyed `<fact>/<order source>/<order id>` (both url-encoded) and kept apart from
   single-order refs (`fakturoid_refunds.split`, its own correction key and custom id `…:correction-allocation:…`), so
   no fact id can spell it; one handled by 0.1.11 to 0.1.13 under `<fact>:<source>:<order id>` is met again under
-  that row when it holds the same order, refund id and amount. **Known limit:** a row of another refund under either
+  that row when it holds the same order, refund id and amount (a refund id over 64 characters is kept as its SHA-256,
+  so ids sharing a prefix never match; an old row that kept one cut short no longer does). **Known limit:** a row of another refund under either
   ref (a single-order fact whose id spells `<fact>:<source>:<order id>`) is the review `POSSIBLE_DUPLICATE_REFUND`,
   and nothing is corrected; compare both refunds and correct the missing one by hand. A single-order refund met that
   way has no row of its own, so no correction deadline is watched for it.

@@ -1156,3 +1156,18 @@ it('keeps correcting a split refund under its own ref when a single-order fact s
         ->and(count($this->fake->writes()))->toBe($writes)
         ->and(($this->corrections)())->toHaveCount(2);
 });
+
+it('tells refunds apart by their whole refund id, not its first 64 characters', function () {
+    fakturoidTwoPaid($this);
+    $fact = str_repeat('r', 64);
+
+    // A single-order refund of order 1001 for the same amount whose refund id only adds `:shop:1001`.
+    fakturoidHandleRefund($this, Refund::fromEvent(fakturoidRefunded(['factId' => $fact . ':shop:1001', 'refundId' => $fact . ':shop:1001', 'amount' => 2000, 'orderId' => '1001']))[0]);
+    $writes = count($this->fake->writes());
+    $split = fakturoidHandleRefund($this, Refund::fromEvent(fakturoidRefunded(['factId' => $fact, 'refundId' => $fact, 'amount' => 3000,
+        'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]))[0]);
+
+    expect($split)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(DB::table('fakturoid_refunds')->where('split', false)->value('refund_id'))->toBe(hash('sha256', $fact . ':shop:1001'));
+});

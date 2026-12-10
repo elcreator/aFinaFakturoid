@@ -44,7 +44,7 @@ final class RefundLog
             'order_local_id' => substr($refund->orderLocalId, 0, 191),
             'fact_ref' => substr($refund->factRef, 0, 191),
             'split' => $refund->split,
-            'refund_id' => substr($refund->refundId, 0, 64),
+            'refund_id' => self::refundId($refund->refundId),
             'amount_minor' => $refund->money->amount_minor,
             'currency' => $refund->money->currency,
             'refunded_on' => $refundedOn,
@@ -71,8 +71,18 @@ final class RefundLog
     public static function holds(object $row, Refund $refund): bool
     {
         return (string) $row->order_source === substr($refund->commerceSource, 0, 64) && (string) $row->order_local_id === substr($refund->orderLocalId, 0, 191)
-            && (string) $row->refund_id === substr($refund->refundId, 0, 64) && (int) $row->amount_minor === $refund->money->amount_minor
+            && (string) $row->refund_id === self::refundId($refund->refundId) && (int) $row->amount_minor === $refund->money->amount_minor
             && (string) $row->currency === $refund->money->currency;
+    }
+
+    /**
+     * The refund id as kept in its 64-character column: a longer one as its SHA-256, so two ids sharing their first 64
+     * characters never pass for one refund. A row of 0.1.13 or older kept a long id cut short; it no longer matches,
+     * so such a refund goes to review instead of being taken for another.
+     */
+    public static function refundId(string $id): string
+    {
+        return strlen($id) <= 64 ? $id : hash('sha256', $id);
     }
 
     public function byId(int $id): ?object
