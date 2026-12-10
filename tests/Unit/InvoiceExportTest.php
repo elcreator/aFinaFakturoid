@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\DocumentFile;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Export\Capture;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
@@ -803,6 +804,41 @@ it('never takes a single-order fact whose id looks like a split ref for an order
     expect($singleFirst[1]['payment_id'])->not->toBeNull()->not->toBe($singleFirst[0]['payment_id'])
         ->and($splitFirst[1]['payment_id'])->not->toBeNull()->not->toBe($splitFirst[0]['payment_id'])
         ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 2]);
+});
+
+it('never takes a single-order fact `<fact>:<order>` for the 0.1.10 payment of an order of split fact `<fact>`', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    $post = fn (int $i, Capture $capture) => $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture, $this->s['client']);
+    $single = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 12100, 'allocations' => [['shop', '1002', 12100]]]))[0];
+    $split = Capture::fromEvent(fakturoidCaptured(['factId' => 'y', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0];
+
+    // Split `y` posted under its new ref, then a fact `y:1001` of order 1002: a retry of the split meets its own payment.
+    $first = $post(0, $split);
+    $other = $post(1, $single('y:1001'));
+    $retried = $post(0, $split);
+
+    // A fact `x:1001` of order 1002 first: split `x` neither takes its payment as paid nor posts beside it.
+    $post(1, $single('x:1001'));
+    $writes = count($this->fake->calls('POST'));
+    $refused = null;
+
+    try {
+        $post(0, Capture::fromEvent(fakturoidCaptured(['factId' => 'x', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0]);
+    } catch (ReviewRequired $e) {
+        $refused = $e->errorCode;
+    }
+
+    expect($retried['payment_id'])->toBe($first['payment_id'])->not->toBe($other['payment_id'])
+        ->and($refused)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 2]);
 });
 
 it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {

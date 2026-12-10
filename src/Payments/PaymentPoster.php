@@ -86,14 +86,24 @@ final class PaymentPoster
             throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The capture is in {$capture->money->currency} and the Fakturoid invoice {$invoice->number} in {$currency}.");
         }
 
+        $stored = $this->references->find($this->query($connection, $capture->factRef, $capture->split));
+
         // A payment 0.1.10 began under the old ref keeps it. An old ref two orders of the event shared is matched only
         // by its intent, whose key names this invoice; one of a single order also by its reference, as 0.1.10 did.
-        if ($capture->legacyRef !== null && ((!$capture->legacyShared && $this->references->find($this->query($connection, $capture->legacyRef)) !== null)
-            || $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef)) !== null)) {
-            $capture = $capture->legacy();
-        }
+        // A single-order fact `<fact>:<order>` stores the same ref, so a stored one counts only when this event wrote it.
+        if ($stored === null && $capture->legacyRef !== null) {
+            $old = $this->references->find($this->query($connection, $capture->legacyRef));
 
-        $stored = $this->references->find($this->query($connection, $capture->factRef, $capture->split));
+            if (($old !== null && !$capture->legacyShared) || $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef)) !== null) {
+                if ($old !== null && ($old->metadata['event_id'] ?? null) !== $capture->eventId) {
+                    throw new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT, "Payment {$old->externalId} of another event holds ref {$capture->legacyRef}, which 0.1.10 would have given this order of the payment; it is not posted to invoice {$invoice->number} until a person decides.",
+                        SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'legacy_ref' => $capture->legacyRef, 'payment_id' => $old->externalId, 'event_id' => $capture->eventId]);
+                }
+
+                $capture = $capture->legacy();
+                $stored = $old;
+            }
+        }
 
         if ($stored !== null) {
             return ['payment_id' => (int) $stored->externalId, 'adopted' => false];

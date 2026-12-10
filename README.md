@@ -319,6 +319,9 @@ only by its members, and a view without `allocations`, or with an allocation mis
   for the others; it fails only when none is left waiting.
   Each order's Fakturoid payment is keyed `<fact>/<order source>/<order id>` (both url-encoded); one posted by 0.1.10
   under `<fact>:<order id>` is found again on a retry and not posted twice.
+  Known limit: when a payment of another event already holds `<fact>:<order id>` (a single-order fact with that
+  id), the order is not paid and gets the review `POSSIBLE_DUPLICATE_PAYMENT`; check both payments and enter the
+  order's payment in Fakturoid by hand.
   The order's route is pinned to the connection before its first invoice is created; an invoice found without the
   pin pins it, and a pin to another connection is the review `ROUTE_PIN_CONFLICT` (nothing is issued).
   `on_status` issues it when the order reaches one of `invoice.supply_statuses` (the shop's status codes).
