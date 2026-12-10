@@ -33,7 +33,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * - no invoice: a proforma of the order is REFUND_ON_ADVANCE; an invoice that may exist, or an order of this
  *   connection still to be invoiced, parks the refund on the order (the invoice's K44 record wakes it; the kernel's
  *   park limit stands for "the order closed"); a cancelled, deleted or unknown order has `no_invoice`;
- * - a cancelled invoice: nothing; a final invoice that settles advances: REFUND_ON_ADVANCE; an invoice made after the
+ * - a cancelled invoice: nothing, except a non-VAT payer's full refund, whose cancel (its storno, maybe the one sent
+ *   for it before a lost answer) is the refund's document; a final invoice that settles advances: REFUND_ON_ADVANCE; an invoice made after the
  *   refund: REFUND_BEFORE_INVOICE (it may carry the lower amount already);
  * - a non-VAT payer: a refund of the whole invoice cancels it; a partial one is corrected where Fakturoid takes a
  *   correction from a non-payer, else PARTIAL_REFUND_NON_VAT (LB-CZ-VAT-NON-PAYER);

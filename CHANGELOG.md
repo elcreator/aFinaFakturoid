@@ -135,7 +135,8 @@ All notable changes to this package are recorded here. The format follows
 - Refunds and cancellations (FK09): consumer `refunds.v1` (`PaymentRefunded`) corrects a VAT payer's invoice with
   one Fakturoid correction per invoice (`refunds.mode` `lines` or `single_line`, dated by the refund, its reason in
   the note, K44 `credit_note` linked to the invoice and the refund) and pays it back when the invoice was paid; a
-  non-payer's invoice refunded in full is cancelled (`fire.json`), a partial refund is a review. A cancelled order
+  non-payer's invoice refunded in full is cancelled (`fire.json`), a partial refund corrected where Fakturoid takes it,
+  else a review. A cancelled order
   cancels its unpaid proforma, corrects (VAT payer, `invoice.cancel_mode`) or cancels (non-payer) its unpaid invoice,
   and leaves paid documents to their refund. Reviews `CORRECTION_EXISTS`, `CORRECTION_TOTAL_MISMATCH`,
   `REFUND_MIXED_RATES`, `REFUND_LINE_UNKNOWN`, `REFUND_ON_ADVANCE`, `REFUND_BEFORE_INVOICE`, `REFUND_EXCEEDS_INVOICE`,
