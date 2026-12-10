@@ -286,7 +286,7 @@ return [
     'error_refund_correction_overdue' => 'A refund is not corrected in Fakturoid, and the deadline of its correction has passed.',
     'remedy_refund_correction_overdue' => 'Issue the correction in Fakturoid now (or settle the refund\'s review) and tell your accountant it is late, then resolve the review item.',
     'console_refunds_done' => 'Refunds: :due due alert(s), :overdue overdue alert(s), :closed alert(s) closed.',
-    'console_refund_unlinked' => 'Refund row :id (order :order, :code, :amount minor units of :currency, :day) is under review without a linked item: resolve it with --resolve-refund=:id --reason="…" once handled.',
+    'console_refund_unlinked' => 'Refund row :id (order :order, :code, :amount minor units of :currency, :day) is under review without a linked item: resolve it with --resolve-refund=:id --reason="…" once handled. Review items of its order and code raised since (any may be another refund\'s): :items.',
     'console_refund_resolve_options' => 'Give the refund row id and the reason: --resolve-refund=<id> --reason="…".',
     'console_refund_resolve_refused' => 'The refund was not resolved (:reason).',
     'console_refund_resolve_taken' => 'Refund row :id was already resolved by :by at :at (:reason); nothing was changed.',

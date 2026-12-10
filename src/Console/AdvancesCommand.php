@@ -31,7 +31,8 @@ class AdvancesCommand extends Command
         if ($this->option('unlinked-refunds')) {
             foreach ($refunds->unlinked() as $row) {
                 $this->line(Lang::get('console_refund_unlinked', ['id' => $row->id, 'order' => $row->order_local_id, 'code' => $row->review_code ?? '-',
-                    'amount' => $row->amount_minor, 'currency' => $row->currency, 'day' => substr((string) $row->refunded_on, 0, 10)]));
+                    'amount' => $row->amount_minor, 'currency' => $row->currency, 'day' => substr((string) $row->refunded_on, 0, 10),
+                    'items' => implode(', ', $refunds->candidates($row)) ?: '-']));
             }
 
             return self::SUCCESS;

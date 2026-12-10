@@ -168,6 +168,22 @@ final class RefundDeadlines
         return $this->log->byId($rowId);
     }
 
+    /**
+     * The order's review items an unlinked refund under review may belong to, for the person who resolves it: those of
+     * its code raised since the row's second. Not linked by itself, as one may be another refund's.
+     *
+     * @return list<int>
+     */
+    public function candidates(object $row): array
+    {
+        if ($row->review_code === null) {
+            return [];
+        }
+
+        return $this->reviews->idsSince((string) $row->connection_id, (string) $row->review_code,
+            substr("order:{$row->order_source}:{$row->order_local_id}", 0, 128), (string) $row->created_at);
+    }
+
     /** @return list<object> */
     public function unlinked(): array
     {
