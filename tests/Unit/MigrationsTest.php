@@ -391,6 +391,20 @@ it('keys refund rows of one order of several apart from single-order ones, harml
     expect(Schema::hasColumn('fakturoid_refunds', 'split'))->toBeFalse();
 });
 
+it('refuses to roll the split refund key back while a split and a single-order row share a ref, changing nothing', function () {
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    $split = fn () => require fakturoidPath('database/migrations/2026_12_08_100016_add_fakturoid_refunds_split.php');
+    $split()->up();
+    $row = fn (bool $split) => DB::table('fakturoid_refunds')->insert(['connection_id' => 'c1', 'order_source' => 'shop', 'order_local_id' => '1', 'fact_ref' => 'f/shop/1',
+        'split' => $split, 'amount_minor' => 100, 'currency' => 'CZK', 'refunded_on' => '2026-12-08', 'status' => 'pending']);
+    $row(false);
+    $row(true);
+
+    expect(fn () => $split()->down())->toThrow(\RuntimeException::class, 'f/shop/1')
+        ->and(Schema::hasColumn('fakturoid_refunds', 'split'))->toBeTrue()
+        ->and(fn () => $row(true))->toThrow(\Illuminate\Database\QueryException::class);
+});
+
 it('links a refund under review from before its link to its item only where that is unambiguous, harmlessly twice', function () {
     ($this->migration)()->up();
     (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();

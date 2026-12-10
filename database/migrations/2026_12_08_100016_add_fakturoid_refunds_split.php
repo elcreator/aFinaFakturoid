@@ -4,6 +4,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -30,6 +31,15 @@ return new class () extends Migration {
     {
         if (!Schema::hasColumn('fakturoid_refunds', 'split')) {
             return;
+        }
+
+        // A split and a single-order row under one ref cannot share the old key: refuse before any schema change.
+        $shared = DB::table('fakturoid_refunds')->select('connection_id', 'fact_ref')->groupBy('connection_id', 'fact_ref')
+            ->havingRaw('COUNT(*) > 1')->first();
+
+        if ($shared !== null) {
+            throw new \RuntimeException("fakturoid_refunds holds a split and a single-order row under ref {$shared->fact_ref} "
+                . "(connection {$shared->connection_id}); resolve them before rolling back.");
         }
 
         Schema::table('fakturoid_refunds', function (Blueprint $table) {
