@@ -20,6 +20,9 @@ use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
+use Elcreator\aFinaFakturoid\Refunds\Cancellations;
+use Elcreator\aFinaFakturoid\Refunds\Refund;
+use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Settings;
 
@@ -31,7 +34,9 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   and posts nothing back;
  * - the order is read through the order port, never from the event, and only an order of the configured
  *   `orders.commerce_source` (when set) is handled;
- * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper.
+ * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper;
+ * - `refunds.v1` hands each refunded order to Refunds (spec §13.1); a cancelled order with documents in the
+ *   connection goes to Cancellations (§13.3), whatever the triggers say.
  */
 final class InvoiceDelivery
 {
@@ -47,7 +52,46 @@ final class InvoiceDelivery
         private readonly Settings $settings,
         private readonly ?ProformaExporter $proformas = null,
         private readonly ?FinalInvoices $finals = null,
+        private readonly ?Refunds $refunds = null,
+        private readonly ?Cancellations $cancellations = null,
     ) {
+    }
+
+    /**
+     * `refunds.v1`: each refunded order on its own, as the orders of one capture (each()): one that waits, fails or
+     * raises a review holds back none of the others. Rule 2 does not apply: a refund of a Fakturoid bank payment (after
+     * KR-17) is corrected the same way.
+     */
+    public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
+    {
+        if ($event->source === self::SOURCE) {
+            return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
+        }
+
+        $connection = $this->connections->get($connectionId);
+
+        if ($this->refunds === null) {
+            return DeliveryOutcome::succeeded(['skipped' => 'refunds']);
+        }
+
+        try {
+            $refunds = Refund::fromEvent($event);
+            $run = function (Refund $refund) use ($connection): array {
+                if (!$this->ourSource($connection, $refund->commerceSource) && !$this->cancellations?->concerns($connection, $refund->commerceSource, $refund->orderLocalId)) {
+                    return ['skipped' => 'other_source', 'order_local_id' => $refund->orderLocalId];
+                }
+
+                return $this->refunds->handle($connection, $refund, $this->clients->forConnection($connection));
+            };
+
+            return match (count($refunds)) {
+                0 => DeliveryOutcome::succeeded(['skipped' => 'no_order']),
+                1 => DeliveryOutcome::succeeded($run($refunds[0])),
+                default => $this->each($connection, $refunds, $run, static fn (Refund $r) => [$r->commerceSource, $r->orderLocalId]),
+            };
+        } catch (\Throwable $e) {
+            return $this->fail($connection, $e);
+        }
     }
 
     /** `payments.v1`: a capture issues the invoice (`on_payment`) and is posted as a payment on it. */
@@ -74,36 +118,42 @@ final class InvoiceDelivery
                 return DeliveryOutcome::succeeded($this->capture($connection, $captures[0]));
             }
 
-            return $this->several($connection, $captures);
+            return $this->each($connection, $captures, fn (Capture $capture) => $this->capture($connection, $capture),
+                static fn (Capture $c) => [$c->commerceSource, $c->orderLocalId]);
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
     }
 
     /**
-     * A payment of several orders: each order on its own, so one that waits or fails holds back none of the others.
+     * A payment or a refund of several orders: each order on its own, so one that waits or fails holds back none of the others.
      * An order that fails permanently gets a review on its own subject with the failure's code (durable and visible),
      * and the event still parks on the subjects of the waiting orders; it fails permanently only when none is left
      * waiting. A failure that may pass retries the whole event. When it runs again, the orders already done are found
      * by their references and payments, without a write to Fakturoid.
      *
-     * @param list<Capture> $captures
+     * @template T of object
+     * @param list<T> $items
+     * @param \Closure(T): array<string, mixed> $run
+     * @param \Closure(T): array{0: string, 1: string} $order the item's order source and local id
      */
-    private function several(Connection $connection, array $captures): DeliveryOutcome
+    private function each(Connection $connection, array $items, \Closure $run, \Closure $order): DeliveryOutcome
     {
         $receipts = [];
         $waits = [];
         $retry = null;
         $permanent = null;
 
-        foreach ($captures as $capture) {
+        foreach ($items as $item) {
+            [$source, $localId] = $order($item);
+
             try {
-                $receipts[] = $this->capture($connection, $capture);
+                $receipts[] = $run($item);
             } catch (WaitingFor $e) {
                 $waits[] = $e;
-                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'waiting' => $e->errorCode];
+                $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
             } catch (ReviewRequired $e) {
-                $receipts[] = ['order_local_id' => $capture->orderLocalId] + (array) $this->reviews->settle($e, $connection)->receipt;
+                $receipts[] = ['order_local_id' => $localId] + (array) $this->reviews->settle($e, $connection)->receipt;
             } catch (\Throwable $e) {
                 $outcome = $this->fail($connection, $e);
 
@@ -116,9 +166,9 @@ final class InvoiceDelivery
                 $permanent ??= $outcome;
                 $code = strtoupper((string) $outcome->code);
                 $code = preg_match('~^[A-Z][A-Z0-9_]{2,63}$~', $code) === 1 ? $code : 'DELIVERY_FAILED';
-                $item = $this->reviews->raise($connection->id(), $connection->environment(), $code,
-                    substr("order:{$capture->commerceSource}:{$capture->orderLocalId}", 0, 128), ['order_local_id' => $capture->orderLocalId]);
-                $receipts[] = ['order_local_id' => $capture->orderLocalId, 'failed' => $code, 'review_id' => $item->id];
+                $review = $this->reviews->raise($connection->id(), $connection->environment(), $code,
+                    substr("order:{$source}:{$localId}", 0, 128), ['order_local_id' => $localId]);
+                $receipts[] = ['order_local_id' => $localId, 'failed' => $code, 'review_id' => $review->id];
             }
         }
 
@@ -151,13 +201,17 @@ final class InvoiceDelivery
         $onOrder = $this->proformas !== null && ProformaTrigger::automatic($connection, $this->settings);
         // A proforma that may exist is looked up whatever the triggers, the payment method or the order say now.
         $pending = $this->proformas !== null && $event->source_entity_type === 'order' && $this->proformas->pending($connection, $event->source, $event->source_entity_id);
+        // Documents of the order in this connection: its cancellation concerns them whatever the triggers (§13.3).
+        $documents = $this->cancellations !== null && $event->source_entity_type === 'order' && $this->cancellations->concerns($connection, $event->source, $event->source_entity_id);
+        // An invoice whose create is in flight: its cancellation waits until the reference is attached.
+        $inFlight = $this->cancellations !== null && $event->source_entity_type === 'order' && $this->cancellations->invoiceInFlight($connection, $event->source, $event->source_entity_id);
 
-        if (!$onStatus && !$onOrder && !$pending) {
+        if (!$onStatus && !$onOrder && !$pending && !$documents && !$inFlight) {
             return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
         }
 
         // The intent was made for this source: a source setting changed since does not stop its lookup.
-        if ($event->source_entity_type !== 'order' || (!$pending && !$this->ourSource($connection, $event->source))) {
+        if ($event->source_entity_type !== 'order' || (!$pending && !$documents && !$inFlight && !$this->ourSource($connection, $event->source))) {
             return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
         }
 
@@ -165,6 +219,15 @@ final class InvoiceDelivery
             try {
                 $order = $this->orders->read($connection, $event->source_entity_id);
             } catch (OrderRefused $e) {
+                if ($e->errorCode === OrderRefused::ORDER_CANCELLED && $inFlight) {
+                    return $this->mapper->map(new WaitingFor(WaitingFor::AWAITING_INVOICE, "The invoice of order {$event->source_entity_id} may be issued but is not attached yet; its cancellation is handled once it is.",
+                        [['source' => $event->source, 'entity_type' => 'order', 'entity_id' => $event->source_entity_id]]));
+                }
+
+                if ($e->errorCode === OrderRefused::ORDER_CANCELLED && $this->cancellations !== null && ($pending || $documents)) {
+                    return DeliveryOutcome::succeeded($this->cancelled($connection, $event, $pending, $e));
+                }
+
                 if ($pending && ($receipt = $this->recoverPending($connection, $event->source, $event->source_entity_id, $e)) !== null) {
                     return DeliveryOutcome::succeeded($receipt);
                 }
@@ -186,6 +249,15 @@ final class InvoiceDelivery
                 }
 
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
+            }
+
+            // Documents alone let only a cancellation through; a live order goes no further without its source and a trigger.
+            if (!$pending && !$this->ourSource($connection, $event->source)) {
+                return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
+            }
+
+            if (!$onStatus && !$onOrder && !$pending) {
+                return DeliveryOutcome::succeeded(['skipped' => 'trigger']);
             }
 
             $proforma = $pending || ($onOrder && ProformaTrigger::qualifies($connection, $this->settings, $order))
@@ -219,6 +291,38 @@ final class InvoiceDelivery
         } catch (\Throwable $e) {
             return $this->fail($connection, $e);
         }
+    }
+
+    /**
+     * A cancelled order (§13.3): a proforma that may exist is recovered and held first, as before; then each document of
+     * the order in the connection is cancelled or corrected, or raises its review. The day of a correction is the day of
+     * the cancellation (LB-CZ-VAT-42-3), else today.
+     *
+     * @return array<string, mixed>
+     */
+    private function cancelled(Connection $connection, IntegrationEvent $event, bool $pending, OrderRefused $refusal): array
+    {
+        $receipt = [];
+
+        if ($pending) {
+            // A lookup still in doubt parks the whole delivery (WaitingFor); the cancellation runs again on its wake.
+            try {
+                $receipt = $this->recoverPending($connection, $event->source, $event->source_entity_id, $refusal) ?? [];
+            } catch (ReviewRequired $e) {
+                $receipt = (array) $this->reviews->settle($e, $connection)->receipt;
+            }
+        }
+
+        $order = $this->orders->snapshot($event->source_entity_id);
+
+        if ($order->source !== $event->source) {
+            return $receipt + ['cancellation' => ['skipped' => 'other_source']];
+        }
+
+        $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
+            ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
+
+        return $receipt + ['cancellation' => $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day)];
     }
 
     /** The day of the event in `fakturoid.timezone`; null when its time is not readable (never today instead). */

@@ -87,6 +87,14 @@ final readonly class IssuedInvoice
             $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'), $string('variable_symbol'));
     }
 
+    /** The same document with unsigned totals: a correction's amounts as K44 keeps them (a credit note is told by its kind). */
+    public function unsigned(): self
+    {
+        return new self($this->id, $this->number, $this->status, $this->currency, $this->totalMinor === null ? null : abs($this->totalMinor),
+            $this->subtotalMinor === null ? null : abs($this->subtotalMinor), $this->issuedOn, $this->taxableOn, $this->dueOn, $this->numberFormatId, $this->adopted,
+            $this->createdAt, $this->exchangeRate, $this->variableSymbol);
+    }
+
     /** The invoice's exchange rate as a plain decimal string, null when absent or unreadable. */
     private static function rate(mixed $rate): ?string
     {

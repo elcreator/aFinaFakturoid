@@ -50,6 +50,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * - Issuer `fakturoid:<account slug>` (the account snapshot keeps no company ids), jurisdiction the account's
  *   country, series the number format, legal dates as Fakturoid wrote them in `fakturoid.timezone`, totals as
  *   Fakturoid computed them; no recipient (the buyer lives in Fakturoid).
+ * - A correction (reference role `correction`, FK09) is a `credit_note` in the series `correction:<number format>`, with
+ *   its amounts unsigned (K44 tells a credit note by its kind) and a `corrects` link to the invoice's document.
  * - K44 has no payment dimension and no due date yet: a payment is a link of the document.
  * - The PDF is read once before the document is recorded (recording wakes the order's parked payments), then the
  *   document, the PDF or else the job `fakturoid.pdf`, and the order's reference are committed in one transaction:
@@ -132,17 +134,19 @@ final class DocumentRecorder
 
     /**
      * @param string|null $role the PDF's role stored for the buyer the document was issued to; null: the order's now
+     * @param list<DocumentLink> $links more links of a new document (a correction's `corrects`)
      * @return array{document_id: string, pdf: string} `pdf`: stored, held (a file was there) or pending (the job)
      * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE
      */
-    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $reference = OrderReferences::ROLE_INVOICE, ?string $role = null): array
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $reference = OrderReferences::ROLE_INVOICE, ?string $role = null,
+        array $links = []): array
     {
         $document = $this->queries->findByExternal(self::PROVIDER, $connection->id(), $connection->environment(), (string) $invoice->id);
         $role ??= LegalOriginal::role(self::country($connection), $order);
         $subjectKey = self::subjectKey($order, $reference);
 
         if ($document === null) {
-            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey, $reference);
+            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey, $reference, $links);
         }
 
         if ($document->files === []) {
@@ -162,7 +166,7 @@ final class DocumentRecorder
      *
      * @return array{document_id: string, pdf: string}
      */
-    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey, string $reference): array
+    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey, string $reference, array $links = []): array
     {
         try {
             $pdf = $client->download("invoices/{$invoice->id}/download.pdf");
@@ -170,9 +174,9 @@ final class DocumentRecorder
             $pdf = null; // the job fetches it
         }
 
-        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference): array {
+        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference, $links): array {
             try {
-                $document = $this->registry->record($this->change($connection, $order, $invoice, $reference))->document;
+                $document = $this->registry->record($this->change($connection, $order, $invoice, $reference, $links))->document;
             } catch (DocumentConflictException $e) {
                 throw self::changed($order, $invoice, $e);
             }
@@ -263,9 +267,11 @@ final class DocumentRecorder
         }
     }
 
-    private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference): DocumentChange
+    /** @param list<DocumentLink> $links */
+    private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference, array $links = []): DocumentChange
     {
         $proforma = $reference === OrderReferences::ROLE_PROFORMA;
+        $correction = $reference === OrderReferences::ROLE_CORRECTION;
         $taxDocument = str_starts_with($reference, OrderReferences::ROLE_TAX_DOCUMENT . ':');
         $zone = $this->settings->timeZone($connection)->getName();
         $country = self::country($connection);
@@ -278,18 +284,19 @@ final class DocumentRecorder
         return new DocumentChange(
             provider: self::PROVIDER,
             environment: $connection->environment(),
-            kind: $proforma ? LegalDocument::ADVANCE_INVOICE : ($taxDocument ? LegalDocument::TAX_INVOICE : LegalDocument::INVOICE),
+            kind: $proforma ? LegalDocument::ADVANCE_INVOICE : ($taxDocument ? LegalDocument::TAX_INVOICE : ($correction ? LegalDocument::CREDIT_NOTE : LegalDocument::INVOICE)),
             externalId: (string) $invoice->id,
             connectionId: $connection->id(),
             issuerId: strlen($issuer) <= 64 ? $issuer : 'fakturoid:h-' . substr(hash('sha256', $slug), 0, 32),
             jurisdiction: $country,
             // Proformas are numbered apart from invoices, and K44's legal number is unique per issuer and series only.
-            series: $proforma ? 'proforma:' . ($invoice->numberFormatId ?? '') : ($taxDocument ? 'tax_document:' . ($invoice->numberFormatId ?? '') : ($invoice->numberFormatId ?? '')),
+            series: $proforma ? 'proforma:' . ($invoice->numberFormatId ?? '') : ($taxDocument ? 'tax_document:' . ($invoice->numberFormatId ?? '')
+                : ($correction ? 'correction:' . ($invoice->numberFormatId ?? '') : ($invoice->numberFormatId ?? ''))),
             number: $invoice->number !== '' ? $invoice->number : null,
             format: LegalDocument::PDF,
             dates: new DocumentDates($zone, $invoice->issuedOn, $proforma ? null : $invoice->taxableOn),
-            totals: $this->totals($connection, $invoice, $accountCurrency),
-            links: [DocumentLink::order($order->source, $order->localId)],
+            totals: $this->totals($connection, $correction ? $invoice->unsigned() : $invoice, $accountCurrency),
+            links: [DocumentLink::order($order->source, $order->localId), ...$links],
             // The payment reference the buyer pays a proforma with; the shop's order email reads it from here.
             identifiers: $proforma && $invoice->variableSymbol !== null ? ['payment_reference' => $invoice->variableSymbol] : [],
             lifecycle: DocumentStatus::ISSUED,

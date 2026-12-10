@@ -49,6 +49,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100008_add_fakturoid_payment_intents_sent_at.php',
         '2026_12_08_100009_create_fakturoid_issue_intents.php',
         '2026_12_08_100010_add_fakturoid_advances_tracking.php',
+        '2026_12_08_100011_create_fakturoid_refunds.php',
     ]);
 
     ($this->migration)()->up();
@@ -298,4 +299,25 @@ it('adds the FK08 tracking of advances, a deadline that may be unknown, harmless
         ->and($row->due_on)->toBeNull()
         ->and(Schema::hasColumn('fakturoid_advances', 'origin'))->toBeFalse()
         ->and(Schema::hasColumn('fakturoid_advances', 'business_buyer'))->toBeFalse();
+});
+
+it('creates the refunds table with one row per connection and refund fact, without personal data, harmlessly twice and reversibly', function () {
+    $refunds = fn () => require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php');
+    $refunds()->up();
+    $refunds()->up();
+    $row = ['connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'order_local_id' => '1001', 'fact_ref' => 'refund-1', 'amount_minor' => 2100, 'currency' => 'CZK',
+        'refunded_on' => '2026-12-08'];
+    DB::table('fakturoid_refunds')->insert($row);
+
+    expect(Schema::getColumnListing('fakturoid_refunds'))->toEqualCanonicalizing([
+        'id', 'connection_id', 'environment', 'order_source', 'order_local_id', 'fact_ref', 'refund_id', 'amount_minor', 'currency', 'refunded_on', 'due_on',
+        'business_buyer', 'status', 'invoice_id', 'correction_id', 'review_code', 'alerted', 'manual', 'reason', 'created_at', 'updated_at',
+    ])
+        ->and(preg_grep('~name|email|phone|address|street|city|ico|vat|registration~i', Schema::getColumnListing('fakturoid_refunds')))->toBe([])
+        ->and(fn () => DB::table('fakturoid_refunds')->insert($row))->toThrow(QueryException::class)
+        ->and(DB::table('fakturoid_refunds')->value('status'))->toBe('pending');
+
+    $refunds()->down();
+
+    expect(Schema::hasTable('fakturoid_refunds'))->toBeFalse();
 });

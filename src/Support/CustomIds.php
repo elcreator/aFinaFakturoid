@@ -34,6 +34,15 @@ final class CustomIds
     }
 
     /**
+     * `evo:<site>:<source>:order:<localId>:correction:<ref>`, the custom_id of a correction of the order's invoice (FK09):
+     * `<ref>` is the refund's fact, or `cancel` for the correction of a cancelled order.
+     */
+    public static function correction(string $site, OrderSnapshot $order, string $ref): string
+    {
+        return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}:correction:{$ref}");
+    }
+
+    /**
      * A custom_id of at most MAX bytes: as it is when it fits, else its readable start and the SHA-256 of the whole
      * value, so two long ids with the same start stay apart.
      */

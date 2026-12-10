@@ -1,0 +1,313 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Refunds;
+
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\Payments\PaymentRecord;
+use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
+use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Routing\Router;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
+use Elcreator\aFinaFakturoid\Support\Decimal;
+use Elcreator\aFinaFakturoid\Support\Settings;
+
+/**
+ * What a refund does in Fakturoid (spec §13.1). The order is found by its reference, never read through the
+ * order port's checks: a refunded order is mostly cancelled. The invoice is read afresh, and:
+ *
+ * - no invoice: a proforma of the order is REFUND_ON_ADVANCE; an invoice that may exist, or an order of this
+ *   connection still to be invoiced, parks the refund on the order (the invoice's K44 record wakes it; the kernel's
+ *   park limit stands for "the order closed"); a cancelled, deleted or unknown order has `no_invoice`;
+ * - a cancelled invoice: nothing, except a non-VAT payer's full refund, whose cancel (its storno, maybe the one sent
+ *   for it before a lost answer) is the refund's document; a final invoice that settles advances: REFUND_ON_ADVANCE; an invoice made after the
+ *   refund: REFUND_BEFORE_INVOICE (it may carry the lower amount already);
+ * - a non-VAT payer: a refund of the whole invoice cancels it; a partial one is corrected where Fakturoid takes a
+ *   correction from a non-payer, else PARTIAL_REFUND_NON_VAT (LB-CZ-VAT-NON-PAYER);
+ * - a VAT payer: a correction (Corrections, LB-CZ-VAT-42) linked to the refund in K44, paid back on the refund's day
+ *   when the invoice is paid in full (the refunded money had reached it); not while its total is under review, and a
+ *   payment in doubt retries the delivery until it is found or proven absent.
+ *
+ * A bank transfer captured from Fakturoid (provider `fakturoid`) cannot be refunded through Finance yet (KR-17):
+ * bankRefund() takes the operator's word and reason for it and raises REFUND_NOT_IN_SHOP once Fakturoid has it.
+ */
+final class Refunds
+{
+    /** @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments; null: too many to read */
+    public function __construct(
+        private readonly OrderReader $orders,
+        private readonly OrderReferences $references,
+        private readonly Corrections $corrections,
+        private readonly Cancellations $cancellations,
+        private readonly IssueIntents $intents,
+        private readonly Router $router,
+        private readonly ReviewQueue $reviews,
+        private readonly Settings $settings,
+        private readonly \Closure $financePayments,
+        private readonly RefundLog $log = new RefundLog(),
+        private readonly ?RefundDeadlines $deadlines = null,
+    ) {
+    }
+
+    /**
+     * Handles one refunded order and keeps its row in `fakturoid_refunds` (its correction deadline, RefundDeadlines):
+     * corrected or cancelled, a review, skipped; a park or a retry leaves it pending.
+     *
+     * @return array<string, mixed> the receipt
+     * @throws FakturoidException
+     */
+    public function handle(Connection $connection, Refund $refund, FakturoidClient $client): array
+    {
+        $shop = $this->shopOrder($refund);
+        $day = $refund->day($this->settings->timeZone($connection));
+        $row = $this->log->track($connection, $refund, $day, RefundDeadlines::dueOn($connection, $day), RefundLog::business($shop));
+
+        try {
+            $receipt = $this->correct($connection, $refund, $shop, $client);
+        } catch (ReviewRequired $e) {
+            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode]);
+
+            throw $e;
+        }
+
+        // A correction under review (its total) exists all the same: no deadline alert for it.
+        $status = match (true) {
+            isset($receipt['correction_id']) => RefundLog::CORRECTED,
+            isset($receipt['cancelled']) => RefundLog::CANCELLED,
+            default => RefundLog::SKIPPED,
+        };
+        $this->log->update((int) $row->id, array_filter(['status' => $status, 'invoice_id' => $receipt['invoice_id'] ?? null, 'correction_id' => $receipt['correction_id'] ?? null,
+            'review_code' => $receipt['review'] ?? null]));
+
+        if ($this->deadlines !== null) {
+            $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef), 'The refund is corrected.');
+        }
+
+        // The delivery parks on the review; closing it wakes the delivery, which then pays the correction back (or not, dismissed).
+        // A refund by hand has no delivery: its command is run again.
+        if (($receipt['refund_payment'] ?? null) === 'review' && !$refund->manual) {
+            throw new WaitingFor(WaitingFor::AWAITING_REVIEW, "The total of correction {$receipt['number']} waits for review item {$receipt['payment_review_id']}; the refund payment is posted once it is resolved.",
+                [ReviewQueue::subject((int) $receipt['payment_review_id'])]);
+        }
+
+        return $receipt;
+    }
+
+    /**
+     * @return array<string, mixed> the receipt
+     * @throws FakturoidException
+     */
+    private function correct(Connection $connection, Refund $refund, ?OrderSnapshot $shop, FakturoidClient $client): array
+    {
+        $order = $shop ?? self::standIn($connection, $refund);
+        $issued = $this->references->invoice($connection, $order);
+
+        if ($issued === null) {
+            return $this->noInvoice($connection, $order, $shop, $refund);
+        }
+
+        $invoice = (array) $client->get("invoices/{$issued->id}.json")->data;
+        $base = ['invoice_id' => $issued->id, 'order_local_id' => $refund->orderLocalId];
+
+        if (($invoice['status'] ?? null) === 'cancelled') {
+            // A non-payer's full refund whose cancel answer was lost: its cancel is found, not skipped.
+            $whole = $refund->money->amount_minor >= abs(Decimal::minor($invoice['total'] ?? null, (string) ($invoice['currency'] ?? '')) ?? PHP_INT_MAX);
+
+            return $base + (AccountSnapshots::vatPayer($connection) === false && $whole
+                ? $this->cancellations->cancel($connection, $order, $issued->id, $issued->number, $client) : ['skipped' => 'invoice_cancelled']);
+        }
+
+        if (($invoice['document_type'] ?? 'invoice') === InvoiceIssuer::FINAL) {
+            throw self::onAdvance($order, 'final_invoice');
+        }
+
+        $currency = strtoupper((string) ($invoice['currency'] ?? $issued->currency));
+
+        if ($currency !== $refund->money->currency) {
+            throw new OrderRefused(OrderRefused::CURRENCY_MISMATCH, "The refund is in {$refund->money->currency} and Fakturoid invoice {$issued->number} in {$currency}.");
+        }
+
+        $zone = $this->settings->timeZone($connection);
+        $created = is_string($invoice['created_at'] ?? null) ? strtotime($invoice['created_at']) : false;
+        // A refund by hand knows its day only: an invoice of the same day is not later than it.
+        $later = $created !== false && ($refund->manual
+            ? (new \DateTimeImmutable('@' . $created))->setTimezone($zone)->format('Y-m-d') > $refund->day($zone)
+            : $created > $refund->refundedAt->getTimestamp());
+
+        if ($later) {
+            throw new ReviewRequired(ReviewRequired::REFUND_BEFORE_INVOICE, "Fakturoid invoice {$issued->number} was issued after the refund; whether it already carries the lower amount is for a person to check.",
+                SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor]);
+        }
+
+        $total = abs(Decimal::minor($invoice['total'] ?? null, $currency) ?? (int) $issued->totalMinor);
+
+        if ($refund->money->amount_minor > $total) {
+            throw new ReviewRequired(ReviewRequired::REFUND_EXCEEDS_INVOICE, "The refund of order {$order->localId} is larger than Fakturoid invoice {$issued->number}; no correction was issued.",
+                SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor, 'total_minor' => $total]);
+        }
+
+        $vatPayer = AccountSnapshots::vatPayer($connection)
+            ?? throw new OrderRefused(OrderRefused::VAT_STATUS_UNKNOWN, 'The VAT status of the Fakturoid account is not known, so whether the refund corrects or cancels the invoice is not known either.');
+        $day = $refund->day($zone);
+
+        // LB-CZ-VAT-NON-PAYER: a non-payer's whole invoice is cancelled (a storno for the whole amount).
+        if (!$vatPayer && $refund->money->amount_minor >= $total) {
+            return $base + $this->cancellations->cancel($connection, $order, $issued->id, $issued->number, $client);
+        }
+
+        $lines = $this->corrections->refundLines($connection, $order, $shop, $invoice, $refund);
+
+        try {
+            $receipt = $this->corrections->issue($connection, $order, $issued, $invoice, $refund->factRef, $lines['lines'], $lines['mode'], $day, 'refunds.reason',
+                $refund->money->amount_minor, $client, $refund->reason);
+        } catch (ValidationFailed $e) {
+            // LB-CZ-VAT-NON-PAYER: a non-payer's partial refund is a follow-up document for that amount; Fakturoid may
+            // offer corrections to VAT payers only (A.18), and then a person issues it.
+            if ($vatPayer || $e->errorCode !== 'VALIDATION_DOCUMENT_TYPE') {
+                throw $e;
+            }
+
+            throw new ReviewRequired(ReviewRequired::PARTIAL_REFUND_NON_VAT, "A part of Fakturoid invoice {$issued->number} was refunded, and Fakturoid offers no correction to a non-VAT payer; a person issues the follow-up document.",
+                SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'amount_minor' => $refund->money->amount_minor, 'total_minor' => $total]);
+        }
+
+        $this->corrections->linkRefund((string) $receipt['document_id'], $refund->refundId);
+
+        if (isset($receipt['review_dismissed'])) {
+            return $base + $receipt + ['refund_payment' => 'review_dismissed'];
+        }
+
+        // A total a person must check first, raised now or on an earlier delivery: the refund payment waits for them.
+        $review = isset($receipt['review']) ? (int) $receipt['review_id']
+            : $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order))?->id;
+
+        if ($review !== null) {
+            return $base + $receipt + ['refund_payment' => 'review', 'payment_review_id' => $review];
+        }
+
+        if (($invoice['status'] ?? null) !== 'paid') {
+            return $base + $receipt + ['refund_payment' => 'invoice_unpaid'];
+        }
+
+        $paymentId = $this->corrections->payRefund($connection, (int) $receipt['correction_id'], $day, $refund->factRef, $client)
+            ?? throw new InDoubt("Whether Fakturoid recorded the refund payment on correction {$receipt['number']} is not known yet; it is read again before anything is sent.");
+
+        return $base + $receipt + ['refund_payment_id' => $paymentId];
+    }
+
+    /**
+     * A bank transfer refunded outside Finance (`fakturoid:refund`, until KR-17): the order must hold a Finance capture
+     * of a Fakturoid payment; the refund goes the same way as one from Finance, and REFUND_NOT_IN_SHOP is raised once
+     * Fakturoid has it (a correction or a cancel), since the shop learns nothing of it. A review instead is thrown.
+     *
+     * @return array<string, mixed>
+     * @throws FakturoidException
+     */
+    public function bankRefund(Connection $connection, OrderSnapshot $order, Money $money, \DateTimeImmutable $refundedAt, FakturoidClient $client, ?string $reason = null): array
+    {
+        $payments = ($this->financePayments)($order) ?? [];
+        $bank = array_values(array_filter($payments, static fn (PaymentRecord $p) => $p->provider === 'fakturoid' && $p->currency === $money->currency));
+
+        if ($bank === []) {
+            throw new OrderRefused(OrderRefused::REFUND_NOT_BANK, "Order {$order->localId} has no bank transfer captured from Fakturoid; a gateway payment is refunded through aFina, which issues the correction itself.");
+        }
+
+        $fact = 'manual-' . substr(hash('sha256', implode('|', [$order->source, $order->localId, $money->amount_minor, $money->currency, $refundedAt->format('Y-m-d')])), 0, 24);
+        // What the bank transfers have left: refunded in Finance or by hand here before (a replay of this very refund aside).
+        $left = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $bank))
+            - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact);
+
+        if ($money->amount_minor > $left) {
+            throw new OrderRefused(OrderRefused::REFUND_EXCEEDS_BANK, "The refund of order {$order->localId} is larger than what its bank transfers captured from Fakturoid have left to refund ("
+                . max(0, $left) . " minor units of {$money->currency}).");
+        }
+
+        $refund = new Refund($order->source, $order->localId, $money, 'fakturoid', $refundedAt, $fact, $fact, [], true, $reason);
+
+        $receipt = $this->handle($connection, $refund, $client);
+
+        if (!isset($receipt['correction_id']) && !isset($receipt['cancelled'])) {
+            return $receipt;
+        }
+
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::REFUND_NOT_IN_SHOP, SubjectResolver::orderKey($order),
+            array_filter(['order_local_id' => $order->localId, 'amount_minor' => $money->amount_minor, 'currency' => $money->currency, 'fact_ref' => $fact,
+                'reason' => $reason === null ? null : mb_substr($reason, 0, 191)]));
+
+        return $receipt + ['review' => ReviewRequired::REFUND_NOT_IN_SHOP, 'review_id' => $item->id];
+    }
+
+    /** @return array<string, mixed> */
+    private function noInvoice(Connection $connection, OrderSnapshot $order, ?OrderSnapshot $shop, Refund $refund): array
+    {
+        if ($this->references->proforma($connection, $order) !== null) {
+            throw self::onAdvance($order, 'proforma');
+        }
+
+        $wake = new WaitingFor(WaitingFor::AWAITING_INVOICE, "Order {$order->localId} has no Fakturoid invoice yet; the refund is handled once it is issued.",
+            [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]]);
+
+        foreach ([InvoiceIssuer::INVOICE, InvoiceIssuer::FINAL] as $type) {
+            if ($this->intents->mayExist($connection->id(), $order->source, $order->localId, $type)) {
+                throw $wake;
+            }
+        }
+
+        if ($shop === null) {
+            return ['skipped' => 'no_invoice', 'order_local_id' => $refund->orderLocalId];
+        }
+
+        try {
+            $this->orders->read($connection, $shop->localId);
+        } catch (OrderRefused) {
+            return ['skipped' => 'no_invoice', 'order_local_id' => $refund->orderLocalId];
+        }
+
+        if (!$this->router->route($shop)->isFor($connection)) {
+            return ['skipped' => 'other_connection', 'order_local_id' => $refund->orderLocalId];
+        }
+
+        throw $wake;
+    }
+
+    /** The order as the shop has it now under the refund's source, unchecked; null when it is not known there. */
+    private function shopOrder(Refund $refund): ?OrderSnapshot
+    {
+        try {
+            $order = $this->orders->snapshot($refund->orderLocalId);
+        } catch (OrderRefused) {
+            return null;
+        }
+
+        return $order->source === $refund->commerceSource ? $order : null;
+    }
+
+    /** Only the source and the id matter: the references and intents are keyed by them. */
+    private static function standIn(Connection $connection, Refund $refund): OrderSnapshot
+    {
+        $currency = $refund->money->currency;
+
+        return new OrderSnapshot($refund->commerceSource, $refund->orderLocalId, null, 0, $connection->environment(), null, null, [], [], 0, 0, '', '', $currency,
+            new Money(0, $currency), [], true);
+    }
+
+    private static function onAdvance(OrderSnapshot $order, string $document): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::REFUND_ON_ADVANCE, "Order {$order->localId} was refunded, but its money went on a Fakturoid {$document} (advances and their tax documents); a person corrects them.",
+            SubjectResolver::orderKey($order), ['order_local_id' => $order->localId, 'document' => $document]);
+    }
+}

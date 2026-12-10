@@ -26,6 +26,8 @@ final class OrderReferences
     public const ROLE_PROFORMA = 'proforma';
     /** A tax document of a proforma payment, one reference per document: `tax_document:<id>`. */
     public const ROLE_TAX_DOCUMENT = 'tax_document';
+    /** The correction of the order's invoice (FK09): one per invoice, so one per order and connection. */
+    public const ROLE_CORRECTION = 'correction';
 
     public function __construct(private readonly ExternalReferenceRepository $references)
     {
@@ -41,6 +43,24 @@ final class OrderReferences
     public function issuedProforma(Connection $connection, OrderSnapshot $order): ?IssuedInvoice
     {
         return $this->issued($connection, $order, self::ROLE_PROFORMA);
+    }
+
+    /** The correction of the order's invoice in the connection, null before one is attached. */
+    public function correction(Connection $connection, OrderSnapshot $order): ?IssuedInvoice
+    {
+        return $this->issued($connection, $order, self::ROLE_CORRECTION);
+    }
+
+    /** Whether the order has an invoice or a proforma referenced in the connection (an order cancel may concern it). */
+    public function hasDocuments(Connection $connection, string $orderSource, string $orderLocalId): bool
+    {
+        return $this->has($connection, $orderSource, $orderLocalId, self::ROLE_INVOICE) || $this->has($connection, $orderSource, $orderLocalId, self::ROLE_PROFORMA);
+    }
+
+    /** Whether the order has a document of `$role` referenced in the connection. */
+    public function has(Connection $connection, string $orderSource, string $orderLocalId, string $role): bool
+    {
+        return $this->references->find(new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $orderLocalId, $connection->id(), $connection->environment(), $orderSource, $role)) !== null;
     }
 
     private function issued(Connection $connection, OrderSnapshot $order, string $role): ?IssuedInvoice
@@ -94,6 +114,14 @@ final class OrderReferences
     public function proforma(Connection $connection, OrderSnapshot $order): ?ExternalReference
     {
         return $this->references->find($this->query($connection, $order, self::ROLE_PROFORMA));
+    }
+
+    /** What the order's correction was issued for: `cancel`, a refund's fact ref; null when not known. */
+    public function correctionRef(Connection $connection, OrderSnapshot $order): ?string
+    {
+        $ref = $this->references->find($this->query($connection, $order, self::ROLE_CORRECTION))?->metadata['correction']['ref'] ?? null;
+
+        return is_string($ref) && $ref !== '' ? $ref : null;
     }
 
     public function query(Connection $connection, OrderSnapshot $order, string $role): ReferenceQuery

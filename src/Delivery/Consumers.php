@@ -14,7 +14,7 @@ use Illuminate\Contracts\Config\Repository;
  * Registers the consumers of every Fakturoid connection that is not disabled, in every process, with the
  * connection's environment (aFina delivers a test event to test consumers only):
  *
- * - `payments.v1` and `orders.v1` always. Orders matter beyond the triggers (`invoice.trigger=on_status`, proformas
+ * - `payments.v1`, `refunds.v1` (spec §13.1) and `orders.v1` always. Orders matter beyond the triggers (`invoice.trigger=on_status`, proformas
  *   `on_order`): an order whose proforma may exist or is issued is recovered and held from its events whatever the
  *   triggers say, and such a proforma can appear after this process registered. InvoiceDelivery::order() skips an
  *   event with nothing to do before it reads the order.
@@ -29,6 +29,8 @@ final class Consumers
         '/allocations', '/amount_minor', '/currency',
         '/ledger_kind', '/method_code', '/provider', '/provider_ref', '/fact_id', '/captured_at', '/payment_id', '/environment',
     ];
+    /** `payments.v1` plus what a refund adds (spec §26.2); `reason` is free text and stays out. */
+    public const REFUNDS_ALLOW = [...self::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at', '/refund_id'];
     public const ORDERS_ALLOW = ['/status', '/payment_status', '/environment', '/deleted'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */
@@ -53,6 +55,11 @@ final class Consumers
             self::allow($config, $payments->id(), self::PAYMENTS_ALLOW);
             $registry->register($payments, $connection->id(), $connection->environment());
             $ids[] = $payments->id();
+
+            $refunds = new RefundsSubscriber($connection->id(), $this->delivery);
+            self::allow($config, $refunds->id(), self::REFUNDS_ALLOW);
+            $registry->register($refunds, $connection->id(), $connection->environment());
+            $ids[] = $refunds->id();
 
             $orders = new OrdersSubscriber($connection->id(), $this->delivery);
             self::allow($config, $orders->id(), self::ORDERS_ALLOW);

@@ -132,7 +132,27 @@ All notable changes to this package are recorded here. The format follows
   pairing (`FakeMerchant::bankTransfer()`, `/__fake/merchant` action `bank_transfer`), payments by hand that issue
   the proforma's follow-up document, the fault `refused()` and the switches `tax_document_create_existing` and
   `pairing_partial_amounts`.
+- Refunds and cancellations (FK09): consumer `refunds.v1` (`PaymentRefunded`) corrects a VAT payer's invoice with
+  one Fakturoid correction per invoice (`refunds.mode` `lines` or `single_line`, dated by the refund, its reason in
+  the note, K44 `credit_note` linked to the invoice and the refund) and pays it back when the invoice was paid; a
+  non-payer's invoice refunded in full is cancelled (`fire.json`), a partial refund corrected where Fakturoid takes it,
+  else a review. A cancelled order
+  cancels its unpaid proforma, corrects (VAT payer, `invoice.cancel_mode`) or cancels (non-payer) its unpaid invoice,
+  and leaves paid documents to their refund. Reviews `CORRECTION_EXISTS`, `CORRECTION_TOTAL_MISMATCH`,
+  `REFUND_MIXED_RATES`, `REFUND_LINE_UNKNOWN`, `REFUND_ON_ADVANCE`, `REFUND_BEFORE_INVOICE`, `REFUND_EXCEEDS_INVOICE`,
+  `PARTIAL_REFUND_NON_VAT`, `CANCEL_WITH_PAYMENTS`, `CANCEL_REFUSED`, `CANCEL_NEEDS_DECISION`, `REFUND_NOT_IN_SHOP`.
+  `fakturoid:refund <order> --amount= --refunded-on= --reason=` records a bank transfer sent back by hand until
+  aFina refunds internal payments (KR-17), keeping the reason and stating it on the correction. Config
+  `refunds.reason` and `orders.cancel_reason`. Table `fakturoid_refunds` (migration `100011`) keeps each refund with
+  its correction deadline; `fakturoid:advances` raises `REFUND_CORRECTION_DUE` / `REFUND_CORRECTION_OVERDUE`. Slovak
+  corrections keep the original supply date. Legal basis LB-CZ-VAT-42, LB-CZ-VAT-42-3, LB-CZ-VAT-45-1,
+  LB-CZ-VAT-NON-PAYER, LB-CZ-ACC-NO-DELETE, LB-CZ-VAT-35, LB-SK-VAT-25-1, LB-SK-VAT-71-2, LB-SK-VAT-73-1E,
+  LB-SK-VAT-74-3C, LB-SK-VAT-85O-6C.
+- `FakeFakturoid`: corrections (`document_type=correction`, negative amounts and payments), `fire.json` with the
+  cancel rules, payment removal and the switches `correction_multiple`, `correction_payment_positive`,
+  `cancel_paid_refused`, `fire_returns_document`, `correction_non_vat_payer` and `correction_ignores_price_mode`.
 
+- Known limits of refunds by hand and of the correction deadline watch are listed under Refunds in the README.
 ### Changed
 
 - The deadline of a tax document for a received payment follows the account's country and the day of receipt:

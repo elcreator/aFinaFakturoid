@@ -1,0 +1,108 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+namespace Elcreator\aFinaFakturoid\Refunds;
+
+use Carbon\Carbon;
+use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Connections\Connection;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Table `fakturoid_refunds`: each refunded order the package handles, keyed by connection and refund fact, with its
+ * correction deadline (RefundDeadlines), where it stands and the operator's reason for one recorded by hand. A row is
+ * written before Fakturoid is called and moves on with each outcome; a parked or retried refund stays `pending`.
+ */
+final class RefundLog
+{
+    public const TABLE = 'fakturoid_refunds';
+
+    public const PENDING = 'pending';
+    public const CORRECTED = 'corrected';
+    public const CANCELLED = 'cancelled';
+    public const REVIEW = 'review';
+    public const RESOLVED = 'resolved';
+    public const SKIPPED = 'skipped';
+
+    /** Statuses whose correction may still be due. */
+    public const OPEN = [self::PENDING, self::REVIEW];
+
+    public function __construct(private readonly ?string $db = null)
+    {
+    }
+
+    /** The refund's row, made on first sight; a later sight keeps its day, deadline and reason. */
+    public function track(Connection $connection, Refund $refund, string $refundedOn, ?string $dueOn, ?bool $business): object
+    {
+        $now = Carbon::now();
+        $this->db()->table(self::TABLE)->insertOrIgnore([
+            'connection_id' => $connection->id(),
+            'environment' => $connection->environment(),
+            'order_source' => substr($refund->commerceSource, 0, 64),
+            'order_local_id' => substr($refund->orderLocalId, 0, 191),
+            'fact_ref' => substr($refund->factRef, 0, 191),
+            'refund_id' => substr($refund->refundId, 0, 64),
+            'amount_minor' => $refund->money->amount_minor,
+            'currency' => $refund->money->currency,
+            'refunded_on' => $refundedOn,
+            'due_on' => $dueOn,
+            'business_buyer' => $business,
+            'status' => self::PENDING,
+            'manual' => $refund->manual,
+            'reason' => $refund->reason === null ? null : mb_substr($refund->reason, 0, 191),
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        return $this->find($connection->id(), $refund->factRef);
+    }
+
+    public function find(string $connectionId, string $factRef, ?ConnectionInterface $db = null): ?object
+    {
+        return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $connectionId)->where('fact_ref', substr($factRef, 0, 191))->first();
+    }
+
+    /** What the refunds by hand of an order add up to in a currency, the skipped ones and the fact `$exceptFact` left out. */
+    public function manualSum(string $connectionId, string $source, string $localId, string $currency, string $exceptFact): int
+    {
+        return (int) $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('order_source', substr($source, 0, 64))
+            ->where('order_local_id', substr($localId, 0, 191))->where('currency', $currency)->where('manual', true)
+            ->where('status', '!=', self::SKIPPED)->where('fact_ref', '!=', substr($exceptFact, 0, 191))->sum('amount_minor');
+    }
+
+    /** @param array<string, mixed> $values */
+    public function update(int $id, array $values, ?ConnectionInterface $db = null): void
+    {
+        ($db ?? $this->db())->table(self::TABLE)->where('id', $id)->update($values + ['updated_at' => Carbon::now()]);
+    }
+
+    /** @return list<object> rows whose correction may still be due and has a deadline */
+    public function open(int $afterId, int $limit): array
+    {
+        return $this->db()->table(self::TABLE)->whereIn('status', self::OPEN)->whereNotNull('due_on')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    /** @return list<object> rows that left the open set but may still carry a deadline alert */
+    public function closedWithAlert(int $afterId, int $limit): array
+    {
+        return $this->db()->table(self::TABLE)->whereNotIn('status', self::OPEN)->whereNotNull('alerted')->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    public static function subjectKey(object $row): string
+    {
+        return 'fakturoid_refund:' . $row->id;
+    }
+
+    /** Whether the buyer is a business, from the shop's order; null when the shop does not know the order. */
+    public static function business(?OrderSnapshot $order): ?bool
+    {
+        return $order === null ? null : \Elcreator\aFinaFakturoid\Subjects\Buyer::isBusiness($order);
+    }
+
+    private function db(): ConnectionInterface
+    {
+        return DB::connection($this->db);
+    }
+}

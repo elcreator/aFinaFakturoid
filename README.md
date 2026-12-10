@@ -332,7 +332,7 @@ only by its members, and a view without `allocations`, or with an allocation mis
   nothing left posts nothing (receipt `payment_skipped: refunded`); captures of one Finance payment, in any connection,
   are claimed one at a time under a named lock (`fakturoid_locks`), and an attempt known not to have been sent
   (refused, never sent, or proven absent) is lowered to what is left first (as a new operation when the amount
-  changes) or voided; a refund after posting is left to a later release (FK09). The amount of the first attempt is kept for retries and recovery: a capture with an attempt on
+  changes) or voided; a refund after posting corrects the invoice (see Refunds and cancellations). The amount of the first attempt is kept for retries and recovery: a capture with an attempt on
   record is always looked up first, and an attempt proven never sent whose capture is refunded in full by then is
   voided instead of sent; `paid_on` the capture's date in `fakturoid.timezone`,
   `send_thank_you_email` from `payments.thank_you_email`. The payment intent
@@ -501,6 +501,48 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   job parks on the reviews however long they stay open, and `fakturoid:advances` queues it again within the hour
   after the last one closes. The comparison of `paid_advances` is recorded on the final invoice's intent only once it
   ran: if it fails after the invoice is recorded, the next attempt runs it from a fresh read.
+
+## Refunds and cancellations
+
+- **Refunds.** Each refunded order of a `PaymentRefunded` (consumer `refunds.v1`) is found by its invoice reference,
+  and the invoice is read afresh. A VAT payer's invoice gets one Fakturoid correction (LB-CZ-VAT-42): one line
+  `refunds.line_name` at the invoice's single VAT rate, or the refunded order lines when the refund names them and
+  `refunds.mode = lines`; dated by the refund's day (LB-CZ-VAT-42-3), with `refunds.reason` as its stated reason
+  (LB-CZ-VAT-45-1). It is recorded in aFina's legal documents as a `credit_note` that `corrects` the invoice and
+  links the refund, and paid back on the refund's day when the invoice was paid in full. An invoice takes one
+  correction: a second refund is `CORRECTION_EXISTS`, to correct by hand. A full refund of an invoice at several
+  rates takes back its lines. The refund payment waits while the correction's total is under review, and a payment
+  in doubt retries the delivery. A non-payer's invoice is cancelled when refunded in full; a partial refund is
+  corrected for its amount where Fakturoid takes a non-payer's correction, else `PARTIAL_REFUND_NON_VAT`
+  (LB-CZ-VAT-NON-PAYER). A Slovak correction is dated by its issue and keeps the original supply date
+  (LB-SK-VAT-74-3C). Each refunded order of one refund is handled on its own: one that waits or fails holds back none
+  of the others.
+- **Deadlines.** `fakturoid_refunds` keeps each refund with the deadline of its correction: CZ 15 days from the refund
+  (LB-CZ-VAT-42), SK 15 days from the end of its month (LB-SK-VAT-73-1E; 10 days from 2030-07-01). The hourly
+  `fakturoid:advances` raises `REFUND_CORRECTION_DUE` (`advance.alert_days` before) and `REFUND_CORRECTION_OVERDUE`
+  for a refund still parked or under review, by default for business buyers only (`advance.deadline_alerts`); they
+  close by themselves once it is corrected or its review is closed. A correction whose total is under review
+  (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
+- **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
+  have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
+  after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
+  correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
+  invoice is skipped.
+- **Cancelled orders.** An order reaching `orders.cancelled_statuses` cancels its unpaid proforma, corrects in full
+  the unpaid invoice of a VAT payer (`invoice.cancel_mode = correction`, the reason `orders.cancel_reason`; `review`
+  raises `CANCEL_NEEDS_DECISION`) and cancels a non-payer's. A paid document is left to its refund, one with
+  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. A proforma hold
+  (`PROFORMA_ORDER_CHANGED`) closes when the package cancels the proforma. Documents are never deleted
+  (LB-CZ-ACC-NO-DELETE).
+- **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
+  --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
+  kept and stated on the correction) and then
+  raises `REFUND_NOT_IN_SHOP`: record the refund in the shop by hand. Under the `tax_document` scenario the money
+  sits on advance documents, so the command ends in `REFUND_ON_ADVANCE` for a person.
+- **Known limits.** Two refunds by hand of the same order, amount and day are taken as one: the second run counts
+  as a repeat of the first and records nothing. Enter the second one in Fakturoid by hand. If the process stops
+  between marking a refund for review and raising its review item, the refund's correction deadline is not watched;
+  check `fakturoid_refunds` rows in `review` that have no open review item.
 
 ## Inbound: webhooks and polling
 
