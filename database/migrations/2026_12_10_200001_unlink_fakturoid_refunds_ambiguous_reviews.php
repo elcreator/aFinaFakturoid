@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\Schema;
  * `fakturoid_refund:<id>`) keeps it only if it is the only item of the order and code raised since the row's second,
  * raised after that second, and no other refund of the order and code made by then, other than one linked to its own
  * item, could claim it. Any other link is removed: the row is watched again and resolved by hand
- * (`fakturoid:advances --unlinked-refunds`, `--resolve-refund`). A row that a wrong link already resolved stays so.
+ * (`fakturoid:advances --unlinked-refunds`, `--resolve-refund`). The deadline alert marker is cleared too, so the next
+ * hourly pass raises the alert again with the `--resolve-refund` action. A row that a wrong link already resolved stays so.
  */
 return new class () extends Migration {
     public function up(): void
@@ -28,7 +29,7 @@ return new class () extends Migration {
 
         foreach ($linked as $row) {
             if (!$this->unambiguous($row)) {
-                DB::table('fakturoid_refunds')->where('id', $row->id)->where('review_id', $row->review_id)->update(['review_id' => null]);
+                DB::table('fakturoid_refunds')->where('id', $row->id)->where('review_id', $row->review_id)->update(['review_id' => null, 'alerted' => null]);
             }
         }
     }

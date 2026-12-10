@@ -432,8 +432,11 @@ it('removes the links the first backfill made where they were not unambiguous, a
     $goodItem = (int) DB::table('fakturoid_refunds')->where('id', $good)->value('review_id');
     $aloneItem = (int) DB::table('fakturoid_refunds')->where('id', $alone)->value('review_id');
     $repair = fn () => require fakturoidPath('database/migrations/2026_12_10_200001_unlink_fakturoid_refunds_ambiguous_reviews.php');
+    DB::table('fakturoid_refunds')->whereIn('id', [$sameSecond, $good])->update(['alerted' => 'due']);
     $repair()->up();
     $repair()->up();
+    // An unlinked row is alerted again (with the manual action); a row that keeps its link keeps its marker.
+    expect(DB::table('fakturoid_refunds')->whereIn('id', [$sameSecond, $good])->orderBy('id')->pluck('alerted', 'id')->all())->toBe([$good => 'due', $sameSecond => null]);
     $links = DB::table('fakturoid_refunds')->whereIn('id', [$good, $sameSecond, $earlier, $laterRow, $contested, $ownRow, $corrected, $alone])
         ->orderBy('id')->pluck('review_id', 'id')->map(fn ($id) => $id === null ? null : (int) $id)->all();
 
