@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\DocumentFile;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Export\Capture;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
@@ -703,6 +704,151 @@ it('posts one payment per order for a payment of several orders with a fact id o
     expect($both->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 1])
         ->and(DB::table(PaymentIntents::TABLE)->distinct()->count('fact_ref'))->toBe(2);
+});
+
+it('meets a payment of several orders that 0.1.10 posted under its old ref again instead of posting it twice', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    $orders = [($this->order)(), ($this->order)(['localId' => '1002'])];
+    $event = ['amount' => 24200, 'factId' => 'fact-old', 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    // What 0.1.10 did: one payment per order keyed `<fact>:<order>`.
+    foreach (Capture::fromEvent(fakturoidCaptured($event)) as $i => $capture) {
+        $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture->legacy(), $this->s['client']);
+    }
+    $writes = count($this->fake->calls('POST'));
+
+    $again = ($this->deliver)($event);
+
+    expect($again->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 1])
+        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-old:1001', 'fact-old:1002']);
+});
+
+it('tells apart an old ref two sources shared by the invoice, and matches an unshared one on any document as 0.1.10 did', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    [$a, $b] = array_map(fn ($o) => $this->s['orderRefs']->invoice($this->s['connection'], $o), $orders);
+    $post = fn (int $i, Capture $capture, $invoice) => $this->s['poster']->post($this->s['connection'], $orders[$i], $invoice, $capture, $this->s['client']);
+    $payments = fn () => array_map(fn ($i) => count($i['payments']), ($this->invoices)());
+
+    // Two sources' orders 1001 in one event: 0.1.10 posted the first under `fact-s:1001`.
+    [$shop, $other] = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-s', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['other', '1001', 12100]]]));
+    $old = $post(0, $shop->legacy(), $a);
+    $second = $post(1, $other, $b);
+    $retried = $post(0, $shop, $a);
+    $shared = $payments();
+
+    // One order 1001 in the event: its old payment is met even on another document.
+    [$only] = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-u', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]));
+    $first = $post(0, $only->legacy(), $a);
+    $elsewhere = $post(1, $only, $b);
+
+    expect($second['payment_id'])->not->toBe($old['payment_id'])
+        ->and($retried['payment_id'])->toBe($old['payment_id'])
+        ->and($shared)->toBe([1, 1])
+        ->and($elsewhere['payment_id'])->toBe($first['payment_id'])
+        ->and($payments())->toBe([2, 1]);
+});
+
+it('never takes another order\'s new ref for an order\'s old one when a local id holds a colon', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => 'shop:1001'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    $post = fn (int $i, Capture $capture) => $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture, $this->s['client']);
+    $event = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', 'shop:1001', 12100]]]));
+
+    // Order 1001's new ref first: order shop:1001 must not take it for its 0.1.10 ref.
+    [$a, $b] = $event('fact-c');
+    $newFirst = [$post(0, $a), $post(1, $b)];
+    // Order shop:1001's 0.1.10 payment first: order 1001's new ref must not take it for its own.
+    [$a, $b] = $event('fact-d');
+    $oldFirst = [$post(1, $b->legacy()), $post(0, $a)];
+
+    expect($newFirst[1]['payment_id'])->not->toBe($newFirst[0]['payment_id'])
+        ->and($oldFirst[1]['payment_id'])->not->toBe($oldFirst[0]['payment_id'])
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 2]);
+});
+
+it('never takes a single-order fact whose id looks like a split ref for an order of a split capture, either way', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    $post = fn (int $i, Capture $capture) => $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture, $this->s['client']);
+    $single = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 12100, 'allocations' => [['shop', '1002', 12100]]]))[0];
+    $split = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0];
+
+    // A fact `x/shop/1001` of one order, then fact `x` split over order 1001 and another.
+    $singleFirst = [$post(1, $single('x/shop/1001')), $post(0, $split('x'))];
+    $splitFirst = [$post(0, $split('y')), $post(1, $single('y/shop/1001'))];
+
+    expect($singleFirst[1]['payment_id'])->not->toBeNull()->not->toBe($singleFirst[0]['payment_id'])
+        ->and($splitFirst[1]['payment_id'])->not->toBeNull()->not->toBe($splitFirst[0]['payment_id'])
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 2]);
+});
+
+it('never takes a single-order fact `<fact>:<order>` for the 0.1.10 payment of an order of split fact `<fact>`', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => '1002'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    $post = fn (int $i, Capture $capture) => $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture, $this->s['client']);
+    $single = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 12100, 'allocations' => [['shop', '1002', 12100]]]))[0];
+    $split = Capture::fromEvent(fakturoidCaptured(['factId' => 'y', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0];
+
+    // Split `y` posted under its new ref, then a fact `y:1001` of order 1002: a retry of the split meets its own payment.
+    $first = $post(0, $split);
+    $other = $post(1, $single('y:1001'));
+    $retried = $post(0, $split);
+
+    // A fact `x:1001` of order 1002 first: split `x` neither takes its payment as paid nor posts beside it.
+    $post(1, $single('x:1001'));
+    $writes = count($this->fake->calls('POST'));
+    $refused = null;
+
+    try {
+        $post(0, Capture::fromEvent(fakturoidCaptured(['factId' => 'x', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', '1003', 12100]]]))[0]);
+    } catch (ReviewRequired $e) {
+        $refused = $e->errorCode;
+    }
+
+    expect($retried['payment_id'])->toBe($first['payment_id'])->not->toBe($other['payment_id'])
+        ->and($refused)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT)
+        ->and(count($this->fake->calls('POST')))->toBe($writes)
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([1, 2]);
+});
+
+it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {
+    ($this->order)();
+    ($this->order)(['localId' => '1002']);
+
+    $both = ($this->deliver)(['amount' => 24200, 'factId' => 'fact-new', 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]]);
+
+    expect($both->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-new/shop/1001', 'fact-new/shop/1002']);
 });
 
 it('fails a payment of two orders with one incomplete allocation permanently, without touching either order', function () {
