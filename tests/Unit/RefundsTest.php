@@ -888,6 +888,24 @@ it('lets a person list and resolve a refund under review that has no linked item
         ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::OVERDUE))->toBe([]);
 });
 
+it('keeps who resolved an unlinked refund under review, when and why, though it had no open alert', function () {
+    ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
+    ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);
+    $row = DB::table('fakturoid_refunds')->first();
+    DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE]);
+    fakturoidFreeze($this->fake, '2026-12-09T10:00:00Z');
+
+    $error = $this->s['refundDeadlines']->resolveUnlinked((int) $row->id, 'corrected by hand in Fakturoid', 'console');
+    $after = DB::table('fakturoid_refunds')->first();
+
+    expect($error)->toBeNull()
+        ->and(($this->reviews)(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::DUE))->toBe([])
+        ->and($after->status)->toBe('resolved')
+        ->and($after->resolution_reason)->toBe('corrected by hand in Fakturoid')
+        ->and($after->resolved_by)->toBe('console')
+        ->and(substr((string) $after->resolved_at, 0, 19))->toBe('2026-12-09 10:00:00');
+});
+
 it('keeps watching a refund under review whose own item is not raised, though an earlier refund\'s item was closed after the row', function () {
     ($this->order)(['customer' => fakturoidCustomer(['company' => 'Firma s.r.o.', 'companyId' => '27074358'])]);
     ($this->refund)(['refundedAt' => '2026-12-08T09:00:00.000Z']);

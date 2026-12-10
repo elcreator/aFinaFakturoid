@@ -52,6 +52,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100011_create_fakturoid_refunds.php',
         '2026_12_08_100012_add_fakturoid_refunds_review_id.php',
         '2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php',
+        '2026_12_08_100014_add_fakturoid_refunds_resolution.php',
     ]);
 
     ($this->migration)()->up();
@@ -337,6 +338,20 @@ it('links a refund to its review item, harmlessly twice and reversibly', functio
     expect($added)->toBeTrue()
         ->and(Schema::hasColumn('fakturoid_refunds', 'review_id'))->toBeFalse()
         ->and(Schema::hasColumn('fakturoid_refunds', 'review_code'))->toBeTrue();
+});
+
+it('adds who resolved a refund by hand, when and why, harmlessly twice and reversibly', function () {
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    $resolution = fn () => require fakturoidPath('database/migrations/2026_12_08_100014_add_fakturoid_refunds_resolution.php');
+    $resolution()->up();
+    $resolution()->up();
+    $columns = Schema::getColumnListing('fakturoid_refunds');
+    $resolution()->down();
+    $resolution()->down();
+
+    expect($columns)->toContain('resolution_reason', 'resolved_by', 'resolved_at')
+        ->and(Schema::hasColumn('fakturoid_refunds', 'resolution_reason'))->toBeFalse()
+        ->and(Schema::hasColumn('fakturoid_refunds', 'resolved_at'))->toBeFalse();
 });
 
 it('links a refund under review from before its link to its item only where that is unambiguous, harmlessly twice', function () {

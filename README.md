@@ -524,7 +524,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   close by themselves once it is corrected or its review is closed. Each refund under review has its own item (subject
   `fakturoid_refund:<id>`), so two refunds of one order are closed apart. A refund under review from before that link
   which could not be linked unambiguously is listed by `fakturoid:advances --unlinked-refunds` and resolved by hand
-  with `--resolve-refund=<id> --reason="…"` (its alert names the action). A correction whose total is under review
+  with `--resolve-refund=<id> --reason="…"` (its alert names the action); the row keeps the reason, who and when
+  (`resolution_reason`, `resolved_by`, `resolved_at`). **Known limit:** the backfill links only an item raised after
+  the row's second, so a legacy refund whose item was raised in that same second stays unlinked and is resolved by
+  hand rather than risk taking an earlier refund's item. A correction whose total is under review
   (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued

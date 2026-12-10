@@ -48,7 +48,7 @@ class AdvancesCommand extends Command
                 return self::FAILURE;
             }
 
-            $error = $refunds->resolveUnlinked((int) $resolve, mb_substr($reason, 0, 191));
+            $error = $refunds->resolveUnlinked((int) $resolve, mb_substr($reason, 0, 191), 'console');
 
             if ($error !== null) {
                 $this->error(Lang::get('console_refund_resolve_refused', ['reason' => $error]));
