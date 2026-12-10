@@ -22,10 +22,10 @@ it('bounds a long key by a hash of the whole instead of cutting the order away, 
 
     expect($a->factRef)->not->toBe($b->factRef)
         ->and(strlen($a->factRef))->toBe(Capture::REF_MAX)
-        ->and($a->factRef)->toBe(substr($long . ':shop:1001', 0, 156) . '/h-' . substr(hash('sha256', $long . ':shop:1001'), 0, 32))
+        ->and($a->factRef)->toBe(substr($long . '/shop/1001', 0, 156) . '/h-' . substr(hash('sha256', $long . '/shop/1001'), 0, 32))
         ->and($a->legacyRef)->toBe(substr($long . ':1001', 0, 156) . '/h-' . substr(hash('sha256', $long . ':1001'), 0, 32))
         ->and(Capture::ref($a->factRef))->toBe($a->factRef)
-        ->and([$short[0]->factRef, $short[1]->factRef])->toBe(['fact-1:shop:1001', 'fact-1:shop:1002'])
+        ->and([$short[0]->factRef, $short[1]->factRef])->toBe(['fact-1/shop/1001', 'fact-1/shop/1002'])
         ->and([$short[0]->legacyRef, $short[1]->legacyRef])->toBe(['fact-1:1001', 'fact-1:1002'])
         ->and($short[0]->legacyShared)->toBeFalse();
 });
@@ -34,12 +34,19 @@ it('keys two orders of one local id from two sources apart, and leaves a payment
     [$a, $b] = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-2', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop:eu/2', '1001', 12100]]]));
     [$one] = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-3']));
 
-    expect([$a->factRef, $b->factRef])->toBe(['fact-2:shop:1001', 'fact-2:shop%3Aeu%2F2:1001'])
+    expect([$a->factRef, $b->factRef])->toBe(['fact-2/shop/1001', 'fact-2/shop%3Aeu%2F2/1001'])
         ->and($a->legacyRef)->toBe($b->legacyRef)
         ->and([$a->legacyShared, $b->legacyShared])->toBe([true, true])
         ->and([$one->factRef, $one->legacyRef, $one->legacy()->factRef])->toBe(['fact-3', null, 'fact-3'])
         ->and($a->legacy()->factRef)->toBe('fact-2:1001')
         ->and($a->legacy()->legacyRef)->toBeNull();
+});
+
+it('never gives an order a new ref equal to the old ref of another order whose local id holds a colon', function () {
+    $captures = Capture::fromEvent(fakturoidCaptured(['factId' => 'fact-c', 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', 'shop:1001', 12100]]]));
+
+    expect(array_intersect(array_column($captures, 'factRef'), array_column($captures, 'legacyRef')))->toBe([])
+        ->and($captures[1]->legacyRef)->toBe('fact-c:shop:1001');
 });
 
 it('refuses a view that dropped an incomplete allocation instead of taking it for no order or a part of the orders', function () {

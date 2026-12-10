@@ -759,6 +759,30 @@ it('tells apart an old ref two sources shared by the invoice, and matches an uns
         ->and($payments())->toBe([2, 1]);
 });
 
+it('never takes another order\'s new ref for an order\'s old one when a local id holds a colon', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'trigger_date']]);
+    // Room for two payments on each invoice.
+    $double = ['total' => 24200, 'lines' => [fakturoidLine(['quantity' => '2'])]];
+    $orders = [($this->order)($double), ($this->order)(['localId' => 'shop:1001'] + $double)];
+
+    foreach ($orders as $order) {
+        $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    }
+    $post = fn (int $i, Capture $capture) => $this->s['poster']->post($this->s['connection'], $orders[$i], $this->s['orderRefs']->invoice($this->s['connection'], $orders[$i]), $capture, $this->s['client']);
+    $event = fn (string $fact) => Capture::fromEvent(fakturoidCaptured(['factId' => $fact, 'amount' => 24200, 'allocations' => [['shop', '1001', 12100], ['shop', 'shop:1001', 12100]]]));
+
+    // Order 1001's new ref first: order shop:1001 must not take it for its 0.1.10 ref.
+    [$a, $b] = $event('fact-c');
+    $newFirst = [$post(0, $a), $post(1, $b)];
+    // Order shop:1001's 0.1.10 payment first: order 1001's new ref must not take it for its own.
+    [$a, $b] = $event('fact-d');
+    $oldFirst = [$post(1, $b->legacy()), $post(0, $a)];
+
+    expect($newFirst[1]['payment_id'])->not->toBe($newFirst[0]['payment_id'])
+        ->and($oldFirst[1]['payment_id'])->not->toBe($oldFirst[0]['payment_id'])
+        ->and(array_map(fn ($i) => count($i['payments']), ($this->invoices)()))->toBe([2, 2]);
+});
+
 it('posts a payment of several orders under the new ref when 0.1.10 left nothing for it', function () {
     ($this->order)();
     ($this->order)(['localId' => '1002']);
@@ -766,7 +790,7 @@ it('posts a payment of several orders under the new ref when 0.1.10 left nothing
     $both = ($this->deliver)(['amount' => 24200, 'factId' => 'fact-new', 'allocations' => [['shop', '1001', 12100], ['shop', '1002', 12100]]]);
 
     expect($both->kind)->toBe(DeliveryOutcome::SUCCEEDED)
-        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-new:shop:1001', 'fact-new:shop:1002']);
+        ->and(DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('fact_ref')->all())->toBe(['fact-new/shop/1001', 'fact-new/shop/1002']);
 });
 
 it('fails a payment of two orders with one incomplete allocation permanently, without touching either order', function () {
