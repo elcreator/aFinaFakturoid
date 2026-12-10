@@ -196,6 +196,8 @@ return [
     'remedy_payment_changed' => 'Compare the payment in Fakturoid with the order\'s payment in the shop and correct the wrong one, then resolve the review item.',
     'error_possible_duplicate_payment' => 'The invoice holds more payments than its total: a payment was also recorded in Fakturoid by hand or by the bank.',
     'remedy_possible_duplicate_payment' => 'Open the invoice in Fakturoid: delete the extra payment, or refund the buyer if both were really paid; then resolve the review item.',
+    'error_possible_duplicate_refund' => 'Another refund already holds this refund\'s reference, so it may be the same money; no correction was issued for it.',
+    'remedy_possible_duplicate_refund' => 'Compare both refunds named in the review item with the corrections in Fakturoid; issue the missing correction by hand if both are real, then resolve the review item.',
     'error_awaiting_full_payment' => 'The invoice waits until the order is paid in full.',
     'remedy_awaiting_full_payment' => 'Nothing to do: the invoice is issued when the rest is paid, and each payment is then posted on it.',
     'error_awaiting_pdf' => 'The payment waits until the PDF of the invoice as issued is kept.',

@@ -43,6 +43,7 @@ final class RefundLog
             'order_source' => substr($refund->commerceSource, 0, 64),
             'order_local_id' => substr($refund->orderLocalId, 0, 191),
             'fact_ref' => substr($refund->factRef, 0, 191),
+            'split' => $refund->split,
             'refund_id' => substr($refund->refundId, 0, 64),
             'amount_minor' => $refund->money->amount_minor,
             'currency' => $refund->money->currency,
@@ -56,12 +57,22 @@ final class RefundLog
             'updated_at' => $now,
         ]);
 
-        return $this->find($connection->id(), $refund->factRef);
+        return $this->find($connection->id(), $refund->factRef, split: $refund->split);
     }
 
-    public function find(string $connectionId, string $factRef, ?ConnectionInterface $db = null): ?object
+    /** `$split`: the ref of one order of a refund of several, kept apart from a single-order ref spelled the same. */
+    public function find(string $connectionId, string $factRef, ?ConnectionInterface $db = null, bool $split = false): ?object
     {
-        return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $connectionId)->where('fact_ref', substr($factRef, 0, 191))->first();
+        return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $connectionId)->where('fact_ref', substr($factRef, 0, 191))
+            ->where('split', $split)->first();
+    }
+
+    /** Whether a row was written for this refund: the same order, refund id, amount and currency. */
+    public static function holds(object $row, Refund $refund): bool
+    {
+        return (string) $row->order_source === substr($refund->commerceSource, 0, 64) && (string) $row->order_local_id === substr($refund->orderLocalId, 0, 191)
+            && (string) $row->refund_id === substr($refund->refundId, 0, 64) && (int) $row->amount_minor === $refund->money->amount_minor
+            && (string) $row->currency === $refund->money->currency;
     }
 
     public function byId(int $id): ?object

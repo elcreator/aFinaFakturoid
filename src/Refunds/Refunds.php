@@ -74,9 +74,33 @@ final class Refunds
     {
         $shop = $this->shopOrder($refund);
         $day = $refund->day($this->settings->timeZone($connection));
+        $foreign = null;
+
+        // An order of a refund of several that 0.1.11 to 0.1.13 handled keeps its old row and keys. A row there of
+        // another refund (a single-order fact spelling `<fact>:<source>:<order>`) is a person's decision.
+        if ($refund->split && $refund->legacyRef !== null && $this->log->find($connection->id(), $refund->factRef, split: true) === null) {
+            $old = $this->log->find($connection->id(), $refund->legacyRef);
+
+            if ($old !== null && RefundLog::holds($old, $refund)) {
+                $refund = $refund->legacy();
+            } elseif ($old !== null) {
+                $foreign = $this->duplicate($connection, $refund, $shop, $old);
+            }
+        }
+
         $row = $this->log->track($connection, $refund, $day, RefundDeadlines::dueOn($connection, $day), RefundLog::business($shop));
 
+        // The reverse: a single-order fact spelling an old split ref meets that refund's row. Neither it nor its
+        // correction is this refund's, so nothing of it is touched.
+        if (!RefundLog::holds($row, $refund)) {
+            throw $this->duplicate($connection, $refund, $shop, $row);
+        }
+
         try {
+            if ($foreign !== null) {
+                throw $foreign;
+            }
+
             $receipt = $this->correct($connection, $refund, $shop, $client);
         } catch (ReviewRequired $e) {
             $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e);
@@ -94,7 +118,7 @@ final class Refunds
             'review_code' => $receipt['review'] ?? null, 'review_id' => $receipt['review_id'] ?? null]));
 
         if ($this->deadlines !== null) {
-            $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef), 'The refund is corrected.');
+            $this->deadlines->close($connection, $this->log->find($connection->id(), $refund->factRef, split: $refund->split), 'The refund is corrected.');
         }
 
         // The delivery parks on the review; closing it wakes the delivery, which then pays the correction back (or not, dismissed).
@@ -123,6 +147,12 @@ final class Refunds
 
             return $id;
         });
+    }
+
+    private function duplicate(Connection $connection, Refund $refund, ?OrderSnapshot $shop, object $row): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_REFUND, "Refund ref {$row->fact_ref} is held by another refund (of order {$row->order_local_id}); the refund of order {$refund->orderLocalId} is not corrected until a person decides.",
+            SubjectResolver::orderKey($shop ?? self::standIn($connection, $refund)), ['fact_ref' => $refund->factRef, 'held_by' => (int) $row->id, 'amount_minor' => $refund->money->amount_minor]);
     }
 
     /**
@@ -191,7 +221,7 @@ final class Refunds
 
         try {
             $receipt = $this->corrections->issue($connection, $order, $issued, $invoice, $refund->factRef, $lines['lines'], $lines['mode'], $day, 'refunds.reason',
-                $refund->money->amount_minor, $client, $refund->reason);
+                $refund->money->amount_minor, $client, $refund->reason, $refund->split);
         } catch (ValidationFailed $e) {
             // LB-CZ-VAT-NON-PAYER: a non-payer's partial refund is a follow-up document for that amount; Fakturoid may
             // offer corrections to VAT payers only (A.18), and then a person issues it.
@@ -221,7 +251,7 @@ final class Refunds
             return $base + $receipt + ['refund_payment' => 'invoice_unpaid'];
         }
 
-        $paymentId = $this->corrections->payRefund($connection, (int) $receipt['correction_id'], $day, $refund->factRef, $client)
+        $paymentId = $this->corrections->payRefund($connection, (int) $receipt['correction_id'], $day, $refund->factRef, $client, $refund->split)
             ?? throw new InDoubt("Whether Fakturoid recorded the refund payment on correction {$receipt['number']} is not known yet; it is read again before anything is sent.");
 
         return $base + $receipt + ['refund_payment_id' => $paymentId];
