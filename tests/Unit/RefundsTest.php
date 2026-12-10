@@ -878,6 +878,7 @@ it('lets a person list and resolve a refund under review that has no linked item
     [$again] = $command(['--resolve-refund' => (string) $row->id, '--reason' => 'twice']);
 
     expect($alerts)->toHaveCount(1)
+        ->and($alerts[0]->details['action'])->toContain('--resolve-refund=' . $row->id)
         ->and($listed)->toBe(0)
         ->and($list)->toContain("Refund row {$row->id} ")->toContain('REFUND_ON_ADVANCE')
         ->and($noReason)->toBe(1)

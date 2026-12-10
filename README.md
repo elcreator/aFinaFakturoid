@@ -521,7 +521,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   (LB-CZ-VAT-42), SK 15 days from the end of its month (LB-SK-VAT-73-1E; 10 days from 2030-07-01). The hourly
   `fakturoid:advances` raises `REFUND_CORRECTION_DUE` (`advance.alert_days` before) and `REFUND_CORRECTION_OVERDUE`
   for a refund still parked or under review, by default for business buyers only (`advance.deadline_alerts`); they
-  close by themselves once it is corrected or its review is closed. A correction whose total is under review
+  close by themselves once it is corrected or its review is closed. Each refund under review has its own item (subject
+  `fakturoid_refund:<id>`), so two refunds of one order are closed apart. A refund under review from before that link
+  which could not be linked unambiguously is listed by `fakturoid:advances --unlinked-refunds` and resolved by hand
+  with `--resolve-refund=<id> --reason="…"` (its alert names the action). A correction whose total is under review
   (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued

@@ -196,7 +196,8 @@ final class RefundDeadlines
         $this->reviews->raise($connection->id(), $connection->environment(), $alert === 'overdue' ? self::OVERDUE : self::DUE, RefundLog::subjectKey($row), [
             'order_local_id' => (string) $row->order_local_id, 'amount_minor' => (int) $row->amount_minor, 'currency' => (string) $row->currency,
             'refunded_on' => substr((string) $row->refunded_on, 0, 10), 'due_on' => $due,
-        ] + array_filter(['review' => $row->review_code]));
+        ] + array_filter(['review' => $row->review_code,
+            'action' => $row->status === RefundLog::REVIEW && $row->review_id === null ? "fakturoid:advances --resolve-refund={$row->id} --reason=..." : null]));
         $this->log->update((int) $row->id, ['alerted' => $alert]);
 
         return $alert;
