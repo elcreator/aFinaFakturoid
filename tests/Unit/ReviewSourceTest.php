@@ -78,3 +78,18 @@ it('lets a database error through instead of reporting the item as closed', func
 
     expect(fn () => $this->source->resolve((string) $a->id, 'manager:3', 'downloaded'))->toThrow(\Illuminate\Database\QueryException::class);
 });
+
+it('finds an open item as open() lists it, with no decisions for an ordinary code, and null for unknown, closed and malformed ids', function () {
+    $a = $this->queue->raise($this->conn, 'live', 'PDF_NOT_READY', 'order:shop:1');
+    $b = $this->queue->raise($this->conn, 'live', 'PDF_NOT_READY', 'order:shop:2');
+    $this->queue->dismiss($b->id, 'admin', 'not needed');
+
+    expect($this->source->find((string) $a->id)->toArray())->toBe($this->source->open(1)[0]->toArray())
+        ->and($this->source->find((string) $a->id)->toArray())->toMatchArray(['actions' => [], 'closable_by' => 'any'])
+        ->and($this->source->find((string) $b->id))->toBeNull()
+        ->and($this->source->find('999'))->toBeNull()
+        ->and($this->source->find('1 OR 1'))->toBeNull()
+        ->and(fn () => $this->source->resolveWith((string) $a->id, 'duplicate', 'manager:3', 'x'))->toThrow(ReviewException::class)
+        ->and(fn () => $this->source->resolveWith('01', 'duplicate', 'manager:3', 'x'))->toThrow(ReviewException::class)
+        ->and($this->queue->find($a->id)->isOpen())->toBeTrue();
+});

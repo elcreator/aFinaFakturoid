@@ -5,17 +5,21 @@
 namespace Elcreator\aFinaFakturoid\Review;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Review\ResolvesWithAction;
+use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as InboxItem;
-use Elcreator\aFina\Review\ReviewSource;
 use Elcreator\aFinaFakturoid\Support\Lang;
 
 /**
  * The package's review queue in aFina's Reviews tab, digest and health (aFina 0.1.19). Resolve and Dismiss go
  * through ReviewActions, as `fakturoid:reviews` does; for POSSIBLE_DUPLICATE_REFUND, Resolve is "both refunds are
  * real" (the refund is corrected) and Dismiss "a duplicate" (nothing is corrected).
+ *
+ * A duplicate refund the package can correct itself offers these two as actions only (aFina review actions): `duplicate` and
+ * `both_real`, the latter with a warning, so an operator never picks one through a generic button.
  */
-final class FakturoidReviewSource implements ReviewSource
+final class FakturoidReviewSource implements ResolvesWithAction
 {
     /**
      * @param \Closure(): ReviewQueue $queue
@@ -48,7 +52,22 @@ final class FakturoidReviewSource implements ReviewSource
             return [];
         }
 
-        return array_map(self::item(...), ($this->queue)()->openPage((max(1, $page) - 1) * self::PAGE_SIZE, self::PAGE_SIZE, $code));
+        $actions = ($this->actions)();
+
+        return array_map(static fn (ReviewItem $item) => self::item($item, $actions->decisions($item)),
+            ($this->queue)()->openPage((max(1, $page) - 1) * self::PAGE_SIZE, self::PAGE_SIZE, $code));
+    }
+
+    public function find(string $id): ?InboxItem
+    {
+        $item = preg_match('~^[1-9]\d{0,17}$~', $id) === 1 ? ($this->queue)()->find((int) $id) : null;
+
+        return $item !== null && $item->isOpen() ? self::item($item, ($this->actions)()->decisions($item)) : null;
+    }
+
+    public function resolveWith(string $id, string $action, string $actor, string $reason): void
+    {
+        ($this->actions)()->decide(self::id($id), $action, $actor, $reason, false);
     }
 
     public function resolve(string $id, string $actor, string $reason): void
@@ -61,8 +80,13 @@ final class FakturoidReviewSource implements ReviewSource
         ($this->actions)()->dismiss(self::id($id), $actor, $reason);
     }
 
-    /** The inbox's view of an item: a title and remedy from lang/en, details flattened to safe scalars. */
-    public static function item(ReviewItem $item): InboxItem
+    /**
+     * The inbox's view of an item: a title and remedy from lang/en, details flattened to safe scalars, and the
+     * decisions it offers (ReviewActions::decisions()) as actions that alone close it.
+     *
+     * @param list<string> $decisions
+     */
+    public static function item(ReviewItem $item, array $decisions = []): InboxItem
     {
         $code = strtolower($item->code);
         $details = ['connection_id' => $item->connectionId] + ($item->count > 1 ? ['count' => $item->count] : []);
@@ -79,6 +103,9 @@ final class FakturoidReviewSource implements ReviewSource
             Lang::has("error_{$code}") ? Lang::get("error_{$code}") : Lang::get('review_title', ['code' => $item->code]),
             Lang::has("remedy_{$code}") ? Lang::get("remedy_{$code}") : Lang::get('review_remedy'),
             $details,
+            array_map(static fn (string $key) => new ReviewAction($key, Lang::get("review_action_{$key}"),
+                $key === ReviewActions::BOTH_REAL ? Lang::get('review_action_both_real_confirm') : ''), $decisions),
+            $decisions === [] ? InboxItem::CLOSABLE_ANY : InboxItem::CLOSABLE_ACTIONS_ONLY,
         );
     }
 

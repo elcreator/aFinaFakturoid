@@ -12,53 +12,67 @@ use Illuminate\Console\Command;
 
 /**
  * The review queue from the console: lists the open items, or closes one as aFina's Reviews tab does (ReviewActions,
- * actor `console`). Resolving POSSIBLE_DUPLICATE_REFUND corrects the refund, so it takes `--both-real` explicitly.
+ * actor `console`). A duplicate refund the package can correct itself is closed only by a decision:
+ * `--decide=<id> --action=duplicate|both_real` (`--resolve --both-real` stays the latter's older spelling).
  */
 class ReviewsCommand extends Command
 {
     protected $signature = 'fakturoid:reviews {--code= : Only open items of this code} {--page=1 : The page of the list, 50 items each}'
         . ' {--resolve= : Review item id to resolve} {--dismiss= : Review item id to dismiss} {--reason= : Why it is closed (kept with the item)}'
-        . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: both refunds are real, the refund is corrected}';
+        . ' {--decide= : Review item id to close with a decision (--action)}'
+        . ' {--action= : With --decide on POSSIBLE_DUPLICATE_REFUND: duplicate (nothing is corrected) or both_real (the refund is corrected)}'
+        . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: the same as --decide=<id> --action=both_real}';
 
-    protected $description = 'List the open Fakturoid review items, or resolve or dismiss one.';
+    protected $description = 'List the open Fakturoid review items, or resolve, dismiss or decide one.';
 
     public function handle(ReviewQueue $reviews, ReviewActions $actions): int
     {
         $resolve = trim((string) $this->option('resolve'));
         $dismiss = trim((string) $this->option('dismiss'));
+        $decide = trim((string) $this->option('decide'));
+        $given = array_values(array_filter([$resolve, $dismiss, $decide], static fn (string $v) => $v !== ''));
 
-        if ($resolve === '' && $dismiss === '') {
+        if ($given === []) {
             return $this->list($reviews);
         }
 
-        $id = $resolve !== '' ? $resolve : $dismiss;
+        $id = $given[0];
         $reason = trim((string) $this->option('reason'));
+        $bothReal = (bool) $this->option('both-real');
+        $action = trim((string) $this->option('action'));
+        // --both-real is --action=both_real spelled for --resolve; never together with another choice.
+        $conflict = $bothReal && ($action !== '' || $decide !== '');
+        $action = $bothReal && $resolve !== '' && !$conflict ? ReviewActions::BOTH_REAL : $action;
 
-        if (($resolve !== '' && $dismiss !== '') || preg_match('~^[1-9]\d{0,17}$~', $id) !== 1 || $reason === '') {
+        if ($conflict || count($given) > 1 || preg_match('~^[1-9]\d{0,17}$~', $id) !== 1 || $reason === '' || ($decide !== '' && $action === '')) {
             $this->error(Lang::get('console_reviews_options'));
 
             return self::FAILURE;
         }
 
         $item = $reviews->find((int) $id);
-        $bothReal = (bool) $this->option('both-real');
+        $decisions = $item !== null ? $actions->decisions($item) : [];
 
-        // The choice is explicit: resolving a duplicate refund issues its correction, and --both-real means nothing elsewhere.
-        if ($item !== null && $item->isOpen() && $bothReal !== ($resolve !== '' && ReviewActions::correctsOnResolve($item))) {
-            $this->error(Lang::get($bothReal ? 'console_reviews_both_real_misplaced' : 'console_reviews_both_real_needed', ['id' => $id]));
+        // --both-real and --action mean nothing on an item without decisions; one with decisions takes nothing else.
+        if ($item !== null && $item->isOpen() && ($decisions === [] ? ($bothReal || $decide !== '' || $action !== '') : ($decide === '' && !($resolve !== '' && $bothReal)))) {
+            $this->error(Lang::get($decisions === [] ? 'console_reviews_action_misplaced' : 'console_reviews_action_needed', ['id' => $id]));
 
             return self::FAILURE;
         }
 
         try {
-            $closed = $resolve !== '' ? $actions->resolve((int) $id, 'console', $reason) : $actions->dismiss((int) $id, 'console', $reason);
+            $closed = match (true) {
+                $action !== '' => $actions->decide((int) $id, $action, 'console', $reason),
+                $resolve !== '' => $actions->resolve((int) $id, 'console', $reason),
+                default => $actions->dismiss((int) $id, 'console', $reason),
+            };
         } catch (ReviewException $e) {
             $this->error($e->getMessage());
 
             return self::FAILURE;
         }
 
-        $this->info(Lang::get($bothReal ? 'console_reviews_both_real' : 'console_reviews_closed', ['id' => $closed->id, 'status' => $closed->status]));
+        $this->info(Lang::get($action === ReviewActions::BOTH_REAL ? 'console_reviews_both_real' : 'console_reviews_closed', ['id' => $closed->id, 'status' => $closed->status]));
 
         return self::SUCCESS;
     }

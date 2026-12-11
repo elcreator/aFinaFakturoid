@@ -19,26 +19,32 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * own correction key (Refunds::handle), so nothing is sent here and a repeat sends nothing twice. Only an item linked
  * to a refund row with a key of its own and a delivery waiting (`on_resolve`) may be resolved; any other is corrected
  * by hand and dismissed. Dismissing it means "a duplicate": nothing is corrected, as before.
+ *
+ * An item the package can correct itself offers the two decisions as actions (decide()): `duplicate` dismisses it,
+ * `both_real` resolves it.
  */
 final class ReviewActions
 {
+    public const DUPLICATE = 'duplicate';
+    public const BOTH_REAL = 'both_real';
+
     public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log)
     {
     }
 
     /** @throws ReviewException */
-    public function resolve(int $id, string $actor, string $reason): ReviewItem
+    public function resolve(int $id, string $actor, string $reason, bool $requireReason = true): ReviewItem
     {
         $item = $this->openItem($id);
 
         if ($item->code !== ReviewRequired::POSSIBLE_DUPLICATE_REFUND) {
-            return $this->close(fn () => $this->reviews->resolve($id, $actor, $reason));
+            return $this->close(fn () => $this->reviews->resolve($id, $actor, $reason, $requireReason));
         }
 
         $row = $this->decidable($item) ?? throw new ReviewException(Lang::get('review_duplicate_refund_by_hand', ['id' => $id]));
-        self::check($actor, $reason);
+        self::check($actor, $reason, $requireReason);
 
-        return $this->close(fn () => $this->log->transaction(function ($db) use ($row, $item, $actor, $reason): ReviewItem {
+        return $this->close(fn () => $this->log->transaction(function ($db) use ($row, $item, $actor, $reason, $requireReason): ReviewItem {
             // Still under this item: a concurrent close or replay changed nothing yet.
             $marked = $db->table(RefundLog::TABLE)->where('id', $row->id)->where('status', RefundLog::REVIEW)->where('review_id', $item->id)
                 ->update(['status' => RefundLog::PENDING, 'decision' => RefundLog::BOTH_REAL, 'updated_at' => \Carbon\Carbon::now()]);
@@ -47,22 +53,46 @@ final class ReviewActions
                 throw new ReviewException(Lang::get('review_not_open', ['id' => $item->id]));
             }
 
-            return $this->reviews->resolve($item->id, $actor, $reason);
+            return $this->reviews->resolve($item->id, $actor, $reason, $requireReason);
         }));
     }
 
     /** @throws ReviewException */
-    public function dismiss(int $id, string $actor, string $reason): ReviewItem
+    public function dismiss(int $id, string $actor, string $reason, bool $requireReason = true): ReviewItem
     {
         $this->openItem($id);
 
-        return $this->close(fn () => $this->reviews->dismiss($id, $actor, $reason));
+        return $this->close(fn () => $this->reviews->dismiss($id, $actor, $reason, $requireReason));
     }
 
-    /** Whether resolving the item corrects a refund ("both are real") instead of only closing it. */
-    public static function correctsOnResolve(ReviewItem $item): bool
+    /**
+     * The decisions an open item offers: `duplicate` and `both_real` for a POSSIBLE_DUPLICATE_REFUND whose refund the
+     * package can correct itself, none for any other.
+     *
+     * @return list<string>
+     */
+    public function decisions(ReviewItem $item): array
     {
-        return $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND;
+        return $item->isOpen() && $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND && $this->decidable($item) !== null
+            ? [self::DUPLICATE, self::BOTH_REAL] : [];
+    }
+
+    /**
+     * Applies one of the item's decisions: `both_real` resolves it (the refund is corrected), `duplicate` dismisses it.
+     *
+     * @throws ReviewException
+     */
+    public function decide(int $id, string $action, string $actor, string $reason, bool $requireReason = true): ReviewItem
+    {
+        $item = $this->openItem($id);
+
+        if (!in_array($action, $this->decisions($item), true)) {
+            throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
+        }
+
+        self::check($actor, $reason, $requireReason);
+
+        return $action === self::BOTH_REAL ? $this->resolve($id, $actor, $reason, $requireReason) : $this->dismiss($id, $actor, $reason, $requireReason);
     }
 
     /** @throws ReviewException */
@@ -90,9 +120,9 @@ final class ReviewActions
             && (int) $row->review_id === $item->id ? $row : null;
     }
 
-    private static function check(string $actor, string $reason): void
+    private static function check(string $actor, string $reason, bool $requireReason = true): void
     {
-        if (trim($actor) === '' || strlen(trim($actor)) > 64 || trim($reason) === '') {
+        if (trim($actor) === '' || strlen(trim($actor)) > 64 || ($requireReason && trim($reason) === '')) {
             throw new ReviewException(Lang::get('review_close_options'));
         }
     }

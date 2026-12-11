@@ -1522,9 +1522,165 @@ it('takes an explicit --both-real in the console and refuses closed items and em
     [$twice, $twiceOut] = $run(['--resolve' => (string) $other->id, '--reason' => 'again']);
 
     expect([$noFlag, $misplaced, $noReason, $list, $closed, $twice])->toBe([1, 1, 1, 0, 0, 1])
-        ->and($noFlagOut)->toContain('--both-real')
+        ->and($noFlagOut)->toContain('--decide=' . $own->review_id)
         ->and($listOut)->toContain('POSSIBLE_DUPLICATE_REFUND')->toContain('PDF_NOT_READY')
         ->and($twiceOut)->toContain('not open')
         ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('status'))->toBe('review')
         ->and($this->s['reviews']->find((int) $own->review_id)->isOpen())->toBeTrue();
+});
+
+// ---- A duplicate refund's decisions as review actions (FK12) ------------------------------------------------
+
+function fakturoidSource(object $t): \Elcreator\aFinaFakturoid\Review\FakturoidReviewSource
+{
+    return new \Elcreator\aFinaFakturoid\Review\FakturoidReviewSource(fn () => $t->s['reviews'], fn () => fakturoidActions($t));
+}
+
+it('offers a duplicate refund the package can correct as two decisions that alone close it, both_real with a warning', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $source = fakturoidSource($this);
+
+    $found = $source->find((string) $own->review_id)->toArray();
+    $listed = array_values(array_filter($source->open(1), fn ($i) => $i->id === (string) $own->review_id))[0]->toArray();
+
+    expect($source)->toBeInstanceOf(\Elcreator\aFina\Review\ResolvesWithAction::class)
+        ->and($found)->toBe($listed)
+        ->and($found['closable_by'])->toBe(\Elcreator\aFina\Review\ReviewItem::CLOSABLE_ACTIONS_ONLY)
+        ->and(array_column($found['actions'], 'key'))->toBe(['duplicate', 'both_real'])
+        ->and(array_column($found['actions'], 'needs_confirm'))->toBe([false, true])
+        ->and($found['actions'][1]['confirm'])->toContain('corrected')
+        ->and(implode(' ', array_column($found['actions'], 'label')))->not->toContain('review_action_');
+});
+
+it('corrects the refund on the both_real decision and closes the item with the person\'s name and reason', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $before = count(($this->corrections)());
+
+    fakturoidSource($this)->resolveWith((string) $own->review_id, 'both_real', 'manager:7', 'two real refunds');
+    $item = $this->s['reviews']->find((int) $own->review_id);
+    $marked = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+    $receipt = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+
+    expect([$item->status, $item->resolvedBy, $item->reason])->toBe(['resolved', 'manager:7', 'two real refunds'])
+        ->and([$marked->status, $marked->decision])->toBe(['pending', 'both_real'])
+        ->and($receipt['correction_id'])->toBeInt()
+        ->and(($this->corrections)())->toHaveCount($before + 1)
+        ->and(fakturoidSource($this)->find((string) $own->review_id))->toBeNull();
+});
+
+it('dismisses the item on the duplicate decision and corrects nothing', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $before = count(($this->corrections)());
+
+    fakturoidSource($this)->resolveWith((string) $own->review_id, 'duplicate', 'manager:7', 'the same refund twice');
+    $replay = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $this->s['refundDeadlines']->run();
+    $row = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+
+    expect($this->s['reviews']->find((int) $own->review_id)->status)->toBe('dismissed')
+        ->and($replay)->toMatchArray(['skipped' => 'duplicate_resolved'])
+        ->and(count(($this->corrections)()))->toBe($before)
+        ->and([$row->status, $row->decision])->toBe(['resolved', null]);
+});
+
+it('refuses a decision the item does not offer, a closed item and an empty actor, changing nothing', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $source = fakturoidSource($this);
+    $id = (string) $own->review_id;
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'live', 'PDF_NOT_READY', 'order:shop:1002');
+
+    expect(fn () => $source->resolveWith($id, 'resolve', 'manager:7', 'x'))->toThrow(\Elcreator\aFina\Review\ReviewException::class, 'does not offer')
+        ->and(fn () => $source->resolveWith($id, 'both_real', '  ', 'x'))->toThrow(\Elcreator\aFina\Review\ReviewException::class)
+        ->and(fn () => $source->resolveWith((string) $other->id, 'duplicate', 'manager:7', 'x'))->toThrow(\Elcreator\aFina\Review\ReviewException::class, 'does not offer')
+        ->and($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
+        ->and($this->s['reviews']->find($other->id)->isOpen())->toBeTrue()
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('status'))->toBe('review');
+
+    $source->resolveWith($id, 'duplicate', 'manager:7', 'the same refund twice');
+    expect(fn () => $source->resolveWith($id, 'both_real', 'manager:7', 'x'))->toThrow(\Elcreator\aFina\Review\ReviewException::class, 'not open')
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('decision'))->toBeNull();
+});
+
+it('offers no decision on a duplicate refund that is corrected by hand: it closes as any other item', function () {
+    fakturoidTwoPaid($this);
+    fakturoidHandleRefund($this, fakturoidSplitRefund('rf-y')->legacy());
+    try {
+        fakturoidHandleRefund($this, fakturoidSingleRefund('rf-y:shop:1001'));
+    } catch (\Throwable) {
+    }
+    $e = new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_REFUND, 'x', 'order:shop:1001', ['fact_ref' => 'rf-y:shop:1001']);
+    $item = $this->s['reviews']->raiseFor($e, $this->s['connection']);
+    $source = fakturoidSource($this);
+
+    expect($source->find((string) $item->id)->toArray())->toMatchArray(['actions' => [], 'closable_by' => 'any'])
+        ->and(fn () => $source->resolveWith((string) $item->id, 'both_real', 'manager:7', 'x'))->toThrow(\Elcreator\aFina\Review\ReviewException::class, 'does not offer');
+
+    $source->dismiss((string) $item->id, 'manager:7', 'corrected by hand');
+    expect($this->s['reviews']->find($item->id)->status)->toBe('dismissed');
+});
+
+it('decides a duplicate refund in the console with --decide and --action, and answers plain resolve and dismiss with a hint', function (string $action) {
+    $own = fakturoidDuplicateRefund($this);
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), $input, $this->s['reviews'], fakturoidActions($this));
+    $id = (string) $own->review_id;
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'live', 'PDF_NOT_READY', 'order:shop:1002');
+
+    [$dismiss, $dismissOut] = $run(['--dismiss' => $id, '--reason' => 'x']);
+    [$wrongItem, $wrongItemOut] = $run(['--decide' => (string) $other->id, '--action' => 'duplicate', '--reason' => 'x']);
+    [$noAction] = $run(['--decide' => $id, '--reason' => 'x']);
+    [$unknown, $unknownOut] = $run(['--decide' => $id, '--action' => 'resolve', '--reason' => 'x']);
+    $open = $this->s['reviews']->find((int) $id)->isOpen();
+    [$done, $doneOut] = $run(['--decide' => $id, '--action' => $action, '--reason' => 'decided']);
+    [$again] = $run(['--decide' => $id, '--action' => $action, '--reason' => 'again']);
+
+    expect([$dismiss, $wrongItem, $noAction, $unknown, $done, $again])->toBe([1, 1, 1, 1, 0, 1])
+        ->and($dismissOut)->toContain('--action=duplicate')
+        ->and($wrongItemOut)->toContain('offers none')
+        ->and($unknownOut)->toContain('does not offer')
+        ->and($open)->toBeTrue()
+        ->and($doneOut)->toContain($action === 'both_real' ? 'both refunds are real' : 'dismissed')
+        ->and($this->s['reviews']->find((int) $id)->status)->toBe($action === 'both_real' ? 'resolved' : 'dismissed')
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('decision'))->toBe($action === 'both_real' ? 'both_real' : null);
+})->with(['duplicate', 'both_real']);
+
+it('refuses --both-real together with --action or --decide in the console instead of picking one', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), $input, $this->s['reviews'], fakturoidActions($this));
+    $id = (string) $own->review_id;
+
+    [$withAction] = $run(['--resolve' => $id, '--both-real' => true, '--action' => 'duplicate', '--reason' => 'x']);
+    [$withDecide] = $run(['--decide' => $id, '--action' => 'duplicate', '--both-real' => true, '--reason' => 'x']);
+
+    expect([$withAction, $withDecide])->toBe([1, 1])
+        ->and($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('status'))->toBe('review');
+});
+
+it('lets an agent dismiss a duplicate without a reason: NULL is stored and the actor is kept', function () {
+    $own = fakturoidDuplicateRefund($this);
+
+    fakturoidSource($this)->resolveWith((string) $own->review_id, 'duplicate', 'agent:7', '  ');
+    $item = $this->s['reviews']->find((int) $own->review_id);
+
+    expect([$item->status, $item->resolvedBy, $item->reason])->toBe(['dismissed', 'agent:7', null]);
+});
+
+it('lets an agent confirm both_real without a reason: NULL is stored and the refund is still corrected', function () {
+    $own = fakturoidDuplicateRefund($this);
+
+    fakturoidSource($this)->resolveWith((string) $own->review_id, 'both_real', 'agent:7', '');
+    $item = $this->s['reviews']->find((int) $own->review_id);
+
+    expect([$item->status, $item->resolvedBy, $item->reason])->toBe(['resolved', 'agent:7', null])
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('status'))->toBe('pending');
+});
+
+it('still requires a reason on the console and manager close paths', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $id = (int) $own->review_id;
+
+    expect(fn () => fakturoidActions($this)->resolve($id, 'manager:7', ' '))->toThrow(\Elcreator\aFina\Review\ReviewException::class)
+        ->and(fn () => fakturoidActions($this)->dismiss($id, 'manager:7', ''))->toThrow(\Elcreator\aFina\Review\ReviewException::class)
+        ->and(fn () => fakturoidSource($this)->resolve((string) $id, 'manager:7', ' '))->toThrow(\Elcreator\aFina\Review\ReviewException::class)
+        ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue();
 });
