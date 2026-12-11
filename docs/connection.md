@@ -133,9 +133,17 @@ aFina's **Reviews** tab (source *Fakturoid*), its daily digest and health, each 
 - `php artisan fakturoid:reviews --resolve=<id> --reason="…"` or `--dismiss=<id> --reason="…"`: closes one, exactly
   as the tab does, with the actor `console`.
 
-For `POSSIBLE_DUPLICATE_REFUND`, **Resolve** means "both refunds are real": the refund is corrected in Fakturoid
-under its own correction key when its delivery, parked on the item, runs again; the console asks for `--both-real`
-with `--resolve`. **Dismiss** means "a duplicate": nothing is corrected. See
+A `POSSIBLE_DUPLICATE_REFUND` the package can correct itself shows two decisions instead of **Resolve** and
+**Dismiss** (aFina 0.1.34 review actions; the generic buttons are refused for it):
+
+- **Both refunds are real** (`both_real`, asks for a confirmation): the refund is corrected in Fakturoid under its
+  own correction key when its delivery, parked on the item, runs again.
+- **Duplicate** (`duplicate`): the item is dismissed and nothing is corrected.
+
+In the console: `php artisan fakturoid:reviews --decide=<id> --action=both_real|duplicate --reason="…"`
+(`--resolve=<id> --both-real` still means `both_real`); a plain `--resolve` or `--dismiss` of such an item is
+answered with this hint. A duplicate refund that must be corrected by hand offers no decisions: resolving it is
+refused, so correct the missing refund in Fakturoid and dismiss the item. See
 [Refunds and cancellations](invoicing.md#refunds-and-cancellations).
 
 ## Plans and quotas

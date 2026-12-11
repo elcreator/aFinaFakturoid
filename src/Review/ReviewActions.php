@@ -19,9 +19,15 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * own correction key (Refunds::handle), so nothing is sent here and a repeat sends nothing twice. Only an item linked
  * to a refund row with a key of its own and a delivery waiting (`on_resolve`) may be resolved; any other is corrected
  * by hand and dismissed. Dismissing it means "a duplicate": nothing is corrected, as before.
+ *
+ * An item the package can correct itself offers the two decisions as actions (decide()): `duplicate` dismisses it,
+ * `both_real` resolves it.
  */
 final class ReviewActions
 {
+    public const DUPLICATE = 'duplicate';
+    public const BOTH_REAL = 'both_real';
+
     public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log)
     {
     }
@@ -59,10 +65,34 @@ final class ReviewActions
         return $this->close(fn () => $this->reviews->dismiss($id, $actor, $reason));
     }
 
-    /** Whether resolving the item corrects a refund ("both are real") instead of only closing it. */
-    public static function correctsOnResolve(ReviewItem $item): bool
+    /**
+     * The decisions an open item offers: `duplicate` and `both_real` for a POSSIBLE_DUPLICATE_REFUND whose refund the
+     * package can correct itself, none for any other.
+     *
+     * @return list<string>
+     */
+    public function decisions(ReviewItem $item): array
     {
-        return $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND;
+        return $item->isOpen() && $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND && $this->decidable($item) !== null
+            ? [self::DUPLICATE, self::BOTH_REAL] : [];
+    }
+
+    /**
+     * Applies one of the item's decisions: `both_real` resolves it (the refund is corrected), `duplicate` dismisses it.
+     *
+     * @throws ReviewException
+     */
+    public function decide(int $id, string $action, string $actor, string $reason): ReviewItem
+    {
+        $item = $this->openItem($id);
+
+        if (!in_array($action, $this->decisions($item), true)) {
+            throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
+        }
+
+        self::check($actor, $reason);
+
+        return $action === self::BOTH_REAL ? $this->resolve($id, $actor, $reason) : $this->dismiss($id, $actor, $reason);
     }
 
     /** @throws ReviewException */

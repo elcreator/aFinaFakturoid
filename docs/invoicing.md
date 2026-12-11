@@ -285,10 +285,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   that row when it holds the same order, refund id and amount (a refund id over 64 characters is kept as its SHA-256,
   so ids sharing a prefix never match; an old row that kept one cut short no longer does). A row of another refund
   under its old ref is the review `POSSIBLE_DUPLICATE_REFUND` on the refund's own row, and its delivery parks on
-  it: resolving the item ("both refunds are real", in aFina's Reviews tab or `fakturoid:reviews --resolve=<id>
-  --both-real`) marks the row `both_real` and wakes the delivery, which corrects the refund under its own key (a
-  repeat finds that correction and sends nothing; an invoice corrected meanwhile ends in `CORRECTION_EXISTS`);
-  dismissing it ("a duplicate") corrects nothing. A delivery that gave up waiting is redelivered in aFina after the
+  it, and the item offers two decisions as review actions: **Both refunds are real** (`both_real`, in aFina's Reviews
+  tab or `fakturoid:reviews --decide=<id> --action=both_real`) marks the row `both_real` and wakes the delivery, which
+  corrects the refund under its own key (a repeat finds that correction and sends nothing; an invoice corrected
+  meanwhile ends in `CORRECTION_EXISTS`); **Duplicate** (`duplicate`) dismisses it and corrects nothing. A delivery that gave up waiting is redelivered in aFina after the
   decision. **Known limit:** a single-order refund whose ref another refund's row holds (a fact whose id spells
   `<fact>:<source>:<order id>`), and an item raised by an earlier release, have no key of their own or no
   waiting delivery: their review cannot be resolved as both real, so compare both refunds, correct the missing one

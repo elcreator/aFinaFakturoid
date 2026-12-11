@@ -19,6 +19,10 @@ All notable changes to this package are recorded here. The format follows
   early rerun and the `fakturoid:poll` re-wake of recently closed items are gone.
   A payment pass closes the reviews it settles (payment back, tax document recorded) after its captures, as aFina
   requires a publish to come before a wake in one transaction.
+- Such a duplicate refund review offers its two decisions as aFina review actions (aFina 0.1.34): **Duplicate**
+  and **Both refunds are real** (with a warning that the refund is corrected) replace Resolve and Dismiss, which
+  aFina refuses for it. `fakturoid:reviews --decide=<id> --action=duplicate|both_real` does the same in the console;
+  `--resolve --both-real` still works, a plain `--resolve` or `--dismiss` of such an item is answered with a hint.
 
 ### Changed
 
