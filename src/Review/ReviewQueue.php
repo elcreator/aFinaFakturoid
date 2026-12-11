@@ -26,6 +26,9 @@ final class ReviewQueue
 {
     public const TABLE = 'fakturoid_reviews';
 
+    /** How far back the poll tick looks for closed items (wakeRecentlyClosed()): a few minute ticks, so a late one still counts. */
+    public const REWAKE_SECONDS = 180;
+
     public const MAX_DETAILS = 20;
 
     /** Detail keys that name personal data, whatever the caller meant. */
@@ -108,6 +111,27 @@ final class ReviewQueue
     public static function subject(int $id): array
     {
         return ['source' => 'afinafakturoid', 'entity_type' => 'fakturoid_review', 'entity_id' => (string) $id];
+    }
+
+    /**
+     * Wakes again the deliveries parked on items closed in the last `$seconds` (the `fakturoid:poll` tick). A close
+     * wakes only deliveries already parked (KR-47): one whose park the worker stored just after the close would wait
+     * for its safety recheck (up to `recheck_max_minutes`). A delivery not parked on them is left alone.
+     *
+     * @return int the deliveries made due
+     */
+    public function wakeRecentlyClosed(int $seconds = self::REWAKE_SECONDS): int
+    {
+        $now = Carbon::now();
+        $ids = $this->db()->table(self::TABLE)->whereIn('status', [ReviewItem::RESOLVED, ReviewItem::DISMISSED])
+            ->where('updated_at', '>=', $now->copy()->subSeconds($seconds))->pluck('id')->all();
+        $woken = 0;
+
+        foreach ($ids as $id) {
+            $woken += Parking::wakeKey($this->db(), Subject::of(self::subject((int) $id))->key(), $now);
+        }
+
+        return $woken;
     }
 
     public function find(int $id): ?ReviewItem

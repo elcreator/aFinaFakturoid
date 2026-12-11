@@ -15,7 +15,8 @@ All notable changes to this package are recorded here. The format follows
   the refund under its own correction key, once. Dismissing it means "a duplicate", as before. The console asks for
   `--both-real`. A review without a key of its own or a waiting delivery is refused and corrected by hand.
   A delivery whose review was closed while it still ran (before it parked) runs again within seconds instead of
-  at its safety recheck.
+  at its safety recheck. One that parked just after the close is woken by the next `fakturoid:poll` tick (every
+  minute) instead.
 
 ### Changed
 
