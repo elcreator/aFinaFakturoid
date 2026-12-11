@@ -131,7 +131,26 @@ it('registers the console commands on boot', function () {
         \Elcreator\aFinaFakturoid\Console\AdvancesCommand::class,
         \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand::class,
         \Elcreator\aFinaFakturoid\Console\RefundCommand::class,
+        \Elcreator\aFinaFakturoid\Console\ReviewsCommand::class,
     ]);
+});
+
+it('registers the review queue as aFina\'s review source `fakturoid`, built only when aFina lists its sources', function () {
+    $provider = new class ($this->app) extends aFinaFakturoidServiceProvider {
+        public function commands($commands)
+        {
+        }
+    };
+    $this->app->singleton(\Elcreator\aFina\Review\ReviewSources::class);
+
+    $provider->register();
+    $provider->boot();
+    $built = $this->app->resolved(\Elcreator\aFinaFakturoid\Review\ReviewQueue::class);
+    $source = $this->app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('fakturoid');
+
+    expect($source)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Review\FakturoidReviewSource::class)
+        ->and($built)->toBeFalse()
+        ->and($source->label())->toBe('aFinaFakturoid::global.reviews_label');
 });
 
 it('schedules the poll tick every minute and the advances pass every hour, once per schedule', function () {

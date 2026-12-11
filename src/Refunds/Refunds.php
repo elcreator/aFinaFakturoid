@@ -47,6 +47,9 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  */
 final class Refunds
 {
+    /** The detail of a duplicate review whose resolving corrects the refund ("both are real"). */
+    public const ON_RESOLVE_CORRECT = 'correct';
+
     /** @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments; null: too many to read */
     public function __construct(
         private readonly OrderReader $orders,
@@ -97,6 +100,11 @@ final class Refunds
             throw $this->duplicate($connection, $refund, $shop, $row);
         }
 
+        // A person resolved this refund's duplicate review as "both are real" (ReviewActions): it is corrected under its own key.
+        if ($foreign !== null && ($row->decision ?? null) === RefundLog::BOTH_REAL) {
+            $foreign = null;
+        }
+
         // A person closed this refund's duplicate review (by hand in Fakturoid, or not at all): a replay follows them and sends nothing.
         if ($foreign !== null && $this->duplicateClosed($row)) {
             return ['skipped' => 'duplicate_resolved', 'order_local_id' => $refund->orderLocalId, 'review_id' => $row->review_id === null ? null : (int) $row->review_id];
@@ -109,7 +117,12 @@ final class Refunds
 
             $receipt = $this->correct($connection, $refund, $shop, $client);
         } catch (ReviewRequired $e) {
-            $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e);
+            $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e, $e === $foreign);
+
+            // The delivery parks on the duplicate review: resolving it ("both are real") wakes it to correct, dismissing it to skip.
+            if ($e === $foreign) {
+                throw new WaitingFor(WaitingFor::AWAITING_REVIEW, $e->getMessage() . " Waiting for review item {$e->reviewId}.", [ReviewQueue::subject($e->reviewId)]);
+            }
 
             throw $e;
         }
@@ -141,14 +154,15 @@ final class Refunds
      * Raises the refund's own review item, keyed by its row (not the order): two refunds of one order are closed apart,
      * and RefundDeadlines resolves a refund only once its linked item is closed. A replay keeps the item already linked.
      */
-    private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e): int
+    private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e, bool $decidable = false): int
     {
         // One transaction: a stop between the item and the row's link leaves neither, and the replay raises it again.
-        return $this->log->transaction(function ($db) use ($connection, $row, $refund, $e): int {
+        return $this->log->transaction(function ($db) use ($connection, $row, $refund, $e, $decidable): int {
             $linked = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+            // `on_resolve`: a delivery waits for the item, so resolving it may correct the refund (ReviewActions).
             $id = $linked !== null && $linked->isOpen() && $linked->code === $e->errorCode ? $linked->id
                 : $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, RefundLog::subjectKey($row),
-                    $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef])->id;
+                    $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef] + ($decidable ? ['on_resolve' => self::ON_RESOLVE_CORRECT] : []))->id;
             $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id], $db);
 
             return $id;

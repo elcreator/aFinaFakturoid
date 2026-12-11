@@ -1157,7 +1157,7 @@ function fakturoidHandleRefund(object $t, Refund $refund): array|string
 {
     try {
         return $t->s['refunds']->handle($t->s['connection'], $refund, $t->s['client']);
-    } catch (ReviewRequired $e) {
+    } catch (ReviewRequired|\Elcreator\aFinaFakturoid\Exceptions\WaitingFor $e) {
         return $e->errorCode;
     }
 }
@@ -1219,10 +1219,15 @@ it('reviews a refund whose old or own ref another refund holds, touching neither
     $again = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-x'));
     $own = DB::table('fakturoid_refunds')->where('split', true)->first();
 
-    expect($splitAfter)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
-        ->and($again)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+    $items = ($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_REFUND);
+
+    // The delivery parks on the refund's own review item, which a person resolves (both real) or dismisses (a duplicate).
+    expect($splitAfter)->toBe(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW)
+        ->and($again)->toBe(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW)
         ->and(count($this->fake->writes()))->toBe($writes)
         ->and([$own->fact_ref, $own->status, $own->review_code])->toBe(['rf-x/shop/1001', 'review', ReviewRequired::POSSIBLE_DUPLICATE_REFUND])
+        ->and($items)->toHaveCount(1)
+        ->and([$items[0]->id, $items[0]->subjectKey, $items[0]->details['on_resolve']])->toBe([(int) $own->review_id, 'fakturoid_refund:' . $own->id, 'correct'])
         ->and(DB::table('fakturoid_refunds')->where('fact_ref', 'rf-x:shop:1001')->value('status'))->toBe('corrected');
 });
 
@@ -1284,7 +1289,8 @@ it('tells refunds apart by their whole refund id, not its first 64 characters', 
     $split = fakturoidHandleRefund($this, Refund::fromEvent(fakturoidRefunded(['factId' => $fact, 'refundId' => $fact, 'amount' => 3000,
         'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]))[0]);
 
-    expect($split)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+    expect($split)->toBe(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW)
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_REFUND))->toHaveCount(1)
         ->and(count($this->fake->writes()))->toBe($writes)
         ->and(DB::table('fakturoid_refunds')->where('split', false)->value('refund_id'))->toBe(hash('sha256', $fact . ':shop:1001'));
 });
@@ -1297,4 +1303,157 @@ it('keeps the whole refund id for comparing, hashing it before any truncation', 
 
     expect(RefundLog::holds($row, $a))->toBeTrue()
         ->and(RefundLog::holds($row, $b))->toBeFalse();
+});
+
+// ---- Closing a duplicate refund's review (FK11) --------------------------------------------------------------
+
+/** Order 1001's part of split refund `rf-d` meets the row of single-order fact `rf-d:shop:1001` (order 1002): its own review. */
+function fakturoidDuplicateRefund(object $t): object
+{
+    fakturoidTwoPaid($t);
+    fakturoidHandleRefund($t, fakturoidSingleRefund('rf-d:shop:1001'));
+    fakturoidHandleRefund($t, fakturoidSplitRefund('rf-d'));
+
+    return DB::table('fakturoid_refunds')->where('split', true)->first();
+}
+
+function fakturoidActions(object $t): \Elcreator\aFinaFakturoid\Review\ReviewActions
+{
+    return new \Elcreator\aFinaFakturoid\Review\ReviewActions($t->s['reviews'], $t->s['refundLog']);
+}
+
+it('parks a delivered split refund on its duplicate review and corrects it once the review is resolved as both real', function () {
+    fakturoidTwoPaid($this);
+    $this->s['delivery']->refund($this->s['connection']->id(), fakturoidRefunded(['factId' => 'rf-p:shop:1001', 'amount' => 1000, 'orderId' => '1002']));
+    $split = fakturoidRefunded(['factId' => 'rf-p', 'amount' => 3000, 'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]);
+
+    $parked = $this->s['delivery']->refund($this->s['connection']->id(), $split);
+    $own = DB::table('fakturoid_refunds')->where('split', true)->first();
+    fakturoidActions($this)->resolve((int) $own->review_id, 'manager:7', 'two refunds');
+    $woken = $this->s['delivery']->refund($this->s['connection']->id(), $split);
+
+    expect($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(array_map(fn ($s) => $s->key(), $parked->wakeOn))->toContain(\Elcreator\aFina\Delivery\Subject::of(\Elcreator\aFinaFakturoid\Review\ReviewQueue::subject((int) $own->review_id))->key())
+        ->and(($this->corrections)())->toHaveCount(2)
+        ->and(DB::table('fakturoid_refunds')->where('split', true)->value('status'))->toBe('corrected')
+        ->and(($this->corrections)()[1]['custom_id'])->toEndWith(':correction-allocation:rf-p/shop/1001')
+        ->and($woken->kind)->not->toBe(DeliveryOutcome::PERMANENT);
+});
+
+it('corrects a refund resolved as both real under its own key, once, and keeps the person\'s name and reason', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $before = count(($this->corrections)());
+
+    $item = fakturoidActions($this)->resolve((int) $own->review_id, 'manager:7', 'two real refunds');
+    $marked = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+    // The hourly run between the close and the delivery's wake must not take the refund for resolved.
+    $this->s['refundDeadlines']->run();
+    $first = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $writes = count($this->fake->writes());
+    $again = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $after = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+
+    expect([$item->status, $item->resolvedBy, $item->reason])->toBe(['resolved', 'manager:7', 'two real refunds'])
+        ->and([$marked->status, $marked->decision])->toBe(['pending', 'both_real'])
+        ->and($first['correction_id'])->toBeInt()
+        ->and($again['correction_id'])->toBe($first['correction_id'])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount($before + 1)
+        ->and(($this->corrections)()[$before]['custom_id'])->toEndWith(':correction-allocation:rf-d/shop/1001')
+        ->and([$after->status, $after->decision, (int) $after->correction_id])->toBe(['corrected', 'both_real', $first['correction_id']])
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('issues no second correction when an order resolved as both real was corrected meanwhile: CORRECTION_EXISTS instead', function () {
+    $own = fakturoidDuplicateRefund($this);
+    // Order 1001 corrected by another refund (or a person) before the decision.
+    fakturoidHandleRefund($this, fakturoidSingleRefund('rf-other', '1001'));
+    $count = count(($this->corrections)());
+
+    fakturoidActions($this)->resolve((int) $own->review_id, 'console', 'both real');
+    $first = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $writes = count($this->fake->writes());
+    $again = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $row = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+
+    expect($first)->toBe(ReviewRequired::CORRECTION_EXISTS)
+        ->and($again)->toBe(ReviewRequired::CORRECTION_EXISTS)
+        ->and(count(($this->corrections)()))->toBe($count)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and([$row->status, $row->review_code])->toBe(['review', ReviewRequired::CORRECTION_EXISTS])
+        ->and(($this->reviews)(ReviewRequired::CORRECTION_EXISTS))->toHaveCount(1);
+});
+
+it('dismisses a duplicate refund\'s review as a duplicate: nothing is corrected and the refund takes the person\'s reason', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $before = count(($this->corrections)());
+
+    fakturoidActions($this)->dismiss((int) $own->review_id, 'manager:7', 'the same refund twice');
+    $replay = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $this->s['refundDeadlines']->run();
+    $row = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+
+    expect($replay)->toMatchArray(['skipped' => 'duplicate_resolved'])
+        ->and(count(($this->corrections)()))->toBe($before)
+        ->and([$row->status, $row->decision, $row->resolved_by, $row->resolution_reason])->toBe(['resolved', null, 'manager:7', 'the same refund twice']);
+});
+
+it('closes a duplicate refund\'s review from aFina\'s Reviews tab exactly as from the console', function (string $via) {
+    $own = fakturoidDuplicateRefund($this);
+    $source = new \Elcreator\aFinaFakturoid\Review\FakturoidReviewSource(fn () => $this->s['reviews'], fn () => fakturoidActions($this));
+
+    if ($via === 'tab') {
+        $source->resolve((string) $own->review_id, 'console', 'both real');
+    } else {
+        [$code] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), ['--resolve' => (string) $own->review_id, '--both-real' => true, '--reason' => 'both real'],
+            $this->s['reviews'], fakturoidActions($this));
+        expect($code)->toBe(0);
+    }
+
+    $item = $this->s['reviews']->find((int) $own->review_id);
+    $row = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+    $receipt = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+
+    expect([$item->status, $item->resolvedBy, $item->reason, $row->status, $row->decision])->toBe(['resolved', 'console', 'both real', 'pending', 'both_real'])
+        ->and($receipt['correction_id'])->toBeInt();
+})->with(['tab', 'console']);
+
+it('refuses to resolve a duplicate review as both real when the refund has no correction key of its own', function () {
+    fakturoidTwoPaid($this);
+    // The reverse: single-order fact `rf-y:shop:1001` meets the row 0.1.13 kept for split refund `rf-y`; its review is on the order.
+    fakturoidHandleRefund($this, fakturoidSplitRefund('rf-y')->legacy());
+    try {
+        fakturoidHandleRefund($this, fakturoidSingleRefund('rf-y:shop:1001'));
+    } catch (\Throwable) {
+    }
+    $e = new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_REFUND, 'x', 'order:shop:1001', ['fact_ref' => 'rf-y:shop:1001']);
+    $item = $this->s['reviews']->raiseFor($e, $this->s['connection']);
+    $writes = count($this->fake->writes());
+
+    expect(fn () => fakturoidActions($this)->resolve($item->id, 'manager:7', 'both real'))->toThrow(\Elcreator\aFina\Review\ReviewException::class, 'dismiss')
+        ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue()
+        ->and(count($this->fake->writes()))->toBe($writes);
+
+    fakturoidActions($this)->dismiss($item->id, 'manager:7', 'corrected by hand');
+    expect($this->s['reviews']->find($item->id)->status)->toBe('dismissed');
+});
+
+it('takes an explicit --both-real in the console and refuses closed items and empty reasons', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), $input, $this->s['reviews'], fakturoidActions($this));
+    $other = $this->s['reviews']->raise($this->s['connection']->id(), 'live', 'PDF_NOT_READY', 'order:shop:1002');
+
+    [$noFlag, $noFlagOut] = $run(['--resolve' => (string) $own->review_id, '--reason' => 'x']);
+    [$misplaced] = $run(['--resolve' => (string) $other->id, '--both-real' => true, '--reason' => 'x']);
+    [$noReason] = $run(['--dismiss' => (string) $other->id]);
+    [$list, $listOut] = $run([]);
+    [$closed] = $run(['--resolve' => (string) $other->id, '--reason' => 'downloaded']);
+    [$twice, $twiceOut] = $run(['--resolve' => (string) $other->id, '--reason' => 'again']);
+
+    expect([$noFlag, $misplaced, $noReason, $list, $closed, $twice])->toBe([1, 1, 1, 0, 0, 1])
+        ->and($noFlagOut)->toContain('--both-real')
+        ->and($listOut)->toContain('POSSIBLE_DUPLICATE_REFUND')->toContain('PDF_NOT_READY')
+        ->and($twiceOut)->toContain('not open')
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('status'))->toBe('review')
+        ->and($this->s['reviews']->find((int) $own->review_id)->isOpen())->toBeTrue();
 });

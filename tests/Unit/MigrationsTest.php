@@ -56,6 +56,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100015_add_fakturoid_payment_intents_event_id.php',
         '2026_12_08_100016_add_fakturoid_refunds_split.php',
         '2026_12_10_200001_unlink_fakturoid_refunds_ambiguous_reviews.php',
+        '2026_12_11_100001_add_fakturoid_refunds_decision.php',
     ]);
 
     ($this->migration)()->up();
@@ -493,4 +494,22 @@ it('removes the links the first backfill made where they were not unambiguous, a
 
     expect($links)->toBe([$good => $goodItem, $sameSecond => null, $earlier => null, $laterRow => null, $contested => null, $ownRow => $ownItem,
         $corrected => $total, $alone => $aloneItem]);
+});
+
+it('adds and drops fakturoid_refunds.decision, idempotently', function () {
+    $decision = fn () => require fakturoidPath('database/migrations/2026_12_11_100001_add_fakturoid_refunds_decision.php');
+
+    foreach (fakturoidMigrations() as $file) {
+        (require $file)->up();
+    }
+
+    $decision()->up();
+    $has = \Illuminate\Support\Facades\Schema::hasColumn('fakturoid_refunds', 'decision');
+    $decision()->down();
+    $decision()->down();
+    $dropped = !\Illuminate\Support\Facades\Schema::hasColumn('fakturoid_refunds', 'decision');
+    $decision()->up();
+
+    expect($has)->toBeTrue()->and($dropped)->toBeTrue()
+        ->and(\Illuminate\Support\Facades\Schema::hasColumn('fakturoid_refunds', 'decision'))->toBeTrue();
 });

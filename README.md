@@ -23,10 +23,11 @@ order ports, money through aFina Finance, connections, mappings, operations and 
 - [Proformas](docs/invoicing.md#proformas) and [bank transfers and advances](docs/invoicing.md#bank-transfers-and-advances).
 - [Refunds and cancellations](docs/invoicing.md#refunds-and-cancellations).
 - [Inbound webhooks and polling](docs/webhooks.md).
+- [Operator reviews](docs/connection.md#operator-reviews): what needs a person, in aFina's Reviews tab and `fakturoid:reviews`.
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.7 or later (its OAuth connect is used).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.19 or later (its OAuth connect and Reviews tab are used).
 - A Fakturoid account and your own OAuth 2 app (integration) in it.
 
 ## Install

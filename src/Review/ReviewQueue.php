@@ -164,6 +164,27 @@ final class ReviewQueue
             ->get()->map(static fn (object $row) => self::hydrate($row))->all();
     }
 
+    /**
+     * Open items of all connections oldest first, `$limit` after the first `$offset` (the operator's inbox pages).
+     *
+     * @return list<ReviewItem>
+     */
+    public function openPage(int $offset, int $limit, ?string $code = null): array
+    {
+        return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)
+            ->when($code !== null, static fn ($q) => $q->where('code', $code))
+            ->orderBy('id')->offset(max(0, $offset))->limit(max(1, min(500, $limit)))
+            ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /** Open items of all connections, only those raised at or after `$since` when given. */
+    public function openCount(?\DateTimeInterface $since = null): int
+    {
+        return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)
+            ->when($since !== null, static fn ($q) => $q->where('created_at', '>=', Carbon::instance($since)->setTimezone(Carbon::now()->getTimezone())->format('Y-m-d H:i:s')))
+            ->count();
+    }
+
     /** @return list<ReviewItem> open items about one subject, such as an order */
     public function openFor(string $connectionId, string $subjectKey): array
     {
