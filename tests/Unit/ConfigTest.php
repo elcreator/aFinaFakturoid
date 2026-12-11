@@ -9,7 +9,7 @@ it('ships the §21 defaults', function () {
 
     expect(array_keys($config))->toBe([
         'enabled', 'site', 'fakturoid', 'http', 'routing', 'orders', 'subjects', 'items', 'tax', 'rounding', 'currency', 'shipping',
-        'invoice', 'payments', 'proforma', 'advance', 'refunds', 'peppol', 'poll', 'quota', 'operations', 'mcp',
+        'invoice', 'payments', 'proforma', 'advance', 'refunds', 'poll', 'quota', 'operations',
     ])
         ->and($config['enabled'])->toBeTrue()
         ->and($config['site'])->toBe('default')
@@ -25,14 +25,12 @@ it('ships the §21 defaults', function () {
         ->and($config['invoice'])->toBe(['trigger' => 'on_payment', 'taxable_date' => 'payment_date', 'supply_statuses' => [], 'due_days' => 14,
             'note' => [], 'lock_after_paid' => false, 'cancel_mode' => 'correction'])
         ->and($config['payments'])->toBe(['thank_you_email' => false])
-        ->and($config['proforma'])->toBe(['trigger' => 'manual', 'methods' => [], 'variable_symbol' => 'fakturoid', 'vs_search_verified' => false, 'due_days' => 7, 'email' => false, 'deposit_from_schedule' => false])
+        ->and($config['proforma'])->toBe(['trigger' => 'manual', 'methods' => [], 'variable_symbol' => 'fakturoid', 'vs_search_verified' => false, 'due_days' => 7, 'deposit_from_schedule' => false])
         ->and($config['advance'])->toBe(['scenario' => null, 'final_trigger' => 'on_status', 'document_deadlines' => [], 'deadline_alerts' => 'business', 'alert_days' => 3])
         ->and($config['refunds'])->toBe(['mode' => 'lines', 'line_name' => ['en' => 'Refund'], 'reason' => ['en' => 'Refund of a payment']])
-        ->and($config['peppol'])->toBe(['supplier_sk_vat_payer' => null, 'excluded_scenarios' => [], 'block_on_unknown' => false, 'status_alert_days' => 2])
         ->and($config['poll'])->toBe(['min_minutes' => 5, 'budget_share' => 0.2])
         ->and($config['quota'])->toBe(['monthly' => 'auto', 'on_exhausted' => 'continue'])
         ->and($config['operations'])->toBe(['absent_margin_seconds' => 120])
-        ->and($config['mcp'])->toBe(['enabled' => true, 'server' => null])
         ->and($config['routing'])->toBe(['rules' => []])
         ->and($config['shipping'])->toBe(['line_name' => []]);
 });

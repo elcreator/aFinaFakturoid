@@ -64,6 +64,7 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Inbound\DocumentStates;
 use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
+use Elcreator\aFinaFakturoid\Inbound\InvoiceLocker;
 use Elcreator\aFinaFakturoid\Inbound\FollowupJob;
 use Elcreator\aFinaFakturoid\Inbound\InboundJob;
 use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
@@ -278,6 +279,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(InboundTargets::class),
             $app->make(DocumentSync::class),
             $app->make(CaptureRecorder::class),
+            new InvoiceLocker($app->make(OperationRunner::class), $app->make(Settings::class)),
         ));
         $this->app->singleton(Poller::class, static fn ($app) => new Poller(
             $app->make(FakturoidClients::class),

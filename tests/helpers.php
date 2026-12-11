@@ -768,7 +768,8 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations']);
-    $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures']);
+    $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
+        new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
         $s['inboundQueue'], $s['settings'], $s['clock']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::TYPE, $s['taxdocJob']);

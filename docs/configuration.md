@@ -100,7 +100,7 @@ See [Routing](routing-and-mappings.md#routing) and [Customers](routing-and-mappi
 | `orders.cancel_reason` | map language to text, `['en' => 'Order cancelled']` | yes | Reason on the full correction of a cancelled order, per invoice language |
 | `subjects.mode` | `per_customer` (default), `catch_all` | yes | One Fakturoid contact per buyer, or one for all private buyers |
 | `subjects.catch_all_subject_id` | int or `null` | yes | The contact used in `catch_all` mode |
-| `subjects.update` | text, `never` | yes | Reserved. No code reads it yet; the package never changes an existing contact |
+| `subjects.update` | text, `never` | yes | `never` never changes a contact that exists; `on_change` patches the linked contact when the buyer's data of an order differs from what was sent before (once per distinct data; data that goes back to an earlier version is not sent again). A failed update never stops an invoice |
 | `subjects.ares` | text, `inherit` | yes | Sent as the contact's `setting_update_from_ares` |
 | `subjects.country_map` | map, `[]` | yes | Maps a country stored as free text to a country code |
 
@@ -134,7 +134,7 @@ See [Issuing invoices and payments](invoicing.md#issuing-invoices-and-payments).
 | `invoice.supply_statuses` | list of status codes, `[]` | yes | For `on_status`: statuses that issue the invoice |
 | `invoice.due_days` | int, `14` | yes | Days until due |
 | `invoice.note` | map language to text, `[]` | yes | Note printed on the invoice |
-| `invoice.lock_after_paid` | bool, `false` | yes | Reserved. No code reads it yet |
+| `invoice.lock_after_paid` | bool, `false` | yes | Lock the invoice in Fakturoid (`fire.json?event=lock`) once it is paid in full; a locked invoice takes no more cancel. Not for proformas |
 | `invoice.cancel_mode` | `correction` (default), `review` | yes | What happens to a cancelled order's unpaid invoice of a VAT payer |
 | `payments.thank_you_email` | bool, `false` | yes | Sent as `send_thank_you_email` on a payment |
 
@@ -149,7 +149,6 @@ See [Proformas](invoicing.md#proformas) and [Bank transfers and advances](invoic
 | `proforma.variable_symbol` | `fakturoid` (default), `order` | yes | The number Fakturoid gives, or the order number when it is 1 to 10 digits |
 | `proforma.vs_search_verified` | bool, `false` | yes | `order` needs `true`; until then order-mode proformas are refused |
 | `proforma.due_days` | int, `7` | yes | Days until due |
-| `proforma.email` | bool, `false` | yes | Reserved. No code reads it yet |
 | `proforma.deposit_from_schedule` | bool, `false` | yes | Use a deposit in the order's payment schedule |
 | `advance.scenario` | `final_on_payment`, `tax_document`, `manual` or `null` | yes | `null` picks by VAT status and account country; the accountant confirms it |
 | `advance.final_trigger` | text, `on_status` | yes | When the final invoice is issued |
@@ -177,9 +176,5 @@ See [Plans and quotas](connection.md#plans-and-quotas) and [Inbound](webhooks.md
 | `poll.budget_share` | float, `0.2` | yes | Share of the remaining monthly requests that polling may spend |
 | `quota.monthly` | `auto` (default) or a number | yes | The monthly request limit; `auto` reads the account's limit |
 | `quota.on_exhausted` | `continue` (default), `defer` | yes | What happens at 100 % of the quota |
-| `peppol.supplier_sk_vat_payer` | bool or `null` | yes | Reserved. No code reads the `peppol` settings yet |
-| `peppol.excluded_scenarios` | list, `[]` | yes | Reserved, as above |
-| `peppol.block_on_unknown` | bool, `false` | yes | Reserved, as above |
-| `peppol.status_alert_days` | int, `2` | yes | Reserved, as above |
-| `mcp.enabled` | bool, `true` | yes | Reserved. No code reads the `mcp` settings yet |
-| `mcp.server` | text or `null` | yes | Reserved, as above |
+
+Peppol sending through Fakturoid is set in the Fakturoid account; the package has no Peppol settings and does not see it.

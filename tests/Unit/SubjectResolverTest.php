@@ -377,3 +377,37 @@ it('leaves a refused create pending, reports the refusal, and creates with the s
         ->and($match->via)->toBe(SubjectMatch::CREATED)
         ->and(($this->created)())->toHaveCount(1);
 });
+
+it('leaves the linked contact alone by default', function () {
+    $first = ($this->resolve)();
+    ($this->resolve)(['localId' => '1002', 'customer' => fakturoidCustomer(['email' => 'new@example.test'])]);
+
+    expect($this->fake->record('subjects', $first->subjectId)['email'])->toBe('jana@example.test')
+        ->and($this->fake->calls('PATCH'))->toHaveCount(0);
+});
+
+it('patches the linked contact once per changed buyer data when subjects.update is on_change', function () {
+    ($this->setUp)(['subjects' => ['update' => 'on_change']]);
+    $first = ($this->resolve)();
+    ($this->resolve)(['localId' => '1002']);
+
+    expect($this->fake->calls('PATCH'))->toHaveCount(1); // the first order's data, sent once
+
+    $this->fake->clearJournal();
+    $changed = ['customer' => fakturoidCustomer(['email' => 'new@example.test'])];
+    ($this->resolve)(['localId' => '1003'] + $changed);
+    ($this->resolve)(['localId' => '1004'] + $changed);
+
+    expect($this->fake->record('subjects', $first->subjectId)['email'])->toBe('new@example.test')
+        ->and($this->fake->calls('PATCH'))->toHaveCount(1);
+});
+
+it('does not stop the order when the contact update is refused', function () {
+    ($this->setUp)(['subjects' => ['update' => 'on_change']]);
+    $first = ($this->resolve)();
+    $this->fake->inject(Fault::rateLimited(40), 'PATCH', "accounts/demo-shop/subjects/{$first->subjectId}.json");
+    $second = ($this->resolve)(['localId' => '1002', 'customer' => fakturoidCustomer(['email' => 'new@example.test'])]);
+
+    expect($second->subjectId)->toBe($first->subjectId)
+        ->and($this->fake->record('subjects', $first->subjectId)['email'])->toBe('jana@example.test');
+});

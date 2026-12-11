@@ -74,6 +74,10 @@ final class SubjectResolver
         $stored = $this->references->find($local);
 
         if ($stored !== null) {
+            if ($this->settings->get($connection, 'subjects.update', 'never') === 'on_change') {
+                $this->update($connection, $order, $client, (int) $stored->externalId, $customId);
+            }
+
             return new SubjectMatch((int) $stored->externalId, SubjectMatch::REFERENCE, $customId);
         }
 
@@ -315,6 +319,57 @@ final class SubjectResolver
         }
 
         throw new InDoubt('Whether Fakturoid created the contact is not known yet; it is looked up by custom_id before anything is sent again.');
+    }
+
+    /**
+     * `subject.update` (spec §7.3, `subjects.update = on_change`): patches the linked contact with the buyer's data of
+     * this order. The operation key carries the hash of that data, so the same data is sent once. Best effort: the
+     * document carries the buyer's data itself (`client_*`), so a refused or lost update never stops an invoice, and
+     * the next order sends it again. Data that goes back to what an earlier update already sent is not sent again.
+     */
+    private function update(Connection $connection, OrderSnapshot $order, FakturoidClient $client, int $subjectId, string $customId): void
+    {
+        $body = $this->payload($connection, $order, $customId);
+        unset($body['custom_id'], $body['type']);
+        ksort($body);
+        $hash = substr(hash('sha256', json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: ''), 0, 32);
+
+        try {
+            $this->runner->run(
+                new OperationRequest(
+                    idempotencyKey: 'afinafakturoid/' . $connection->id() . '/subject.update/' . $subjectId . '/' . $hash,
+                    class: OperationClass::NORMAL_WRITE,
+                    body: ['subject_id' => $subjectId, 'hash' => $hash],
+                    scope: self::SCOPE,
+                    connectionId: $connection->id(),
+                    environment: $connection->environment(),
+                    accountKey: $connection->accountKey(),
+                    target: 'subject:' . $subjectId,
+                    recovery: RecoveryStrategy::QUERY,
+                ),
+                static function () use ($client, $subjectId, $body): array {
+                    try {
+                        $client->patch("subjects/{$subjectId}.json", $body);
+                    } catch (Transient $e) {
+                        if ($e->sent) {
+                            throw $e;
+                        }
+
+                        throw new OperationNotSentException($e->getMessage());
+                    } catch (InDoubt $e) {
+                        throw $e;
+                    } catch (FakturoidException $e) {
+                        throw new OperationNotSentException($e->getMessage());
+                    }
+
+                    return ['id' => $subjectId];
+                },
+                // A patch applies the same way twice: after a lost answer it is safe to send again.
+                static fn (OperationContext $context): Recovery => Recovery::absent(),
+            );
+        } catch (FakturoidException) {
+            // Left for the next order; see above.
+        }
     }
 
     /** Absent only when the search is empty and the last send is older than the HTTP timeout plus the margin (§18.2). */

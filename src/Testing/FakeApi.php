@@ -48,6 +48,7 @@ final class FakeApi
             ->route('GET', '/accounts/{slug}/subjects/search.json', $this->searchSubjects(...))
             ->route('POST', '/accounts/{slug}/subjects.json', $this->createSubject(...))
             ->route('GET', '/accounts/{slug}/subjects/{id}.json', fn (FakeRequest $r) => FakeResponse::json(200, $this->subject($r)))
+            ->route('PATCH', '/accounts/{slug}/subjects/{id}.json', $this->updateSubject(...))
             ->route('GET', '/accounts/{slug}/inventory_items.json', $this->inventoryItems(...))
             ->route('GET', '/accounts/{slug}/inventory_items/{id}.json', $this->inventoryItem(...))
             ->route('GET', '/accounts/{slug}/invoices.json', $this->invoices(...))
@@ -256,6 +257,17 @@ final class FakeApi
         $this->fake->state()->accounts[$slug]['subjects'][(string) $id] = $subject;
 
         return FakeResponse::json(201, $subject);
+    }
+
+    private function updateSubject(FakeRequest $request): FakeResponse
+    {
+        $subject = $this->subject($request);
+        $fields = ['name', 'full_name', 'email', 'phone', 'street', 'city', 'zip', 'country', 'registration_no', 'vat_no', 'local_vat_no', 'setting_update_from_ares', 'language'];
+        $subject = array_replace($subject, array_intersect_key($request->input(), array_flip($fields)));
+        $subject['updated_at'] = $this->timestamp();
+        $this->fake->state()->accounts[$request->params['slug']]['subjects'][$request->params['id']] = $subject;
+
+        return FakeResponse::json(200, $subject);
     }
 
     /** @return array<string, mixed> */
