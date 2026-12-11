@@ -24,7 +24,7 @@ package that are not listed here will be covered by a later backfill.
 - **Checked:** 2026-12-08
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235
 - **Used in:** `Advances::statusFor()` (`not_required` for a non-payer), `Advances::alerts()`,
-  `advance.deadline_alerts` (config), `Buyer::isBusiness()`, README "Tax documents" and "Deadlines"
+  `advance.deadline_alerts` (config), `Buyer::isBusiness()`, docs/invoicing.md "Tax documents" and "Deadlines"
 
 ### LB-CZ-VAT-28-8: deadline of a tax document for a received payment
 
@@ -40,7 +40,7 @@ package that are not listed here will be covered by a later backfill.
 - **Source:** https://e-sbirka.gov.cz/sb/2004/235
 - **Used in:** `Advances::DEADLINES['CZ']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
   `advance.document_deadlines` (config), `AdvanceDeadlines` (DUE and OVERDUE alerts, no retry after the deadline),
-  `TaxDocumentJob` (never issues after the deadline), `fakturoid:advances --issue-late`, README "Tax documents" and
+  `TaxDocumentJob` (never issues after the deadline), `fakturoid:advances --issue-late`, docs/invoicing.md "Tax documents" and
   "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
 
 ### LB-CZ-VAT-20A-2: VAT on a payment received before the supply
@@ -269,7 +269,7 @@ package that are not listed here will be covered by a later backfill.
 - **Source:** https://www.slov-lex.sk/static/pdf/2004/222/ZZ_2004_222_20260101.pdf
 - **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
   `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
-  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
+  docs/invoicing.md "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
 
 ### LB-SK-VAT-85O-6: deadline in the transitional e-invoicing regime, 2027-01-01 to 2030-06-30
 
@@ -287,7 +287,7 @@ package that are not listed here will be covered by a later backfill.
 - **Source:** https://static.slov-lex.sk/static/SK/ZZ/2004/222/20270101.print.html
 - **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
   `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
-  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
+  docs/invoicing.md "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document)
 
 ### LB-SK-VAT-73-2030: 10-day deadline from 2030-07-01
 
@@ -303,7 +303,7 @@ package that are not listed here will be covered by a later backfill.
   https://static.slov-lex.sk/static/SK/ZZ/2025/385/20300701.print.html
 - **Used in:** `Advances::DEADLINES['SK']`, `Advances::dueOn()`, `Advances::deadline()`, `Advances::late()`,
   `advance.document_deadlines` (config), `AdvanceDeadlines`, `TaxDocumentJob`, `fakturoid:advances --issue-late`,
-  README "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document);
+  docs/invoicing.md "Tax documents" and "Deadlines", `docs/fakturoid-api-notes.md` (deadline of a tax document);
   `RefundDeadlines::DEADLINES['SK']` (corrections, month end + 10 days; the starting point is unverified)
 
 ### LB-SK-VAT-19-4: VAT on a payment received before the supply (information)
