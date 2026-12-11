@@ -1226,6 +1226,27 @@ it('reviews a refund whose old or own ref another refund holds, touching neither
         ->and(DB::table('fakturoid_refunds')->where('fact_ref', 'rf-x:shop:1001')->value('status'))->toBe('corrected');
 });
 
+it('follows a person who closed a split refund\'s duplicate review: a replay sends nothing and raises nothing again', function () {
+    fakturoidTwoPaid($this);
+
+    fakturoidHandleRefund($this, fakturoidSingleRefund('rf-r:shop:1001'));
+    fakturoidHandleRefund($this, fakturoidSplitRefund('rf-r'));
+    $own = DB::table('fakturoid_refunds')->where('split', true)->first();
+    $this->s['reviews']->resolve((int) $own->review_id, 'admin', 'corrected by hand');
+    $writes = count($this->fake->writes());
+    $closed = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-r'));
+    $this->s['refundDeadlines']->run();
+    $resolved = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-r'));
+    $after = DB::table('fakturoid_refunds')->where('split', true)->first();
+
+    expect($closed)->toMatchArray(['skipped' => 'duplicate_resolved', 'review_id' => (int) $own->review_id])
+        ->and($resolved)->toMatchArray(['skipped' => 'duplicate_resolved'])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and([$after->status, (int) $after->review_id])->toBe(['resolved', (int) $own->review_id])
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_REFUND))->toBe([]);
+});
+
 it('never lets a single-order fact `<fact>:<source>:<order>` take the row 0.1.13 kept for that order of a split refund', function () {
     fakturoidTwoPaid($this);
 

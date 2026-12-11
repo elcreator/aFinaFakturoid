@@ -97,6 +97,11 @@ final class Refunds
             throw $this->duplicate($connection, $refund, $shop, $row);
         }
 
+        // A person closed this refund's duplicate review (by hand in Fakturoid, or not at all): a replay follows them and sends nothing.
+        if ($foreign !== null && $this->duplicateClosed($row)) {
+            return ['skipped' => 'duplicate_resolved', 'order_local_id' => $refund->orderLocalId, 'review_id' => $row->review_id === null ? null : (int) $row->review_id];
+        }
+
         try {
             if ($foreign !== null) {
                 throw $foreign;
@@ -148,6 +153,17 @@ final class Refunds
 
             return $id;
         });
+    }
+
+    private function duplicateClosed(object $row): bool
+    {
+        if ($row->status === RefundLog::RESOLVED) {
+            return true;
+        }
+
+        $item = $row->status === RefundLog::REVIEW && $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+
+        return $item !== null && !$item->isOpen() && $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND;
     }
 
     private function duplicate(Connection $connection, Refund $refund, ?OrderSnapshot $shop, object $row): ReviewRequired
