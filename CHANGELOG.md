@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- `docs/configuration.md`: every package option in one place, with where it is set, its default and its precedence.
 - The review queue is aFina's review source `fakturoid` (aFina 0.1.19, now the minimum): open items appear in the
   Reviews tab, digest and health with their title and remedy, and are resolved or dismissed there with a reason.
   `fakturoid:reviews` lists them and closes one the same way (actor `console`).

@@ -45,6 +45,7 @@ composer require elcreator/afinafakturoid
 
 ## Documentation
 
+- [Configuration reference](docs/configuration.md): every option and where it is set
 - [Connection and plans](docs/connection.md)
 - [Routing, customers and mappings](docs/routing-and-mappings.md)
 - [Tax, invoices, proformas and advances](docs/invoicing.md)
