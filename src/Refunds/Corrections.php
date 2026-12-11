@@ -49,7 +49,8 @@ use Illuminate\Database\ConnectionInterface;
  *   may exist (checked again under the order's lock right before the POST), or Fakturoid's 422 on `correction_id` is
  *   the review CORRECTION_EXISTS, and nothing is issued;
  * - `correction.create` through InvoiceIssuer::create() as a financial write, adopted by its custom_id
- *   `…:correction:<fact>` (a cancelled order: `…:correction:cancel`);
+ *   `…:correction:<fact>` (a cancelled order: `…:correction:cancel`; one order of a refund of several:
+ *   `…:correction-allocation:<ref>`, keyed apart, as no fact id can spell it);
  * - the payload copies the invoice's subject, currency, rate, language and tax regime; it is issued today, made on
  *   the day of the corrective event (`taxable_fulfillment_due`, LB-CZ-VAT-42-3; a Slovak one keeps the original
  *   supply date, LB-SK-VAT-74-3C) and states its reason in `note` (LB-CZ-VAT-45-1), the operator's own when given;
@@ -82,9 +83,14 @@ final class Corrections
     ) {
     }
 
-    public static function operationKey(Connection $connection, OrderSnapshot $order, string $ref): string
+    /** `$split`: `$ref` is one order's of a refund of several orders (Refund::$split), keyed apart from any fact id. */
+    public static function operationKey(Connection $connection, OrderSnapshot $order, string $ref, bool $split = false): string
     {
-        $what = $ref === self::CANCEL ? 'cancel-order-' . rawurlencode($order->source) . '-' . rawurlencode($order->localId) : 'refund-' . $ref;
+        $what = match (true) {
+            $split => 'allocation-' . $ref,
+            $ref === self::CANCEL => 'cancel-order-' . rawurlencode($order->source) . '-' . rawurlencode($order->localId),
+            default => 'refund-' . $ref,
+        };
 
         return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/correction.create/' . $what);
     }
@@ -167,10 +173,10 @@ final class Corrections
      * @throws FakturoidException
      */
     public function issue(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, array $invoice, string $ref, array $lines, string $priceMode,
-        string $day, string $reasonKey, int $expectedMinor, FakturoidClient $client, ?string $reasonText = null): array
+        string $day, string $reasonKey, int $expectedMinor, FakturoidClient $client, ?string $reasonText = null, bool $split = false): array
     {
         $reasonText = $reasonText === null || trim($reasonText) === '' ? null : mb_substr(trim($reasonText), 0, 191);
-        $key = self::operationKey($connection, $order, $ref);
+        $key = self::operationKey($connection, $order, $ref, $split);
         $existing = $this->references->correction($connection, $order);
         $intent = $this->intents->find($connection->id(), $key);
 
@@ -182,7 +188,7 @@ final class Corrections
 
         if ($correction === null) {
             $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::CORRECTION, $key,
-                CustomIds::correction((string) $this->settings->get($connection, 'site', 'default'), $order, $ref), $ref === self::CANCEL ? 'cancel' : 'refund');
+                CustomIds::correction((string) $this->settings->get($connection, 'site', 'default'), $order, $ref, $split), $ref === self::CANCEL ? 'cancel' : 'refund');
             $lang = is_string($invoice['language'] ?? null) ? $invoice['language'] : null;
             $payload = array_filter([
                 'document_type' => InvoiceIssuer::CORRECTION,
@@ -271,12 +277,12 @@ final class Corrections
      *
      * @throws FakturoidException
      */
-    public function payRefund(Connection $connection, int $correctionId, string $day, string $factRef, FakturoidClient $client): ?int
+    public function payRefund(Connection $connection, int $correctionId, string $day, string $factRef, FakturoidClient $client, bool $split = false): ?int
     {
         $refused = null;
         $result = $this->runner->run(
             new OperationRequest(
-                idempotencyKey: InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/refund.payment/' . $correctionId . '/fact-' . $factRef),
+                idempotencyKey: InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/refund.payment/' . $correctionId . ($split ? '/split-' : '/fact-') . $factRef),
                 class: OperationClass::FINANCIAL_WRITE,
                 body: ['document_id' => $correctionId, 'fact_ref' => $factRef, 'paid_on' => $day],
                 scope: self::SCOPE_PAYMENT,

@@ -15,6 +15,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFina\References\ExternalReference;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
@@ -90,18 +91,27 @@ final class PaymentPoster
 
         // A payment 0.1.10 began under the old ref keeps it. An old ref two orders of the event shared is matched only
         // by its intent, whose key names this invoice; one of a single order also by its reference, as 0.1.10 did.
-        // A single-order fact `<fact>:<order>` stores the same ref, so a stored one counts only when this event wrote it.
+        // A single-order fact `<fact>:<order>` keys the same ref and intent, so what is found there counts only when
+        // it is proven this capture's (ownsLegacy); anything else is a person's decision, never a second payment.
         if ($stored === null && $capture->legacyRef !== null) {
             $old = $this->references->find($this->query($connection, $capture->legacyRef));
+            $oldIntent = $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef));
+            $old = $capture->legacyShared ? null : $old;
 
-            if (($old !== null && !$capture->legacyShared) || $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->legacyRef)) !== null) {
-                if ($old !== null && ($old->metadata['event_id'] ?? null) !== $capture->eventId) {
-                    throw new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT, "Payment {$old->externalId} of another event holds ref {$capture->legacyRef}, which 0.1.10 would have given this order of the payment; it is not posted to invoice {$invoice->number} until a person decides.",
-                        SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'legacy_ref' => $capture->legacyRef, 'payment_id' => $old->externalId, 'event_id' => $capture->eventId]);
+            if ($old !== null || $oldIntent !== null) {
+                if (!$this->ownsLegacy($capture, $old, $oldIntent)) {
+                    throw $this->foreignRef($order, $invoice, $capture, $capture->legacyRef, $old?->externalId ?? $oldIntent?->paymentId);
                 }
 
                 $capture = $capture->legacy();
                 $stored = $old;
+            }
+        } elseif ($capture->spellsLegacy()) {
+            // The reverse: a single-order fact `<fact>:<order>` meets what 0.1.10 keyed for an order of split `<fact>`.
+            $intent = $this->intents->find($connection->id(), $this->operationKey($connection, $invoice->id, $capture->factRef));
+
+            if (($stored !== null || $intent !== null) && !$this->ownsLegacy($capture, $stored, $intent)) {
+                throw $this->foreignRef($order, $invoice, $capture, $capture->factRef, $stored?->externalId ?? $intent?->paymentId);
             }
         }
 
@@ -112,7 +122,7 @@ final class PaymentPoster
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
         $amount = $capture->money->amount_minor;
         $key = $this->operationKey($connection, $invoice->id, $capture->factRef, $capture->split);
-        $intent = $this->intents->claim($connection, $invoice->id, $amount, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key);
+        $intent = $this->intents->claim($connection, $invoice->id, $amount, $remaining, $capture->financePaymentId, $currency, $paidOn, $capture->factRef, $key, $capture->eventId);
 
         if ($intent === null || $intent->status === PaymentIntents::VOID) {
             return ['payment_id' => null, 'adopted' => false, 'skipped' => 'refunded'];
@@ -292,6 +302,29 @@ final class PaymentPoster
     private function operationKey(Connection $connection, int $invoiceId, string $factRef, bool $split = false): string
     {
         return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/payment.create/' . $invoiceId . ($split ? '/split-' : '/fact-') . $factRef);
+    }
+
+    /**
+     * Whether what is stored under a key another fact can spell (a 0.1.10 ref `<fact>:<order>` and its intent on
+     * this invoice) is this capture's. Proof is the event that wrote it, or the capture's Finance payment on the
+     * intent: Finance mints fact ids as uuids, so a fact `<uuid>:<order>` of that payment is never another capture.
+     * The reference and the intent, when both are there, must agree on the payment.
+     */
+    private function ownsLegacy(Capture $capture, ?ExternalReference $ref, ?PaymentIntent $intent): bool
+    {
+        $byEvent = $ref !== null && ($ref->metadata['event_id'] ?? null) === $capture->eventId;
+        $finance = $intent !== null && $intent->financePaymentId !== null && $intent->financePaymentId === $capture->financePaymentId;
+        $agree = $ref === null || $intent?->paymentId === null || $intent->paymentId === (int) $ref->externalId;
+        $refOwn = $ref === null || $byEvent || ($finance && $intent->paymentId === (int) $ref->externalId);
+        $intentOwn = $intent === null || $intent->eventId === $capture->eventId || $finance || ($byEvent && $intent->paymentId !== null);
+
+        return $refOwn && $intentOwn && $agree;
+    }
+
+    private function foreignRef(OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, string $ref, string|int|null $paymentId): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT, "A payment of another event may hold ref {$ref}, which 0.1.10 also gave an order of a payment of several orders; nothing is posted to invoice {$invoice->number} until a person decides.",
+            SubjectResolver::orderKey($order), array_filter(['invoice_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'legacy_ref' => $ref, 'payment_id' => $paymentId, 'event_id' => $capture->eventId], static fn ($v) => $v !== null));
     }
 
     /** @return array{payment_id: int, adopted: bool} */

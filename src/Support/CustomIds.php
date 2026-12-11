@@ -35,11 +35,13 @@ final class CustomIds
 
     /**
      * `evo:<site>:<source>:order:<localId>:correction:<ref>`, the custom_id of a correction of the order's invoice (FK09):
-     * `<ref>` is the refund's fact, or `cancel` for the correction of a cancelled order.
+     * `<ref>` is the refund's fact, or `cancel` for the correction of a cancelled order; one order of a refund of
+     * several is `…:correction-allocation:<ref>`.
      */
-    public static function correction(string $site, OrderSnapshot $order, string $ref): string
+    /** `$split`: one order's ref of a refund of several orders, apart from any fact id. */
+    public static function correction(string $site, OrderSnapshot $order, string $ref, bool $split = false): string
     {
-        return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}:correction:{$ref}");
+        return self::bounded("evo:{$site}:{$order->source}:order:{$order->localId}:correction" . ($split ? '-allocation' : '') . ":{$ref}");
     }
 
     /**

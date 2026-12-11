@@ -25,6 +25,8 @@ final class ReviewRequired extends FakturoidException
     public const PAYMENT_REMOVED = 'PAYMENT_REMOVED';
     public const PAYMENT_CHANGED = 'PAYMENT_CHANGED';
     public const POSSIBLE_DUPLICATE_PAYMENT = 'POSSIBLE_DUPLICATE_PAYMENT';
+    /** A refund's ref is held by another refund's row (a ref of 0.1.13 another fact spells). */
+    public const POSSIBLE_DUPLICATE_REFUND = 'POSSIBLE_DUPLICATE_REFUND';
     public const VS_COLLISION = 'VS_COLLISION';
     public const VS_CHECK_UNAVAILABLE = 'VS_CHECK_UNAVAILABLE';
     public const VS_MISMATCH = 'VS_MISMATCH';

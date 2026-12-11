@@ -67,9 +67,9 @@ final class PaymentIntents
      * captures never claim the same money. Null when nothing is left and no intent exists.
      */
     public function claim(Connection $connection, int $documentId, int $amountMinor, ?int $remaining, ?string $financePaymentId, string $currency,
-        string $paidOn, string $factRef, string $operationKey): ?PaymentIntent
+        string $paidOn, string $factRef, string $operationKey, ?string $eventId = null): ?PaymentIntent
     {
-        return $this->db()->transaction(function (ConnectionInterface $db) use ($connection, $documentId, $amountMinor, $remaining, $financePaymentId, $currency, $paidOn, $factRef, $operationKey): ?PaymentIntent {
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($connection, $documentId, $amountMinor, $remaining, $financePaymentId, $currency, $paidOn, $factRef, $operationKey, $eventId): ?PaymentIntent {
             $existing = $this->find($connection->id(), $operationKey);
 
             if ($existing !== null && ($existing->status !== self::FAILED || $existing->paymentId !== null)) {
@@ -98,9 +98,9 @@ final class PaymentIntents
             }
 
             $intent = $this->open($connection, $documentId, $amountMinor, $currency, $paidOn, $factRef, $operationKey);
-            $db->table(self::TABLE)->where('id', $intent->id)->update(['finance_payment_id' => $financePaymentId]);
+            $db->table(self::TABLE)->where('id', $intent->id)->update(['finance_payment_id' => $financePaymentId, 'event_id' => $eventId]);
 
-            return $intent;
+            return $this->find($connection->id(), $operationKey);
         });
     }
 

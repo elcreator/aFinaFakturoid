@@ -171,6 +171,15 @@ All notable changes to this package are recorded here. The format follows
   payment 0.1.10 posted under `<fact>:<order>` is found again on a retry and not posted twice, and never taken for
   another order's payment when a local id holds a colon. These refs are stored apart from single-order fact ids
   (reference type `payment_allocation`), so no fact id, whatever it holds, can be taken for one.
+- What sits under a 0.1.10 split ref `<fact>:<order>` (its reference, or its intent on the invoice) is taken as the
+  capture's only when its event, or the intent's aFina Finance payment, is the capture's: a split payment of Finance
+  replayed under another event id is met again instead of reviewed, and a single-order fact `<fact>:<order>` never
+  takes a split payment's (nor the reverse). Anything unproven is `POSSIBLE_DUPLICATE_PAYMENT`, never a second
+  payment. Payment intents keep their opening event (`fakturoid_payment_intents.event_id`).
+- A refund of several orders keys each order `<fact>/<source>/<order>` (both url-encoded), stored and keyed apart
+  from single-order refs (`fakturoid_refunds.split`); a refund handled under the 0.1.13 key `<fact>:<source>:<order>`
+  is met again under its row, and a row of another refund under either ref is the new review
+  `POSSIBLE_DUPLICATE_REFUND`.
 - The correction deadline of a refund under review is dropped only once a person closes its review item, not while
   the item is missing (the process stopped before raising it) or only an earlier refund's item of the order is closed:
   the refund's row keeps the id of the item it raised (`fakturoid_refunds.review_id`).

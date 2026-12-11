@@ -16,8 +16,10 @@ use Elcreator\aFinaFakturoid\Export\Capture;
  * The part of one `PaymentRefunded` that returns money of one order (spec §13.1), or a bank-transfer refund an
  * operator records (`fakturoid:refund`, until KR-17):
  *
- * - `factRef`: what the correction is keyed by: the refund's canonical fact id, else the event id; with the order's
- *   source and local id when the refund returns money of several orders;
+ * - `factRef`: what the correction is keyed by: the refund's canonical fact id, else the event id; with several orders
+ *   `<fact>/<source>/<order>` (both url-encoded), one per order, stored and keyed apart from single-order refs (`split`);
+ * - `legacyRef`: with several orders, the ref 0.1.11 to 0.1.13 keyed them by (`<fact>:<source>:<order>`), so a refund
+ *   handled then is met again instead of corrected twice;
  * - `refundId`: what the K44 correction links as its refund payment: the Finance refund uuid, else the fact;
  * - `refundedAt`: `refunded_at`, else the event's `occurred_at`; the day of the correction (LB-CZ-VAT-42-3);
  * - `lines`: the order lines the refund names, only when it refunds one order (Finance sends none yet);
@@ -37,7 +39,16 @@ final readonly class Refund
         public array $lines = [],
         public bool $manual = false,
         public ?string $reason = null,
+        public bool $split = false,
+        public ?string $legacyRef = null,
     ) {
+    }
+
+    /** The same refund keyed by its 0.1.13 ref, as a single-order one was. */
+    public function legacy(): self
+    {
+        return new self($this->commerceSource, $this->orderLocalId, $this->money, $this->provider, $this->refundedAt, $this->legacyRef ?? $this->factRef,
+            $this->refundId, $this->lines, $this->manual, $this->reason);
     }
 
     /**
@@ -86,9 +97,11 @@ final readonly class Refund
                 new Money($amount, $fact->currency),
                 $fact->provider,
                 \DateTimeImmutable::createFromInterface($refundedAt),
-                Capture::ref($count === 1 ? $factRef : $factRef . ':' . rawurlencode($allocation->commerceSource) . ':' . rawurlencode($allocation->orderLocalId)),
-                substr($refundId, 0, 191),
+                Capture::ref($count === 1 ? $factRef : $factRef . '/' . rawurlencode($allocation->commerceSource) . '/' . rawurlencode($allocation->orderLocalId)),
+                $refundId,
                 $count === 1 ? $fact->lines : [],
+                split: $count > 1,
+                legacyRef: $count === 1 ? null : Capture::ref($factRef . ':' . rawurlencode($allocation->commerceSource) . ':' . rawurlencode($allocation->orderLocalId)),
             );
         }
 

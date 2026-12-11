@@ -318,10 +318,17 @@ only by its members, and a view without `allocations`, or with an allocation mis
   and paid, one that fails for good gets a review on its own order (with the failure's code), and the event waits
   for the others; it fails only when none is left waiting.
   Each order's Fakturoid payment is keyed `<fact>/<order source>/<order id>` (both url-encoded); one posted by 0.1.10
-  under `<fact>:<order id>` is found again on a retry and not posted twice.
-  Known limit: when a payment of another event already holds `<fact>:<order id>` (a single-order fact with that
-  id), the order is not paid and gets the review `POSSIBLE_DUPLICATE_PAYMENT`; check both payments and enter the
-  order's payment in Fakturoid by hand.
+  under `<fact>:<order id>` is found again on a retry and not posted twice. A single-order fact can hold that very
+  id, so what is stored under `<fact>:<order id>` (the payment's reference, or its intent on the invoice) counts as
+  this order's only when the event that wrote it is this one, or when its intent names the same aFina Finance
+  payment (Finance's fact ids are uuids, never `<fact>:<order id>`); the same holds the other way, for a
+  single-order fact whose id holds a colon. Payment intents keep the event that opened them (`event_id`).
+  Known limits: what nothing proves this capture's is the review `POSSIBLE_DUPLICATE_PAYMENT` and nothing is posted:
+  a payment of another fact under that ref; a 0.1.10 payment of a provider other than Finance whose fact comes back
+  under another event id; an intent 0.1.10 left in flight (it kept no event) of such a payment; and a single-order
+  fact of such a provider whose id holds a colon, delivered again under another event id once anything of it is
+  stored. Check the payments on the invoice and enter the order's payment in Fakturoid by hand
+  if it is missing.
   The order's route is pinned to the connection before its first invoice is created; an invoice found without the
   pin pins it, and a pin to another connection is the review `ROUTE_PIN_CONFLICT` (nothing is issued).
   `on_status` issues it when the order reaches one of `invoice.supply_statuses` (the shop's status codes).
@@ -521,7 +528,14 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   corrected for its amount where Fakturoid takes a non-payer's correction, else `PARTIAL_REFUND_NON_VAT`
   (LB-CZ-VAT-NON-PAYER). A Slovak correction is dated by its issue and keeps the original supply date
   (LB-SK-VAT-74-3C). Each refunded order of one refund is handled on its own: one that waits or fails holds back none
-  of the others.
+  of the others. Such an order is keyed `<fact>/<order source>/<order id>` (both url-encoded) and kept apart from
+  single-order refs (`fakturoid_refunds.split`, its own correction key and custom id `…:correction-allocation:…`), so
+  no fact id can spell it; one handled by 0.1.11 to 0.1.13 under `<fact>:<source>:<order id>` is met again under
+  that row when it holds the same order, refund id and amount (a refund id over 64 characters is kept as its SHA-256,
+  so ids sharing a prefix never match; an old row that kept one cut short no longer does). **Known limit:** a row of another refund under either
+  ref (a single-order fact whose id spells `<fact>:<source>:<order id>`) is the review `POSSIBLE_DUPLICATE_REFUND`,
+  and nothing is corrected; compare both refunds and correct the missing one by hand. A single-order refund met that
+  way has no row of its own, so no correction deadline is watched for it.
 - **Deadlines.** `fakturoid_refunds` keeps each refund with the deadline of its correction: CZ 15 days from the refund
   (LB-CZ-VAT-42), SK 15 days from the end of its month (LB-SK-VAT-73-1E; 10 days from 2030-07-01). The hourly
   `fakturoid:advances` raises `REFUND_CORRECTION_DUE` (`advance.alert_days` before) and `REFUND_CORRECTION_OVERDUE`

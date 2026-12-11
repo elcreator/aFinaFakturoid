@@ -11,6 +11,7 @@ use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Refunds\Refund;
+use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -213,7 +214,7 @@ it('skips the refund of a cancelled invoice and of another source, and its own e
     $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][(string) $id]['status'] = 'cancelled';
 
     expect(($this->refund)()->receipt)->toMatchArray(['skipped' => 'invoice_cancelled'])
-        ->and(($this->refund)(['allocations' => [['other-shop', '1001', 2100]]])->receipt)->toMatchArray(['skipped' => 'no_invoice'])
+        ->and(($this->refund)(['factId' => 'refund-other', 'allocations' => [['other-shop', '1001', 2100]]])->receipt)->toMatchArray(['skipped' => 'no_invoice'])
         ->and(($this->refund)(['source' => 'afinafakturoid'])->receipt)->toBe(['skipped' => 'own_event'])
         ->and(($this->corrections)())->toBe([]);
 });
@@ -1148,4 +1149,152 @@ it('keeps the fact of a refund by hand without --ref as before, so an earlier on
 
     expect(DB::table('fakturoid_refunds')->value('fact_ref'))
         ->toBe('manual-' . substr(hash('sha256', implode('|', [$order->source, $order->localId, 2420, 'CZK', '2026-12-08'])), 0, 24));
+});
+
+// ---- Split refund refs (FK10b) -------------------------------------------------------------------------------
+
+function fakturoidHandleRefund(object $t, Refund $refund): array|string
+{
+    try {
+        return $t->s['refunds']->handle($t->s['connection'], $refund, $t->s['client']);
+    } catch (ReviewRequired $e) {
+        return $e->errorCode;
+    }
+}
+
+// Orders 1001 and 1002 paid; `$split` is order 1001's part of a refund of orders 1001 and 1003.
+function fakturoidTwoPaid(object $t): void
+{
+    ($t->paid)();
+    $t->s['orders']->put(fakturoidOrder(['localId' => '1002', 'total' => 12100]));
+    $t->s['delivery']->payment($t->s['connection']->id(), fakturoidCaptured(['eventId' => '0192a4f0-0000-7000-8000-0000000000c2', 'orderId' => '1002', 'factId' => 'pay-1002']));
+    $t->fake->advance(3600);
+}
+
+function fakturoidSplitRefund(string $fact): Refund
+{
+    return Refund::fromEvent(fakturoidRefunded(['factId' => $fact, 'amount' => 3000, 'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]))[0];
+}
+
+function fakturoidSingleRefund(string $fact, string $order = '1002'): Refund
+{
+    return Refund::fromEvent(fakturoidRefunded(['factId' => $fact, 'amount' => 1000, 'orderId' => $order]))[0];
+}
+
+it('keys an order of a refund of several orders apart from a single-order fact spelling the same ref', function () {
+    fakturoidTwoPaid($this);
+
+    $single = fakturoidHandleRefund($this, fakturoidSingleRefund('rf-z/shop/1001'));
+    $split = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-z'));
+
+    expect(fakturoidSplitRefund('rf-z')->factRef)->toBe('rf-z/shop/1001')
+        ->and($split['correction_id'])->not->toBe($single['correction_id'])
+        ->and(($this->corrections)())->toHaveCount(2)
+        ->and(DB::table('fakturoid_refunds')->orderBy('id')->get(['fact_ref', 'split'])->map(fn ($r) => [$r->fact_ref, (bool) $r->split])->all())
+        ->toBe([['rf-z/shop/1001', false], ['rf-z/shop/1001', true]]);
+});
+
+it('meets an order of a refund of several orders that 0.1.13 corrected under its old ref again instead of correcting it twice', function () {
+    fakturoidTwoPaid($this);
+
+    // What 0.1.13 did: order 1001's part keyed `<fact>:<source>:<order>`, as a single-order ref.
+    $old = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-old')->legacy());
+    $writes = count($this->fake->writes());
+    $again = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-old'));
+
+    expect($again['correction_id'])->toBe($old['correction_id'])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(DB::table('fakturoid_refunds')->pluck('fact_ref')->all())->toBe(['rf-old:shop:1001']);
+});
+
+it('reviews a refund whose old or own ref another refund holds, touching neither that refund nor Fakturoid', function () {
+    fakturoidTwoPaid($this);
+
+    // A single-order fact `rf-x:shop:1001` of order 1002 first: split `rf-x` cannot tell it from its own 0.1.13 row.
+    fakturoidHandleRefund($this, fakturoidSingleRefund('rf-x:shop:1001'));
+    $writes = count($this->fake->writes());
+    $splitAfter = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-x'));
+    // Delivered again (another order of the refund was parked): still a review.
+    $again = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-x'));
+    $own = DB::table('fakturoid_refunds')->where('split', true)->first();
+
+    expect($splitAfter)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+        ->and($again)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and([$own->fact_ref, $own->status, $own->review_code])->toBe(['rf-x/shop/1001', 'review', ReviewRequired::POSSIBLE_DUPLICATE_REFUND])
+        ->and(DB::table('fakturoid_refunds')->where('fact_ref', 'rf-x:shop:1001')->value('status'))->toBe('corrected');
+});
+
+it('follows a person who closed a split refund\'s duplicate review: a replay sends nothing and raises nothing again', function () {
+    fakturoidTwoPaid($this);
+
+    fakturoidHandleRefund($this, fakturoidSingleRefund('rf-r:shop:1001'));
+    fakturoidHandleRefund($this, fakturoidSplitRefund('rf-r'));
+    $own = DB::table('fakturoid_refunds')->where('split', true)->first();
+    $this->s['reviews']->resolve((int) $own->review_id, 'admin', 'corrected by hand');
+    $writes = count($this->fake->writes());
+    $closed = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-r'));
+    $this->s['refundDeadlines']->run();
+    $resolved = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-r'));
+    $after = DB::table('fakturoid_refunds')->where('split', true)->first();
+
+    expect($closed)->toMatchArray(['skipped' => 'duplicate_resolved', 'review_id' => (int) $own->review_id])
+        ->and($resolved)->toMatchArray(['skipped' => 'duplicate_resolved'])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and([$after->status, (int) $after->review_id])->toBe(['resolved', (int) $own->review_id])
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_REFUND))->toBe([]);
+});
+
+it('never lets a single-order fact `<fact>:<source>:<order>` take the row 0.1.13 kept for that order of a split refund', function () {
+    fakturoidTwoPaid($this);
+
+    fakturoidHandleRefund($this, fakturoidSplitRefund('rf-y')->legacy());
+    $writes = count($this->fake->writes());
+    $taken = fakturoidHandleRefund($this, fakturoidSingleRefund('rf-y:shop:1001'));
+
+    expect($taken)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(DB::table('fakturoid_refunds')->get(['fact_ref', 'order_local_id', 'status'])->map(fn ($r) => (array) $r)->all())
+        ->toBe([['fact_ref' => 'rf-y:shop:1001', 'order_local_id' => '1001', 'status' => 'corrected']]);
+});
+
+it('keeps correcting a split refund under its own ref when a single-order fact spells its old one only later', function () {
+    fakturoidTwoPaid($this);
+
+    $first = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-w'));
+    fakturoidHandleRefund($this, fakturoidSingleRefund('rf-w:shop:1001'));
+    $writes = count($this->fake->writes());
+    $later = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-w'));
+
+    expect($later['correction_id'])->toBe($first['correction_id'])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(($this->corrections)())->toHaveCount(2);
+});
+
+it('tells refunds apart by their whole refund id, not its first 64 characters', function () {
+    fakturoidTwoPaid($this);
+    $fact = str_repeat('r', 64);
+
+    // A single-order refund of order 1001 for the same amount whose refund id only adds `:shop:1001`.
+    fakturoidHandleRefund($this, Refund::fromEvent(fakturoidRefunded(['factId' => $fact . ':shop:1001', 'refundId' => $fact . ':shop:1001', 'amount' => 2000, 'orderId' => '1001']))[0]);
+    $writes = count($this->fake->writes());
+    $split = fakturoidHandleRefund($this, Refund::fromEvent(fakturoidRefunded(['factId' => $fact, 'refundId' => $fact, 'amount' => 3000,
+        'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]))[0]);
+
+    expect($split)->toBe(ReviewRequired::POSSIBLE_DUPLICATE_REFUND)
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(DB::table('fakturoid_refunds')->where('split', false)->value('refund_id'))->toBe(hash('sha256', $fact . ':shop:1001'));
+});
+
+it('keeps the whole refund id for comparing, hashing it before any truncation', function () {
+    $a = Refund::fromEvent(fakturoidRefunded(['factId' => 'f1', 'refundId' => str_repeat('r', 191) . 'A', 'orderId' => '1001']))[0];
+    $b = Refund::fromEvent(fakturoidRefunded(['factId' => 'f1', 'refundId' => str_repeat('r', 191) . 'B', 'orderId' => '1001']))[0];
+    $row = (object) ['order_source' => $a->commerceSource, 'order_local_id' => $a->orderLocalId, 'refund_id' => RefundLog::refundId($a->refundId),
+        'amount_minor' => $a->money->amount_minor, 'currency' => $a->money->currency];
+
+    expect(RefundLog::holds($row, $a))->toBeTrue()
+        ->and(RefundLog::holds($row, $b))->toBeFalse();
 });

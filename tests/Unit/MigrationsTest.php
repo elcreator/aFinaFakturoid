@@ -53,6 +53,8 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_08_100012_add_fakturoid_refunds_review_id.php',
         '2026_12_08_100013_link_fakturoid_refunds_legacy_reviews.php',
         '2026_12_08_100014_add_fakturoid_refunds_resolution.php',
+        '2026_12_08_100015_add_fakturoid_payment_intents_event_id.php',
+        '2026_12_08_100016_add_fakturoid_refunds_split.php',
         '2026_12_10_200001_unlink_fakturoid_refunds_ambiguous_reviews.php',
     ]);
 
@@ -117,6 +119,20 @@ it('adds the Finance payment to payment intents, harmlessly twice and reversibly
 
     expect($added)->toBeTrue()
         ->and(Schema::hasColumn('fakturoid_payment_intents', 'finance_payment_id'))->toBeFalse();
+});
+
+it('adds the opening event to payment intents, harmlessly twice and reversibly', function () {
+    $event = fn () => require fakturoidPath('database/migrations/2026_12_08_100015_add_fakturoid_payment_intents_event_id.php');
+    ($this->migration)()->up();
+
+    $event()->up();
+    $event()->up();
+    $added = Schema::hasColumn('fakturoid_payment_intents', 'event_id');
+    $event()->down();
+    $event()->down();
+
+    expect($added)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_payment_intents', 'event_id'))->toBeFalse();
 });
 
 it('adds the send times to payment intents, harmlessly twice and reversibly', function () {
@@ -353,6 +369,41 @@ it('adds who resolved a refund by hand, when and why, harmlessly twice and rever
     expect($columns)->toContain('resolution_reason', 'resolved_by', 'resolved_at')
         ->and(Schema::hasColumn('fakturoid_refunds', 'resolution_reason'))->toBeFalse()
         ->and(Schema::hasColumn('fakturoid_refunds', 'resolved_at'))->toBeFalse();
+});
+
+it('keys refund rows of one order of several apart from single-order ones, harmlessly twice and reversibly', function () {
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    $split = fn () => require fakturoidPath('database/migrations/2026_12_08_100016_add_fakturoid_refunds_split.php');
+    $split()->up();
+    $split()->up();
+    $row = fn (bool $split) => DB::table('fakturoid_refunds')->insert(['connection_id' => 'c1', 'order_source' => 'shop', 'order_local_id' => '1', 'fact_ref' => 'f/shop/1',
+        'split' => $split, 'amount_minor' => 100, 'currency' => 'CZK', 'refunded_on' => '2026-12-08', 'status' => 'pending']);
+    $row(false);
+    $row(true);
+    $twice = fn () => $row(true);
+
+    expect($twice)->toThrow(\Illuminate\Database\QueryException::class)
+        ->and(DB::table('fakturoid_refunds')->count())->toBe(2);
+
+    DB::table('fakturoid_refunds')->where('split', true)->delete();
+    $split()->down();
+    $split()->down();
+
+    expect(Schema::hasColumn('fakturoid_refunds', 'split'))->toBeFalse();
+});
+
+it('refuses to roll the split refund key back while a split and a single-order row share a ref, changing nothing', function () {
+    (require fakturoidPath('database/migrations/2026_12_08_100011_create_fakturoid_refunds.php'))->up();
+    $split = fn () => require fakturoidPath('database/migrations/2026_12_08_100016_add_fakturoid_refunds_split.php');
+    $split()->up();
+    $row = fn (bool $split) => DB::table('fakturoid_refunds')->insert(['connection_id' => 'c1', 'order_source' => 'shop', 'order_local_id' => '1', 'fact_ref' => 'f/shop/1',
+        'split' => $split, 'amount_minor' => 100, 'currency' => 'CZK', 'refunded_on' => '2026-12-08', 'status' => 'pending']);
+    $row(false);
+    $row(true);
+
+    expect(fn () => $split()->down())->toThrow(\RuntimeException::class, 'f/shop/1')
+        ->and(Schema::hasColumn('fakturoid_refunds', 'split'))->toBeTrue()
+        ->and(fn () => $row(true))->toThrow(\Illuminate\Database\QueryException::class);
 });
 
 it('links a refund under review from before its link to its item only where that is unambiguous, harmlessly twice', function () {
