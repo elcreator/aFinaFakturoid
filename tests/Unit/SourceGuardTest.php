@@ -91,8 +91,8 @@ it('starts every PHP file with the SPDX licence line', function () {
     expect($missing)->toBe([]);
 });
 
-it('requires the aFina kernel with the OAuth connect (0.1.7 or later)', function () {
+it('requires the aFina kernel with its wake signals (0.1.34 or later)', function () {
     $composer = json_decode((string) file_get_contents(fakturoidPath('composer.json')), true, 512, JSON_THROW_ON_ERROR);
 
-    expect($composer['require']['elcreator/afina'])->toStartWith('^0.1.19');
+    expect($composer['require']['elcreator/afina'])->toStartWith('^0.1.34');
 });

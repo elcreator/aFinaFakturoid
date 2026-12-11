@@ -48,6 +48,22 @@ it('frees the slot when an item is resolved or dismissed, so the problem coming 
         ->and(fn () => $this->queue->dismiss($reopened->id, '', 'no actor'))->toThrow(\InvalidArgumentException::class);
 });
 
+it('resolves several items at once, skipping one closed meanwhile, and refuses a missing operator or reason', function () {
+    $a = $this->queue->raise($this->conn, 'live', 'PAYMENT_REMOVED', 'fakturoid_payment:1');
+    $b = $this->queue->raise($this->conn, 'live', 'PAYMENT_REMOVED', 'fakturoid_payment:2');
+    $this->queue->dismiss($b->id, 'operator', 'Handled by hand.');
+
+    $closed = $this->queue->resolveAll([$a->id => 'Back in Fakturoid.', $b->id => 'Back in Fakturoid.'], 'afinafakturoid');
+
+    expect($closed)->toBe([$a->id])
+        ->and($this->queue->find($a->id)?->status)->toBe(ReviewItem::RESOLVED)
+        ->and($this->queue->find($a->id)?->reason)->toBe('Back in Fakturoid.')
+        ->and($this->queue->find($b->id)?->status)->toBe(ReviewItem::DISMISSED)
+        ->and($this->queue->resolveAll([], 'afinafakturoid'))->toBe([])
+        ->and(fn () => $this->queue->resolveAll([$a->id => ' '], 'afinafakturoid'))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => $this->queue->resolveAll([$a->id => 'x'], ''))->toThrow(\InvalidArgumentException::class);
+});
+
 it('keeps personal data out of the details and the reason', function () {
     $item = $this->queue->raise($this->conn, 'live', 'SUBJECT_ID_MISMATCH', 'order:shop:9', [
         'subject_id' => 100004,
@@ -101,29 +117,15 @@ it('settles a delivery that needs a review as succeeded with the code; without t
         ->and($fallback->remedy)->toBe('aFinaFakturoid::global.remedy_plan_subject_limit');
 });
 
-it('wakes on the poll tick a delivery whose park was stored just after its review closed, and only for a recent close', function () {
-    $park = function (int $reviewId): string {
-        $id = (string) \Illuminate\Support\Str::uuid();
-        DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => (string) \Illuminate\Support\Str::uuid(), 'consumer_id' => 'fakturoid.orders', 'status' => 'parked',
-            'next_at' => '2026-12-08 16:00:00.000', 'created_at' => '2026-12-08 10:00:00.000', 'updated_at' => '2026-12-08 10:00:00.000']);
-        DB::table('afina_delivery_wakes')->insert(['subject_key' => \Elcreator\aFina\Delivery\Subject::of(ReviewQueue::subject($reviewId))->key(), 'delivery_id' => $id]);
+it('leaves a wake signal for the subject when it closes an item, so a park later in a running delivery is due at once', function () {
+    $signals = fn (int $id) => DB::table('afina_wake_signals')->where('subject_key', \Elcreator\aFina\Delivery\Subject::of(ReviewQueue::subject($id))->key())->count();
+    $item = $this->queue->raise($this->conn, 'live', 'PAYMENT_CHANGED', 'fakturoid_payment:1');
+    $other = $this->queue->raise($this->conn, 'live', 'PAYMENT_CHANGED', 'fakturoid_payment:2');
 
-        return $id;
-    };
-    $nextAt = fn (string $id) => substr((string) DB::table('afina_deliveries')->where('id', $id)->value('next_at'), 0, 19);
+    $this->queue->dismiss($item->id, 'manager:1', 'Refund confirmed.');
 
-    $old = $this->queue->raise($this->conn, 'live', 'PAYMENT_CHANGED', 'fakturoid_payment:1');
-    $this->queue->resolve($old->id, 'manager:1', 'Settled long ago.');
-    Carbon::setTestNow('2026-12-08 10:05:00');
-    $recent = $this->queue->raise($this->conn, 'live', 'PAYMENT_CHANGED', 'fakturoid_payment:2');
-    $open = $this->queue->raise($this->conn, 'live', 'PAYMENT_CHANGED', 'fakturoid_payment:3');
-    // The close finds nothing parked yet; the worker stores the park right after it.
-    $this->queue->dismiss($recent->id, 'manager:1', 'Refund confirmed.');
-    [$late, $stale, $waiting] = [$park($recent->id), $park($old->id), $park($open->id)];
-    Carbon::setTestNow('2026-12-08 10:06:00');
-
-    expect($this->queue->wakeRecentlyClosed())->toBe(1)
-        ->and($nextAt($late))->toBe('2026-12-08 10:06:00')
-        ->and($nextAt($stale))->toBe('2026-12-08 16:00:00')
-        ->and($nextAt($waiting))->toBe('2026-12-08 16:00:00');
+    expect(fn () => $this->queue->resolve($item->id, 'manager:1', 'Again.'))->toThrow(\RuntimeException::class)
+        ->and($signals($item->id))->toBe(1)
+        ->and($signals($other->id))->toBe(0)
+        ->and(DB::transactionLevel())->toBe(0);
 });

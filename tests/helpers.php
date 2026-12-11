@@ -702,6 +702,11 @@ function fakturoidRefunded(array $o = []): \Elcreator\aFina\Events\IntegrationEv
             $o['lines'] ?? []),
     ];
 
+    // The outbox contract needs it; a consumer called directly does not.
+    if (array_key_exists('fees', $o)) {
+        $payload['fees'] = $o['fees'];
+    }
+
     return new \Elcreator\aFina\Events\IntegrationEvent($o['eventId'] ?? \Illuminate\Support\Str::uuid()->toString(), 'PaymentRefunded', 1, $o['source'] ?? 'afina', 'payment',
         '0192a4f0-7c1e-7d3a-9b1e-000000000001', null, $o['occurredAt'] ?? '2026-12-08T10:30:00.000Z', '2026-12-08T10:30:00.000Z', \Illuminate\Support\Str::uuid()->toString(),
         null, $payload);

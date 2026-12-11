@@ -27,7 +27,7 @@ order ports, money through aFina Finance, connections, mappings, operations and 
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.19 or later (its OAuth connect and Reviews tab are used).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.34 or later (its OAuth connect, Reviews tab and wake signals are used).
 - A Fakturoid account and your own OAuth 2 app (integration) in it.
 
 ## Install
