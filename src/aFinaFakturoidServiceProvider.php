@@ -159,6 +159,11 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->registerExport();
         $this->registerInbound();
 
+        // Disabled: nothing is registered in the kernel. The package keeps no subject-data listener, so there is none to keep.
+        if (!self::enabled($this->app)) {
+            return;
+        }
+
         // The Fakturoid kind in aFina's Connections tab, `afina:connection:*` commands and agent tools; connecting it
         // with OAuth is the kernel's (Connect on the connection's card).
         $this->whenResolved(ConnectionSources::class, static function (ConnectionSources $sources, Container $app): void {
@@ -187,11 +192,6 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             }
         });
         $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
-            // Disabled: no verifier, so the kernel answers 404 to Fakturoid's deliveries.
-            if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
-                return;
-            }
-
             $webhooks->register(self::PROVIDER, new WebhookVerifier($app->make(ConnectionRepository::class)),
                 new WebhookProcessor($app->make(InboundTargets::class), $app->make(InboundQueue::class)));
         });
@@ -455,6 +455,10 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
+        if (!self::enabled($this->app)) {
+            return;
+        }
+
         $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class,
             FinalInvoiceCommand::class, RefundCommand::class, ReviewsCommand::class]);
@@ -463,10 +467,13 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             static fn () => $app->make(ReviewQueue::class),
             static fn () => $app->make(ReviewActions::class),
         )));
-        if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
-            Schedules::everyMinute($this->app, 'fakturoid:poll');
-            Schedules::every($this->app, 'fakturoid:advances', 60);
-        }
+        Schedules::everyMinute($this->app, 'fakturoid:poll');
+        Schedules::every($this->app, 'fakturoid:advances', 60);
+    }
+
+    private static function enabled(Container $app): bool
+    {
+        return (bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true);
     }
 
     /** Runs $callback on the kernel singleton now if it exists, else as soon as it is first built. */
@@ -485,10 +492,6 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
      */
     private function subscribe(SubscriptionRegistry $registry, Container $app): void
     {
-        if (!(bool) $app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
-            return;
-        }
-
         try {
             if (!ConnectionRepository::installed()) {
                 return;

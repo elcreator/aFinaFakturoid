@@ -8,7 +8,8 @@
  * `overrides`. Secrets never go here: client id, client secret and webhook token are connection credentials.
  */
 return [
-    'enabled' => true,
+    // false: the package registers nothing in the kernel (no consumers, jobs, webhooks, connection kind, reviews, schedules).
+    'enabled' => (bool) env('AFINAFAKTUROID_ENABLED', true),
 
     // Part of every custom_id the package writes: evo:<site>:<order source>:order:<id>.
     'site' => 'default',
