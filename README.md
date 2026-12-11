@@ -49,8 +49,7 @@ composer require elcreator/afinafakturoid
 connection kind, event consumers, jobs, webhook verifier, review source, console commands or schedules. Migrations,
 the published config and translations stay. The package keeps no subject-data listener of its own, so there is none
 to leave running. Events published while it is off are not queued for it and do not arrive after it is turned back
-on. To pause only temporarily, pause the package's consumer in the manager (Deliveries) or disable the connection
-(`afina:connection:disable`): the queue keeps filling. For a staging copy of a site set
+on. To pause only temporarily, pause the package's consumer in the manager (Deliveries): the queue keeps filling. For a staging copy of a site set
 `AFINAFAKTUROID_ENABLED=false`.
 
 ## Documentation
