@@ -1333,12 +1333,43 @@ it('parks a delivered split refund on its duplicate review and corrects it once 
     $woken = $this->s['delivery']->refund($this->s['connection']->id(), $split);
 
     expect($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($parked->wakeAt)->toBeNull()
         ->and(array_map(fn ($s) => $s->key(), $parked->wakeOn))->toContain(\Elcreator\aFina\Delivery\Subject::of(\Elcreator\aFinaFakturoid\Review\ReviewQueue::subject((int) $own->review_id))->key())
         ->and(($this->corrections)())->toHaveCount(2)
         ->and(DB::table('fakturoid_refunds')->where('split', true)->value('status'))->toBe('corrected')
         ->and(($this->corrections)()[1]['custom_id'])->toEndWith(':correction-allocation:rf-p/shop/1001')
         ->and($woken->kind)->not->toBe(DeliveryOutcome::PERMANENT);
 });
+
+it('runs a split refund again in seconds when its duplicate review is closed before the delivery parks', function (string $close) {
+    fakturoidTwoPaid($this);
+    $this->s['delivery']->refund($this->s['connection']->id(), fakturoidRefunded(['factId' => 'rf-q:shop:1001', 'amount' => 1000, 'orderId' => '1002']));
+    // Order 1001's review is raised first; an operator closes it while order 1003 is still being handled.
+    [$closed, $busy] = [null, false];
+    DB::listen(function () use (&$closed, &$busy, $close) {
+        if ($closed !== null || $busy || DB::transactionLevel() > 0) {
+            return;
+        }
+
+        $busy = true;
+        $own = DB::table('fakturoid_refunds')->where('split', true)->where('order_local_id', '1001')->where('status', 'review')->first();
+
+        if ($own !== null && DB::table('fakturoid_refunds')->where('order_local_id', '1003')->exists()) {
+            $closed = fakturoidActions($this)->{$close}((int) $own->review_id, 'manager:7', 'decided');
+        }
+
+        $busy = false;
+    });
+    $split = fakturoidRefunded(['factId' => 'rf-q', 'amount' => 3000, 'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]);
+
+    $parked = $this->s['delivery']->refund($this->s['connection']->id(), $split);
+
+    expect($closed)->not->toBeNull()
+        ->and($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($parked->wakeAt)->not->toBeNull()
+        ->and($parked->wakeAt->getTimestamp() - \Carbon\Carbon::now()->getTimestamp())->toBeLessThanOrEqual(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::CLOSED_REVIEW_WAKE_SECONDS)
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_REFUND))->toBe([]);
+})->with(['resolve', 'dismiss']);
 
 it('corrects a refund resolved as both real under its own key, once, and keeps the person\'s name and reason', function () {
     $own = fakturoidDuplicateRefund($this);

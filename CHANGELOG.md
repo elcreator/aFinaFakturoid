@@ -14,6 +14,8 @@ All notable changes to this package are recorded here. The format follows
   refunds are real": the row is marked `both_real` (`fakturoid_refunds.decision`) and the woken delivery corrects
   the refund under its own correction key, once. Dismissing it means "a duplicate", as before. The console asks for
   `--both-real`. A review without a key of its own or a waiting delivery is refused and corrected by hand.
+  A delivery whose review was closed while it still ran (before it parked) runs again within seconds instead of
+  at its safety recheck.
 
 ### Changed
 

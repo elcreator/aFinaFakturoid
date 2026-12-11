@@ -42,6 +42,9 @@ final class InvoiceDelivery
 {
     public const SOURCE = 'afinafakturoid';
 
+    /** How soon a delivery runs again when a review it parks on was closed while it ran (waiting()). */
+    public const CLOSED_REVIEW_WAKE_SECONDS = 5;
+
     public function __construct(
         private readonly ConnectionRepository $connections,
         private readonly FakturoidClients $clients,
@@ -179,7 +182,7 @@ final class InvoiceDelivery
         if ($waits !== []) {
             $wakeOn = array_values(array_unique(array_merge(...array_map(static fn (WaitingFor $w) => $w->wakeOn, $waits)), SORT_REGULAR));
 
-            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
+            return $this->waiting(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
         }
 
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
@@ -388,6 +391,34 @@ final class InvoiceDelivery
             return $this->reviews->settle($e, $connection);
         }
 
+        if ($e instanceof WaitingFor) {
+            return $this->waiting($e);
+        }
+
         return $this->mapper->map($e, fn (): bool => $this->clients->forConnection($connection)->ping());
+    }
+
+    /**
+     * The park of a delivery waiting for review items. Closing an item wakes only a delivery already parked (KR-47), so
+     * one closed while this delivery ran (after it was raised, while other orders were handled) would wake nothing: the
+     * delivery then runs again in a few seconds instead of at its safety recheck.
+     */
+    private function waiting(WaitingFor $e): DeliveryOutcome
+    {
+        $outcome = $this->mapper->map($e);
+
+        if ($outcome->kind !== DeliveryOutcome::PARKED || $e->errorCode !== WaitingFor::AWAITING_REVIEW) {
+            return $outcome;
+        }
+
+        foreach ($e->wakeOn as $subject) {
+            $id = ($subject['entity_type'] ?? null) === 'fakturoid_review' ? (int) ($subject['entity_id'] ?? 0) : 0;
+
+            if ($id > 0 && $this->reviews->find($id)?->isOpen() === false) {
+                return DeliveryOutcome::park($outcome->code, $outcome->error, $e->wakeOn, null, $outcome->remedy, \Carbon\Carbon::now()->addSeconds(self::CLOSED_REVIEW_WAKE_SECONDS));
+            }
+        }
+
+        return $outcome;
     }
 }
