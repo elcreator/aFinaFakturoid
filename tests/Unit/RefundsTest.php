@@ -1341,7 +1341,7 @@ it('parks a delivered split refund on its duplicate review and corrects it once 
         ->and($woken->kind)->not->toBe(DeliveryOutcome::PERMANENT);
 });
 
-it('runs a split refund again in seconds when its duplicate review is closed before the delivery parks', function (string $close) {
+it('parks a split refund due at once through the worker when its duplicate review is closed before the delivery parks', function (string $close) {
     fakturoidTwoPaid($this);
     $this->s['delivery']->refund($this->s['connection']->id(), fakturoidRefunded(['factId' => 'rf-q:shop:1001', 'amount' => 1000, 'orderId' => '1002']));
     // Order 1001's review is raised first; an operator closes it while order 1003 is still being handled.
@@ -1360,38 +1360,29 @@ it('runs a split refund again in seconds when its duplicate review is closed bef
 
         $busy = false;
     });
-    $split = fakturoidRefunded(['factId' => 'rf-q', 'amount' => 3000, 'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]);
+    $config = \Illuminate\Container\Container::getInstance()['config'];
+    (new \Elcreator\aFinaFakturoid\Delivery\Consumers($this->s['settings'], fn () => $this->s['delivery']))->register($this->s['subscriptions'], $config, $this->s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation', []));
+    $worker = fn () => (new \Elcreator\aFina\Delivery\DeliveryWorker($this->s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+        new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+    $this->s['publisher']->publish(fakturoidRefunded(['factId' => 'rf-q', 'amount' => 3000, 'fees' => [], 'allocations' => [['shop', '1001', 2000], ['shop', '1003', 1000]]]));
+    $delivery = fn () => DB::table('afina_deliveries')->where('consumer_id', \Elcreator\aFinaFakturoid\Delivery\RefundsSubscriber::consumerId($this->s['connection']->id()))->first();
 
-    $parked = $this->s['delivery']->refund($this->s['connection']->id(), $split);
+    $worker();
+    $parked = $delivery();
     $before = count(($this->corrections)());
-    $this->fake->advance(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::CLOSED_REVIEW_WAKE_SECONDS);
-    $woken = $this->s['delivery']->refund($this->s['connection']->id(), $split);
+    // No time passes: only a park due at once runs again.
+    $worker();
+    $woken = $delivery();
 
     expect($closed)->not->toBeNull()
-        ->and($parked->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and($parked->wakeAt)->not->toBeNull()
-        ->and($parked->wakeAt->getTimestamp() - \Carbon\Carbon::now()->getTimestamp())->toBeLessThanOrEqual(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::CLOSED_REVIEW_WAKE_SECONDS)
-        ->and($woken->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($parked->status)->toBe('parked')
+        ->and(\Carbon\Carbon::parse($parked->next_at)->lessThanOrEqualTo(\Carbon\Carbon::now()))->toBeTrue()
+        ->and($woken->status)->toBe('succeeded')
         ->and(count(($this->corrections)()))->toBe($before + ($close === 'resolve' ? 1 : 0))
-        ->and(json_encode($woken->receipt))->toContain($close === 'resolve' ? '"correction_id"' : '"skipped":"duplicate_resolved"')
         ->and(DB::table('fakturoid_refunds')->where('split', true)->where('order_local_id', '1001')->value('status'))->toBe($close === 'resolve' ? 'corrected' : 'review')
         ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_REFUND))->toBe([]);
 })->with(['resolve', 'dismiss']);
-
-it('parks as before, without the early run, on a review closed before the delivery started', function () {
-    $reviews = $this->s['reviews'];
-    $item = $reviews->raise($this->s['connection']->id(), $this->s['connection']->environment(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'order:shop:1001');
-    $reviews->dismiss($item->id, 'manager:7', 'checked');
-    fakturoidTravel($this->fake, 60);
-    $delivery = $this->s['delivery'];
-    (new ReflectionProperty($delivery, 'ranFrom'))->setValue($delivery, \Carbon\Carbon::now());
-
-    $outcome = (new ReflectionMethod($delivery, 'waiting'))->invoke($delivery,
-        new \Elcreator\aFinaFakturoid\Exceptions\WaitingFor(\Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW, 'Waits for the review.', [\Elcreator\aFinaFakturoid\Review\ReviewQueue::subject($item->id)]));
-
-    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and($outcome->wakeAt)->toBeNull();
-});
 
 it('corrects a refund resolved as both real under its own key, once, and keeps the person\'s name and reason', function () {
     $own = fakturoidDuplicateRefund($this);

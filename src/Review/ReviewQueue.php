@@ -26,8 +26,6 @@ final class ReviewQueue
 {
     public const TABLE = 'fakturoid_reviews';
 
-    /** How far back the poll tick looks for closed items (wakeRecentlyClosed()): a few minute ticks, so a late one still counts. */
-    public const REWAKE_SECONDS = 180;
 
     public const MAX_DETAILS = 20;
 
@@ -111,27 +109,6 @@ final class ReviewQueue
     public static function subject(int $id): array
     {
         return ['source' => 'afinafakturoid', 'entity_type' => 'fakturoid_review', 'entity_id' => (string) $id];
-    }
-
-    /**
-     * Wakes again the deliveries parked on items closed in the last `$seconds` (the `fakturoid:poll` tick). A close
-     * wakes only deliveries already parked (KR-47): one whose park the worker stored just after the close would wait
-     * for its safety recheck (up to `recheck_max_minutes`). A delivery not parked on them is left alone.
-     *
-     * @return int the deliveries made due
-     */
-    public function wakeRecentlyClosed(int $seconds = self::REWAKE_SECONDS): int
-    {
-        $now = Carbon::now();
-        $ids = $this->db()->table(self::TABLE)->whereIn('status', [ReviewItem::RESOLVED, ReviewItem::DISMISSED])
-            ->where('updated_at', '>=', $now->copy()->subSeconds($seconds))->pluck('id')->all();
-        $woken = 0;
-
-        foreach ($ids as $id) {
-            $woken += Parking::wakeKey($this->db(), Subject::of(self::subject((int) $id))->key(), $now);
-        }
-
-        return $woken;
     }
 
     public function find(int $id): ?ReviewItem
@@ -257,20 +234,24 @@ final class ReviewQueue
             throw new \InvalidArgumentException('Closing a review item needs an operator id (1 to 64 bytes) and a reason.');
         }
 
-        $updated = $this->db()->table(self::TABLE)->where('id', $id)->where('status', ReviewItem::OPEN)->update([
-            'status' => $status,
-            'open_marker' => null,
-            'resolved_by' => $actorId,
-            'reason' => Redactor::text($reason, [], 500),
-            'updated_at' => Carbon::now(),
-        ]);
+        // The close and its wake commit together. The wake also leaves a signal (aFina 0.1.34), so a delivery that
+        // raised the item in a run still going parks due at once. A caller that publishes in the same transaction
+        // publishes before closing: the wake holds the signal counter to the commit.
+        $this->db()->transaction(function () use ($id, $status, $actorId, $reason): void {
+            $updated = $this->db()->table(self::TABLE)->where('id', $id)->where('status', ReviewItem::OPEN)->update([
+                'status' => $status,
+                'open_marker' => null,
+                'resolved_by' => $actorId,
+                'reason' => Redactor::text($reason, [], 500),
+                'updated_at' => Carbon::now(),
+            ]);
 
-        if ($updated !== 1) {
-            throw new \RuntimeException("Review item {$id} does not exist or is not open.");
-        }
+            if ($updated !== 1) {
+                throw new \RuntimeException("Review item {$id} does not exist or is not open.");
+            }
 
-        // A delivery parked on the item (AWAITING_REVIEW) runs again.
-        Parking::wakeKey($this->db(), Subject::of(self::subject($id))->key(), Carbon::now());
+            Parking::wakeKey($this->db(), Subject::of(self::subject($id))->key(), Carbon::now());
+        });
 
         return $this->find($id) ?? throw new \RuntimeException("Review item {$id} disappeared.");
     }

@@ -181,7 +181,7 @@ it('does not poll a connection the hosted service polls', function () {
 
 it('queues a poll from the tick only when next_at has come, and always with --now', function () {
     $command = new PollCommand();
-    $run = fn (array $input = []) => fakturoidRun($command, $input, $this->s['connections'], $this->s['poller'], $this->s['queue'], new \Elcreator\aFinaFakturoid\Review\ReviewQueue());
+    $run = fn (array $input = []) => fakturoidRun($command, $input, $this->s['connections'], $this->s['poller'], $this->s['queue']);
     $polls = fn () => DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count();
 
     [$code, $out] = $run();
@@ -246,7 +246,7 @@ it('backs off after a failed run instead of asking Fakturoid every minute', func
     $command = new PollCommand();
 
     for ($minute = 0; $minute < 10; $minute++) {
-        fakturoidRun($command, [], $this->s['connections'], $this->s['poller'], $this->s['queue'], new \Elcreator\aFinaFakturoid\Review\ReviewQueue());
+        fakturoidRun($command, [], $this->s['connections'], $this->s['poller'], $this->s['queue']);
         fakturoidWork($this->s);
         fakturoidTravel($this->fake, 60);
     }
@@ -490,17 +490,3 @@ function fakturoidPollRuntime(): \Elcreator\aFina\Jobs\JobRuntime
         }
     };
 }
-
-it('wakes deliveries parked on a review closed in the last minutes on every tick, polling on or off', function () {
-    $queue = new \Elcreator\aFinaFakturoid\Review\ReviewQueue();
-    $item = $queue->raise($this->connection->id(), 'live', 'PAYMENT_CHANGED', 'fakturoid_payment:9');
-    $queue->resolve($item->id, 'manager:1', 'Refund confirmed.');
-    $id = (string) \Illuminate\Support\Str::uuid();
-    DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => (string) \Illuminate\Support\Str::uuid(), 'consumer_id' => 'fakturoid.orders', 'status' => 'parked',
-        'next_at' => \Carbon\Carbon::now()->addHours(6), 'created_at' => \Carbon\Carbon::now(), 'updated_at' => \Carbon\Carbon::now()]);
-    DB::table('afina_delivery_wakes')->insert(['subject_key' => \Elcreator\aFina\Delivery\Subject::of($queue->subject($item->id))->key(), 'delivery_id' => $id]);
-
-    fakturoidRun(new PollCommand(), [], $this->s['connections'], $this->s['poller'], $this->s['queue'], $queue);
-
-    expect(\Carbon\Carbon::parse(DB::table('afina_deliveries')->where('id', $id)->value('next_at'))->lessThanOrEqualTo(\Carbon\Carbon::now()))->toBeTrue();
-});
