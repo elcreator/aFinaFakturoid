@@ -107,7 +107,15 @@ final class Refunds
 
         // A person closed this refund's duplicate review (by hand in Fakturoid, or not at all): a replay follows them and sends nothing.
         if ($foreign !== null && $this->duplicateClosed($row)) {
-            return ['skipped' => 'duplicate_resolved', 'order_local_id' => $refund->orderLocalId, 'review_id' => $row->review_id === null ? null : (int) $row->review_id];
+            // A "both are real" resolve writes its decision in the transaction that closes the review: the review may
+            // have closed after track() read the row, so its decision is read again.
+            $row = $this->log->byId((int) $row->id) ?? $row;
+
+            if (($row->decision ?? null) !== RefundLog::BOTH_REAL) {
+                return ['skipped' => 'duplicate_resolved', 'order_local_id' => $refund->orderLocalId, 'review_id' => $row->review_id === null ? null : (int) $row->review_id];
+            }
+
+            $foreign = null;
         }
 
         try {

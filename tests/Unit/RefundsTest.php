@@ -1417,6 +1417,33 @@ it('corrects a refund resolved as both real under its own key, once, and keeps t
         ->and(($this->reviews)())->toBe([]);
 });
 
+it('corrects a refund whose duplicate review is resolved as both real after the delivery read its row', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $before = count(($this->corrections)());
+    $inserted = $raced = false;
+
+    // The person resolves the review between track()'s read of the row and the delivery's look at the review.
+    DB::listen(function ($query) use (&$inserted, &$raced, $own) {
+        if ($raced || !str_contains($query->sql, 'fakturoid_refunds')) {
+            return;
+        }
+        if (str_starts_with(strtolower(ltrim($query->sql)), 'insert')) {
+            $inserted = true;
+        } elseif ($inserted && str_starts_with(strtolower(ltrim($query->sql)), 'select')) {
+            $raced = true;
+            fakturoidActions($this)->resolve((int) $own->review_id, 'manager:7', 'two real refunds');
+        }
+    });
+
+    $receipt = fakturoidHandleRefund($this, fakturoidSplitRefund('rf-d'));
+    $row = DB::table('fakturoid_refunds')->where('id', $own->id)->first();
+
+    expect($raced)->toBeTrue()
+        ->and($receipt['correction_id'] ?? null)->toBeInt()
+        ->and(($this->corrections)())->toHaveCount($before + 1)
+        ->and([$row->status, $row->decision])->toBe(['corrected', 'both_real']);
+});
+
 it('issues no second correction when an order resolved as both real was corrected meanwhile: CORRECTION_EXISTS instead', function () {
     $own = fakturoidDuplicateRefund($this);
     // Order 1001 corrected by another refund (or a person) before the decision.
