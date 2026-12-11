@@ -60,6 +60,9 @@ final class InvoiceDelivery
     ) {
     }
 
+    /** When the running consumer call started (waiting()). */
+    private ?\Carbon\Carbon $ranFrom = null;
+
     /**
      * `refunds.v1`: each refunded order on its own, as the orders of one capture (each()): one that waits, fails or
      * raises a review holds back none of the others. Rule 2 does not apply: a refund of a Fakturoid bank payment (after
@@ -67,6 +70,8 @@ final class InvoiceDelivery
      */
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
+        $this->ranFrom = \Carbon\Carbon::now();
+
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
@@ -100,6 +105,8 @@ final class InvoiceDelivery
     /** `payments.v1`: a capture issues the invoice (`on_payment`) and is posted as a payment on it. */
     public function payment(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
+        $this->ranFrom = \Carbon\Carbon::now();
+
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
@@ -195,6 +202,8 @@ final class InvoiceDelivery
      */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
+        $this->ranFrom = \Carbon\Carbon::now();
+
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
@@ -401,20 +410,23 @@ final class InvoiceDelivery
     /**
      * The park of a delivery waiting for review items. Closing an item wakes only a delivery already parked (KR-47), so
      * one closed while this delivery ran (after it was raised, while other orders were handled) would wake nothing: the
-     * delivery then runs again in a few seconds instead of at its safety recheck.
+     * delivery then runs again in a few seconds instead of at its safety recheck. Only an item closed during this run
+     * counts, so a wait that outlives its item backs off as before.
      */
     private function waiting(WaitingFor $e): DeliveryOutcome
     {
         $outcome = $this->mapper->map($e);
 
-        if ($outcome->kind !== DeliveryOutcome::PARKED || $e->errorCode !== WaitingFor::AWAITING_REVIEW) {
+        if ($outcome->kind !== DeliveryOutcome::PARKED || $this->ranFrom === null) {
             return $outcome;
         }
 
         foreach ($e->wakeOn as $subject) {
             $id = ($subject['entity_type'] ?? null) === 'fakturoid_review' ? (int) ($subject['entity_id'] ?? 0) : 0;
+            $item = $id > 0 ? $this->reviews->find($id) : null;
 
-            if ($id > 0 && $this->reviews->find($id)?->isOpen() === false) {
+            // Stored to the second: the second the run started counts as during it.
+            if ($item !== null && !$item->isOpen() && \Carbon\Carbon::parse($item->updatedAt)->greaterThanOrEqualTo($this->ranFrom->copy()->startOfSecond())) {
                 return DeliveryOutcome::park($outcome->code, $outcome->error, $e->wakeOn, null, $outcome->remedy, \Carbon\Carbon::now()->addSeconds(self::CLOSED_REVIEW_WAKE_SECONDS));
             }
         }
