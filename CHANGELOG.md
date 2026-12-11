@@ -7,7 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
-- `subjects.update = on_change` patches the linked Fakturoid contact when the buyer's data changed, once per distinct data.
+- `subjects.update = on_change` patches the linked Fakturoid contact when the buyer's data differs from what was last sent to it, so a buyer who goes back to earlier data is sent again (`fakturoid_subject_updates` keeps the last sent hash per contact).
 - `invoice.lock_after_paid` locks a paid invoice in Fakturoid.
 - `docs/configuration.md`: every package option in one place, with where it is set, its default and its precedence.
 - The review queue is aFina's review source `fakturoid` (aFina 0.1.19, now the minimum): open items appear in the

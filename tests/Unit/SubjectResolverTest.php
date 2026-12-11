@@ -445,3 +445,81 @@ it('does not stop the order when the contact update is refused', function () {
     expect($second->subjectId)->toBe($first->subjectId)
         ->and($this->fake->record('subjects', $first->subjectId)['email'])->toBe('jana@example.test');
 });
+
+describe('subjects.update = on_change with data that goes back to an earlier version', function () {
+    beforeEach(function () {
+        ($this->setUp)(['subjects' => ['update' => 'on_change']]);
+        $this->email = fn (string $email, int $n) => ($this->resolve)(['localId' => (string) (2000 + $n), 'customer' => fakturoidCustomer(['email' => $email])]);
+        $this->updateKeys = fn () => \Illuminate\Support\Facades\DB::table('afina_operations')->where('idempotency_key', 'like', '%/subject.update/%')->pluck('idempotency_key')->all();
+        $this->sentRows = fn () => \Illuminate\Support\Facades\DB::table('fakturoid_subject_updates');
+        // The first order creates the contact (no update); every later order may update it.
+        $this->subjectId = ($this->email)('a@example.test', 0)->subjectId;
+        $this->contactEmail = fn () => $this->fake->record('subjects', $this->subjectId)['email'];
+    });
+
+    it('sends A, B and A again, and the contact ends with A', function () {
+        foreach (['a', 'b', 'a'] as $i => $name) {
+            ($this->email)("{$name}@example.test", $i + 1);
+        }
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(3)
+            ->and(($this->contactEmail)())->toBe('a@example.test')
+            ->and(array_unique(($this->updateKeys)()))->toHaveCount(3);
+    });
+
+    it('sends A, B, A, B and A again: every return is sent, each under its own key', function () {
+        foreach (['a', 'b', 'a', 'b'] as $i => $name) {
+            ($this->email)("{$name}@example.test", $i + 1);
+        }
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(4)
+            ->and(($this->contactEmail)())->toBe('b@example.test');
+
+        ($this->email)('a@example.test', 5);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(5)
+            ->and(($this->contactEmail)())->toBe('a@example.test')
+            ->and(array_unique(($this->updateKeys)()))->toHaveCount(5);
+    });
+
+    it('sends the same data twice in a row once', function () {
+        ($this->email)('a@example.test', 1);
+        ($this->email)('a@example.test', 2);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(1);
+    });
+
+    it('reuses the key of a send whose answer was lost, and sends later data under new keys', function () {
+        $this->fake->inject(Fault::timeoutAfterWrite(), 'PATCH', 'accounts/*/subjects/*.json');
+        ($this->email)('a@example.test', 1);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(1)
+            ->and(($this->sentRows)()->count())->toBe(0); // not known applied: not recorded
+
+        ($this->email)('a@example.test', 2);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(2)
+            ->and(array_unique(($this->updateKeys)()))->toHaveCount(1) // one key for the retried send
+            ->and(($this->sentRows)()->value('sequence'))->toBe(1);
+
+        ($this->email)('b@example.test', 3);
+        ($this->email)('a@example.test', 4);
+
+        expect(array_unique(($this->updateKeys)()))->toHaveCount(3)
+            ->and(($this->contactEmail)())->toBe('a@example.test');
+    });
+
+    it('records the data as sent only after the update succeeded, and sends it next time when it was refused', function () {
+        $this->fake->inject(Fault::rateLimited(40), 'PATCH', "accounts/demo-shop/subjects/{$this->subjectId}.json");
+        ($this->email)('b@example.test', 1);
+
+        expect(($this->sentRows)()->count())->toBe(0);
+
+        fakturoidTravel($this->fake, 60);
+        ($this->email)('b@example.test', 2);
+
+        expect(($this->contactEmail)())->toBe('b@example.test')
+            ->and(($this->sentRows)()->count())->toBe(1)
+            ->and($this->fake->calls('PATCH'))->toHaveCount(2);
+    });
+});
