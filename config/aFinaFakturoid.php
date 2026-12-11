@@ -38,7 +38,7 @@ return [
     'subjects' => [
         'mode' => 'per_customer',           // per_customer|catch_all
         'catch_all_subject_id' => null,
-        'update' => 'never',
+        'update' => 'never',                // never|on_change
         'ares' => 'inherit',
         'country_map' => [],
     ],
@@ -70,6 +70,7 @@ return [
         'supply_statuses' => [],            // the shop's status codes
         'due_days' => 14,
         'note' => [],
+        // Lock the invoice in Fakturoid once it is paid in full.
         'lock_after_paid' => false,
         // A cancelled order's unpaid invoice of a VAT payer: correction (a full correction, LB-CZ-VAT-42) or review (a
         // person decides). A non-payer's is cancelled (LB-CZ-VAT-NON-PAYER); documents are never deleted (LB-CZ-ACC-NO-DELETE).
@@ -87,7 +88,6 @@ return [
         // search finds one is not verified (A.41). Until it is, order-mode proformas are refused (VS_CHECK_UNAVAILABLE).
         'vs_search_verified' => false,
         'due_days' => 7,
-        'email' => false,
         'deposit_from_schedule' => false,
     ],
 
@@ -118,19 +118,10 @@ return [
         'reason' => ['en' => 'Refund of a payment'],
     ],
 
-    'peppol' => [
-        'supplier_sk_vat_payer' => null,
-        'excluded_scenarios' => [],
-        'block_on_unknown' => false,
-        'status_alert_days' => 2,
-    ],
-
     'poll' => ['min_minutes' => 5, 'budget_share' => 0.2],
 
     // monthly: auto reads the account's api_calls_limit; on_exhausted: continue|defer.
     'quota' => ['monthly' => 'auto', 'on_exhausted' => 'continue'],
 
     'operations' => ['absent_margin_seconds' => 120],
-
-    'mcp' => ['enabled' => true, 'server' => null],
 ];

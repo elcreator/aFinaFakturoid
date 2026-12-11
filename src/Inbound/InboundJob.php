@@ -35,6 +35,7 @@ final class InboundJob implements JobHandlerInterface
         private readonly InboundTargets $targets,
         private readonly DocumentSync $sync,
         private readonly ?CaptureRecorder $captures = null,
+        private readonly ?InvoiceLocker $locker = null,
     ) {
     }
 
@@ -72,6 +73,10 @@ final class InboundJob implements JobHandlerInterface
             // Payments of a proforma: advances and captures of bank payments (FK08), from this fresh read only.
             if ($this->captures !== null && !isset($receipt['skipped']) && $target->role === OrderReferences::ROLE_PROFORMA) {
                 $receipt['advances'] = $this->captures->record($connection, $target, $invoice, $client);
+            }
+
+            if ($this->locker !== null && !isset($receipt['skipped']) && ($lock = $this->locker->lock($connection, $target, $invoice, $client)) !== null) {
+                $receipt['lock'] = $lock;
             }
 
             return JobOutcome::succeeded($receipt);
