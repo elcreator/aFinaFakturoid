@@ -100,7 +100,7 @@ See [Routing](routing-and-mappings.md#routing) and [Customers](routing-and-mappi
 | `orders.cancel_reason` | map language to text, `['en' => 'Order cancelled']` | yes | Reason on the full correction of a cancelled order, per invoice language |
 | `subjects.mode` | `per_customer` (default), `catch_all` | yes | One Fakturoid contact per buyer, or one for all private buyers |
 | `subjects.catch_all_subject_id` | int or `null` | yes | The contact used in `catch_all` mode |
-| `subjects.update` | text, `never` | yes | `never` never changes a contact that exists; `on_change` patches the linked contact when the buyer's data of an order differs from what was sent before (once per distinct data; data that goes back to an earlier version is not sent again). A failed update never stops an invoice |
+| `subjects.update` | text, `never` | yes | `never` never changes a contact that exists; `on_change` patches the linked or newly adopted contact when the buyer's data of an order differs from what was sent before (not when the data is what the contact was last sent; data that goes back to an earlier version, A then B then A, is sent again). A failed update never stops an invoice |
 | `subjects.ares` | text, `inherit` | yes | Sent as the contact's `setting_update_from_ares` |
 | `subjects.country_map` | map, `[]` | yes | Maps a country stored as free text to a country code |
 

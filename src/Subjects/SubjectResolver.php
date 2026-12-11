@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Subjects;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Operations\OperationClass;
@@ -29,6 +30,7 @@ use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\CustomIds;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The Fakturoid subject (contact) of an order's buyer (spec §7):
@@ -40,7 +42,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * 4. otherwise by email: search, then exact `email` (case-insensitive) over every page;
  * 5. `subject.create` through the OperationRunner.
  *
- * Adopting attaches the reference and never changes the subject; differing ids are SUBJECT_ID_MISMATCH. Every
+ * Adopting attaches the reference and changes the subject only with `subjects.update = on_change`; differing ids are SUBJECT_ID_MISMATCH. Every
  * "several", "mismatch" and the free plan's subject limit are reviews (ReviewRequired), never retried by themselves.
  * With `subjects.mode = catch_all`, private buyers all use `subjects.catch_all_subject_id`; companies still get
  * their own subject.
@@ -52,6 +54,7 @@ final class SubjectResolver
     public const SCOPE = 'fakturoid.subject.write';
 
     private const MAX = CustomIds::MAX;
+    private const SENT = 'fakturoid_subject_updates';
 
     /** Optional contact fields a patch clears with null; name, country and the technical settings always have a value. */
     private const CLEARABLE = ['full_name', 'email', 'phone', 'street', 'city', 'zip', 'registration_no', 'vat_no', 'local_vat_no'];
@@ -99,7 +102,13 @@ final class SubjectResolver
                     $orderKey, ['subject_id' => (int) $subject['id'], 'found_by' => $via, 'fields' => $mismatch]);
             }
 
-            return $this->attach($local, (int) $subject['id'], $via, $customId);
+            $match = $this->attach($local, (int) $subject['id'], $via, $customId);
+
+            if ($this->settings->get($connection, 'subjects.update', 'never') === 'on_change') {
+                $this->update($connection, $order, $client, $match->subjectId, $customId);
+            }
+
+            return $match;
         }
 
         return $this->attach($local, $this->create($connection, $order, $client, $customId), SubjectMatch::CREATED, $customId);
@@ -325,10 +334,12 @@ final class SubjectResolver
     }
 
     /**
-     * `subject.update` (spec §7.3, `subjects.update = on_change`): patches the linked contact with the buyer's data of
-     * this order. The operation key carries the hash of that data, so the same data is sent once. Best effort: the
-     * document carries the buyer's data itself (`client_*`), so a refused or lost update never stops an invoice, and
-     * the next order sends it again. Data that goes back to what an earlier update already sent is not sent again.
+     * `subject.update` (spec �7.3, `subjects.update = on_change`): patches the linked contact with the buyer's data of
+     * this order when it differs from what was last sent to that contact (`fakturoid_subject_updates`), so data that
+     * goes back to an earlier version (A, B, A) is sent again. The operation key carries the next send's number and
+     * the data hash: a retry of one send reuses its key, a later send never does. The sent hash is recorded only
+     * once the update is known applied. Best effort: the document carries the buyer's data itself (`client_*`), so a
+     * refused or lost update never stops an invoice, and the next order sends it again.
      */
     private function update(Connection $connection, OrderSnapshot $order, FakturoidClient $client, int $subjectId, string $customId): void
     {
@@ -342,13 +353,20 @@ final class SubjectResolver
 
         ksort($body);
         $hash = substr(hash('sha256', json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: ''), 0, 32);
+        $sent = $this->sent($connection, $subjectId);
+
+        if ($sent !== null && $sent->data_hash === $hash) {
+            return;
+        }
+
+        $sequence = ($sent === null ? 0 : (int) $sent->sequence) + 1;
 
         try {
-            $this->runner->run(
+            $result = $this->runner->run(
                 new OperationRequest(
-                    idempotencyKey: 'afinafakturoid/' . $connection->id() . '/subject.update/' . $subjectId . '/' . $hash,
+                    idempotencyKey: 'afinafakturoid/' . $connection->id() . '/subject.update/' . $subjectId . '/' . $sequence . '/' . $hash,
                     class: OperationClass::NORMAL_WRITE,
-                    body: ['subject_id' => $subjectId, 'hash' => $hash],
+                    body: ['subject_id' => $subjectId, 'sequence' => $sequence, 'hash' => $hash],
                     scope: self::SCOPE,
                     connectionId: $connection->id(),
                     environment: $connection->environment(),
@@ -377,8 +395,27 @@ final class SubjectResolver
                 static fn (OperationContext $context): Recovery => Recovery::absent(),
             );
         } catch (FakturoidException) {
-            // Left for the next order; see above.
+            return; // Left for the next order; see above.
         }
+
+        if ($result->succeeded()) {
+            $this->recordSent($connection, $subjectId, $hash, $sequence);
+        }
+    }
+
+    private function sent(Connection $connection, int $subjectId): ?object
+    {
+        return DB::table(self::SENT)->where(['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'subject_id' => $subjectId])->first();
+    }
+
+    /** Never moves the record back: a slower earlier send finishing late does not overwrite a later one. */
+    private function recordSent(Connection $connection, int $subjectId, string $hash, int $sequence): void
+    {
+        $key = ['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'subject_id' => $subjectId];
+        $row = ['data_hash' => $hash, 'sequence' => $sequence, 'updated_at' => Carbon::now()];
+
+        DB::table(self::SENT)->insertOrIgnore($key + $row);
+        DB::table(self::SENT)->where($key)->where('sequence', '<', $sequence)->update($row);
     }
 
     /** Absent only when the search is empty and the last send is older than the HTTP timeout plus the margin (§18.2). */
