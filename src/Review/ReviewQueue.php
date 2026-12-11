@@ -95,9 +95,9 @@ final class ReviewQueue
         return $item ?? $this->raise($connection->id(), $connection->environment(), $error->errorCode, $error->subjectKey, $error->details);
     }
 
-    public function resolve(int $id, string $actorId, string $reason): ReviewItem
+    public function resolve(int $id, string $actorId, string $reason, bool $requireReason = true): ReviewItem
     {
-        return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason);
+        return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $requireReason);
     }
 
     /**
@@ -134,9 +134,9 @@ final class ReviewQueue
         });
     }
 
-    public function dismiss(int $id, string $actorId, string $reason): ReviewItem
+    public function dismiss(int $id, string $actorId, string $reason, bool $requireReason = true): ReviewItem
     {
-        return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason);
+        return $this->close($id, ReviewItem::DISMISSED, $actorId, $reason, $requireReason);
     }
 
     /** @return array{source: string, entity_type: string, entity_id: string} the subject a delivery waiting for the item parks on */
@@ -259,9 +259,9 @@ final class ReviewQueue
         return is_string($value) ? Redactor::text($value, [], 200) : $value;
     }
 
-    private function close(int $id, string $status, string $actorId, string $reason): ReviewItem
+    private function close(int $id, string $status, string $actorId, string $reason, bool $requireReason = true): ReviewItem
     {
-        self::checkClose($actorId, $reason);
+        self::checkClose($actorId, $reason, $requireReason);
 
         // The close and its wake commit together. The wake also leaves a signal (aFina 0.1.34), so a delivery that
         // raised the item in a run still going parks due at once. A caller that publishes in the same transaction
@@ -277,11 +277,11 @@ final class ReviewQueue
         return $this->find($id) ?? throw new \RuntimeException("Review item {$id} disappeared.");
     }
 
-    private static function checkClose(string $actorId, string $reason): void
+    private static function checkClose(string $actorId, string $reason, bool $requireReason = true): void
     {
         $actorId = trim($actorId);
 
-        if ($actorId === '' || strlen($actorId) > 64 || trim($reason) === '') {
+        if ($actorId === '' || strlen($actorId) > 64 || ($requireReason && trim($reason) === '')) {
             throw new \InvalidArgumentException('Closing a review item needs an operator id (1 to 64 bytes) and a reason.');
         }
     }
@@ -292,7 +292,7 @@ final class ReviewQueue
             'status' => $status,
             'open_marker' => null,
             'resolved_by' => trim($actorId),
-            'reason' => Redactor::text(trim($reason), [], 500),
+            'reason' => trim($reason) === '' ? null : Redactor::text(trim($reason), [], 500),
             'updated_at' => Carbon::now(),
         ]);
     }

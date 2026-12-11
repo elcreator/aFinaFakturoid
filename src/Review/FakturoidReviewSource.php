@@ -67,7 +67,7 @@ final class FakturoidReviewSource implements ResolvesWithAction
 
     public function resolveWith(string $id, string $action, string $actor, string $reason): void
     {
-        ($this->actions)()->decide(self::id($id), $action, $actor, $reason);
+        ($this->actions)()->decide(self::id($id), $action, $actor, $reason, false);
     }
 
     public function resolve(string $id, string $actor, string $reason): void
