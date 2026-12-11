@@ -247,9 +247,7 @@ final class CaptureRecorder
                 }
             }
 
-            foreach ($closes as $id => $reason) {
-                $this->reviews->resolve($id, 'afinafakturoid', $reason);
-            }
+            $this->reviews->resolveAll($closes, 'afinafakturoid');
 
             if ($wake) {
                 Parking::wakeKey($db, Subject::of(self::orderSubject($target))->key(), Carbon::now());

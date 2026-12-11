@@ -48,6 +48,22 @@ it('frees the slot when an item is resolved or dismissed, so the problem coming 
         ->and(fn () => $this->queue->dismiss($reopened->id, '', 'no actor'))->toThrow(\InvalidArgumentException::class);
 });
 
+it('resolves several items at once, skipping one closed meanwhile, and refuses a missing operator or reason', function () {
+    $a = $this->queue->raise($this->conn, 'live', 'PAYMENT_REMOVED', 'fakturoid_payment:1');
+    $b = $this->queue->raise($this->conn, 'live', 'PAYMENT_REMOVED', 'fakturoid_payment:2');
+    $this->queue->dismiss($b->id, 'operator', 'Handled by hand.');
+
+    $closed = $this->queue->resolveAll([$a->id => 'Back in Fakturoid.', $b->id => 'Back in Fakturoid.'], 'afinafakturoid');
+
+    expect($closed)->toBe([$a->id])
+        ->and($this->queue->find($a->id)?->status)->toBe(ReviewItem::RESOLVED)
+        ->and($this->queue->find($a->id)?->reason)->toBe('Back in Fakturoid.')
+        ->and($this->queue->find($b->id)?->status)->toBe(ReviewItem::DISMISSED)
+        ->and($this->queue->resolveAll([], 'afinafakturoid'))->toBe([])
+        ->and(fn () => $this->queue->resolveAll([$a->id => ' '], 'afinafakturoid'))->toThrow(\InvalidArgumentException::class)
+        ->and(fn () => $this->queue->resolveAll([$a->id => 'x'], ''))->toThrow(\InvalidArgumentException::class);
+});
+
 it('keeps personal data out of the details and the reason', function () {
     $item = $this->queue->raise($this->conn, 'live', 'SUBJECT_ID_MISMATCH', 'order:shop:9', [
         'subject_id' => 100004,

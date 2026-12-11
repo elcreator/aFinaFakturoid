@@ -708,6 +708,39 @@ it('closes the removal of a restored payment only after the pass has captured it
         ->and(array_search('wake_signals', $locks, true))->toBeGreaterThan(max(array_keys($locks, 'stream', true)));
 });
 
+it('closes every review of a pass before its first wake signal, so a concurrent close of one of them cannot deadlock against it', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $first = ($this->bank)(50.00, '2026-12-07');
+    $second = ($this->bank)(71.00, '2026-12-08');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $saved = $this->fake->record('invoices', $this->proformaId)['payments'];
+    $this->fake->merchant()->removePayment($this->proformaId, $first);
+    $this->fake->merchant()->removePayment($this->proformaId, $second);
+    ($this->sync)();
+    $removed = ($this->reviews)(ReviewRequired::PAYMENT_REMOVED);
+    $this->fake->merchant()->edit($this->proformaId, ['payments' => $saved]);
+    // Review row closes and wake-signal counter locks, in the order the capture pass takes them.
+    $locks = [];
+    DB::listen(function ($query) use (&$locks) {
+        $sql = strtolower(ltrim($query->sql));
+
+        if (str_starts_with($sql, 'update') && str_contains($sql, 'fakturoid_reviews')) {
+            $locks[] = 'review';
+        } elseif (str_starts_with($sql, 'update') && str_contains($sql, 'afina_sequences') && in_array('wake_signals', $query->bindings, true)) {
+            $locks[] = 'signal';
+        }
+    });
+
+    ($this->sync)();
+
+    expect($removed)->toHaveCount(2)
+        ->and(array_map(fn ($r) => $this->s['reviews']->find($r->id)?->status, $removed))->toBe(['resolved', 'resolved'])
+        ->and(array_keys($locks, 'review', true))->toHaveCount(2)
+        ->and(max(array_keys($locks, 'review', true)))->toBeLessThan(array_search('signal', $locks, true));
+});
+
 it('keeps a final invoice parked on an open review for longer than its retries, and issues it once the review is closed', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
     ($this->issue)();
