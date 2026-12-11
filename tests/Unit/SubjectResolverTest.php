@@ -402,6 +402,28 @@ it('patches the linked contact once per changed buyer data when subjects.update 
         ->and($this->fake->calls('PATCH'))->toHaveCount(1);
 });
 
+it('sends the buyer data once when a first order adopts an existing contact and subjects.update is on_change', function () {
+    ($this->setUp)(['subjects' => ['update' => 'on_change']]);
+    $id = ($this->subject)(['custom_id' => 'evo:default:shop:customer:42', 'name' => 'Old Name', 'email' => 'old@example.test']);
+    $adopted = ($this->resolve)();
+
+    expect($adopted->via)->toBe(SubjectMatch::CUSTOM_ID)
+        ->and($this->fake->record('subjects', $id)['email'])->toBe('jana@example.test')
+        ->and($this->fake->calls('PATCH'))->toHaveCount(1);
+
+    ($this->resolve)(['localId' => '1002']);
+
+    expect($this->fake->calls('PATCH'))->toHaveCount(1); // the same data is not sent again
+});
+
+it('leaves an adopted contact alone by default', function () {
+    $id = ($this->subject)(['custom_id' => 'evo:default:shop:customer:42', 'name' => 'Old Name', 'email' => 'old@example.test']);
+    ($this->resolve)();
+
+    expect($this->fake->record('subjects', $id)['email'])->toBe('old@example.test')
+        ->and($this->fake->calls('PATCH'))->toHaveCount(0);
+});
+
 it('clears a contact field the buyer removed when subjects.update is on_change', function () {
     ($this->setUp)(['subjects' => ['update' => 'on_change']]);
     $first = ($this->resolve)(['customer' => fakturoidCustomer(['phone' => '+420123456789'])]);

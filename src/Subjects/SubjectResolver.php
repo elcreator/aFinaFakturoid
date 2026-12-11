@@ -40,7 +40,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * 4. otherwise by email: search, then exact `email` (case-insensitive) over every page;
  * 5. `subject.create` through the OperationRunner.
  *
- * Adopting attaches the reference and never changes the subject; differing ids are SUBJECT_ID_MISMATCH. Every
+ * Adopting attaches the reference and changes the subject only with `subjects.update = on_change`; differing ids are SUBJECT_ID_MISMATCH. Every
  * "several", "mismatch" and the free plan's subject limit are reviews (ReviewRequired), never retried by themselves.
  * With `subjects.mode = catch_all`, private buyers all use `subjects.catch_all_subject_id`; companies still get
  * their own subject.
@@ -99,7 +99,13 @@ final class SubjectResolver
                     $orderKey, ['subject_id' => (int) $subject['id'], 'found_by' => $via, 'fields' => $mismatch]);
             }
 
-            return $this->attach($local, (int) $subject['id'], $via, $customId);
+            $match = $this->attach($local, (int) $subject['id'], $via, $customId);
+
+            if ($this->settings->get($connection, 'subjects.update', 'never') === 'on_change') {
+                $this->update($connection, $order, $client, $match->subjectId, $customId);
+            }
+
+            return $match;
         }
 
         return $this->attach($local, $this->create($connection, $order, $client, $customId), SubjectMatch::CREATED, $customId);
