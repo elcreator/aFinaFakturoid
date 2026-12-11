@@ -1642,3 +1642,16 @@ it('decides a duplicate refund in the console with --decide and --action, and an
         ->and($this->s['reviews']->find((int) $id)->status)->toBe($action === 'both_real' ? 'resolved' : 'dismissed')
         ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('decision'))->toBe($action === 'both_real' ? 'both_real' : null);
 })->with(['duplicate', 'both_real']);
+
+it('refuses --both-real together with --action or --decide in the console instead of picking one', function () {
+    $own = fakturoidDuplicateRefund($this);
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), $input, $this->s['reviews'], fakturoidActions($this));
+    $id = (string) $own->review_id;
+
+    [$withAction] = $run(['--resolve' => $id, '--both-real' => true, '--action' => 'duplicate', '--reason' => 'x']);
+    [$withDecide] = $run(['--decide' => $id, '--action' => 'duplicate', '--both-real' => true, '--reason' => 'x']);
+
+    expect([$withAction, $withDecide])->toBe([1, 1])
+        ->and($this->s['reviews']->find((int) $id)->isOpen())->toBeTrue()
+        ->and(DB::table('fakturoid_refunds')->where('id', $own->id)->value('status'))->toBe('review');
+});

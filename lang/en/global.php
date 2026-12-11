@@ -377,7 +377,7 @@ return [
     'review_action_both_real_confirm' => 'The refund is corrected in Fakturoid (a corrective invoice, and a payment back if the invoice was paid) when its delivery runs again.',
     'review_action_not_offered' => 'Review item :id does not offer this decision.',
     'error_possible_duplicate_refund' => 'A refund\'s ref is held by another refund: it may be the same refund delivered twice.',
-    'remedy_possible_duplicate_refund' => 'Compare both refunds (the ref and the order in the details). Resolve if both are real: the refund is corrected in Fakturoid under its own key. Dismiss if it is a duplicate: nothing is corrected.',
+    'remedy_possible_duplicate_refund' => 'Compare both refunds (the ref and the order in the details). Choose "Both refunds are real" to have the refund corrected in Fakturoid under its own key, or "Duplicate" to correct nothing. When the item offers no such choice, correct the missing refund by hand in Fakturoid if both are real, then dismiss the item.',
     'console_reviews_options' => 'Give one review item id and the reason: --resolve=<id>, --dismiss=<id> or --decide=<id> --action=<decision>, with --reason="…".',
     'console_reviews_none' => 'No open review items.',
     'console_reviews_closed' => 'Review item :id is :status.',

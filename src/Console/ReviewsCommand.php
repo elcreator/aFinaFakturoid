@@ -39,9 +39,12 @@ class ReviewsCommand extends Command
         $id = $given[0];
         $reason = trim((string) $this->option('reason'));
         $bothReal = (bool) $this->option('both-real');
-        $action = $bothReal && $resolve !== '' ? ReviewActions::BOTH_REAL : trim((string) $this->option('action'));
+        $action = trim((string) $this->option('action'));
+        // --both-real is --action=both_real spelled for --resolve; never together with another choice.
+        $conflict = $bothReal && ($action !== '' || $decide !== '');
+        $action = $bothReal && $resolve !== '' && !$conflict ? ReviewActions::BOTH_REAL : $action;
 
-        if (count($given) > 1 || preg_match('~^[1-9]\d{0,17}$~', $id) !== 1 || $reason === '' || ($decide !== '' && $action === '')) {
+        if ($conflict || count($given) > 1 || preg_match('~^[1-9]\d{0,17}$~', $id) !== 1 || $reason === '' || ($decide !== '' && $action === '')) {
             $this->error(Lang::get('console_reviews_options'));
 
             return self::FAILURE;

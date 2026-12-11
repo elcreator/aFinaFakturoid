@@ -16,7 +16,7 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * through ReviewActions, as `fakturoid:reviews` does; for POSSIBLE_DUPLICATE_REFUND, Resolve is "both refunds are
  * real" (the refund is corrected) and Dismiss "a duplicate" (nothing is corrected).
  *
- * A duplicate refund the package can correct itself offers these two as actions only (aFina 0.1.34): `duplicate` and
+ * A duplicate refund the package can correct itself offers these two as actions only (aFina review actions): `duplicate` and
  * `both_real`, the latter with a warning, so an operator never picks one through a generic button.
  */
 final class FakturoidReviewSource implements ResolvesWithAction

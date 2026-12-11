@@ -134,7 +134,7 @@ aFina's **Reviews** tab (source *Fakturoid*), its daily digest and health, each 
   as the tab does, with the actor `console`.
 
 A `POSSIBLE_DUPLICATE_REFUND` the package can correct itself shows two decisions instead of **Resolve** and
-**Dismiss** (aFina 0.1.34 review actions; the generic buttons are refused for it):
+**Dismiss** (aFina review actions; the generic buttons are refused for it):
 
 - **Both refunds are real** (`both_real`, asks for a confirmation): the refund is corrected in Fakturoid under its
   own correction key when its delivery, parked on the item, runs again.
