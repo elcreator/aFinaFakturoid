@@ -109,8 +109,12 @@ final class ReviewActions
             throw $e;
         } catch (\InvalidArgumentException) {
             throw new ReviewException(Lang::get('review_close_options'));
-        } catch (\RuntimeException) {
-            // ReviewQueue: closed meanwhile (its message names no secret, but the operator text is ours).
+        } catch (\RuntimeException $e) {
+            // ReviewQueue's plain RuntimeException: closed meanwhile. A database error stays what it is.
+            if ($e::class !== \RuntimeException::class) {
+                throw $e;
+            }
+
             throw new ReviewException(Lang::get('review_not_open', ['id' => '-']));
         }
     }

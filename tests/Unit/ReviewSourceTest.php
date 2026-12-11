@@ -71,3 +71,10 @@ it('resolves and dismisses with the actor and reason, and refuses unknown, close
     expect(fn () => $this->source->resolve((string) $c->id, 'manager:3', '  '))->toThrow(ReviewException::class)
         ->and($this->queue->find($c->id)->isOpen())->toBeTrue();
 });
+
+it('lets a database error through instead of reporting the item as closed', function () {
+    $a = $this->queue->raise($this->conn, 'live', 'PDF_NOT_READY', 'order:shop:1');
+    \Illuminate\Support\Facades\DB::statement('CREATE TRIGGER fail_close BEFORE UPDATE ON fakturoid_reviews BEGIN SELECT RAISE(ABORT, \'disk full\'); END');
+
+    expect(fn () => $this->source->resolve((string) $a->id, 'manager:3', 'downloaded'))->toThrow(\Illuminate\Database\QueryException::class);
+});
