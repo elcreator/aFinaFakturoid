@@ -17,6 +17,8 @@ All notable changes to this package are recorded here. The format follows
   A delivery whose review was closed while it still ran (before it parked) runs again at once instead of at its
   safety recheck: closing an item leaves an aFina wake signal (aFina 0.1.34, now the minimum), so the package's own
   early rerun and the `fakturoid:poll` re-wake of recently closed items are gone.
+  A payment pass closes the reviews it settles (payment back, tax document recorded) after its captures, as aFina
+  requires a publish to come before a wake in one transaction.
 
 ### Changed
 

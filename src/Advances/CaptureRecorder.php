@@ -143,6 +143,8 @@ final class CaptureRecorder
             $finance = null;
             $sum = null;
             $wake = false;
+            // Review items to close, closed after the loop: a close wakes, and a later capture publishes, which must come first.
+            $closes = [];
 
             foreach ($payments as $payment) {
                 $row = $rows[$payment['id']] ?? null;
@@ -158,7 +160,7 @@ final class CaptureRecorder
                         $wake = true;
                         $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
                     } else {
-                        $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment) || $wake;
+                        $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment, $closes) || $wake;
                     }
 
                     continue;
@@ -171,7 +173,7 @@ final class CaptureRecorder
                     $removed = $this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_REMOVED, 'fakturoid_payment:' . $payment['id']);
 
                     if ($removed !== null) {
-                        $this->reviews->resolve($removed->id, 'afinafakturoid', 'The payment is back in Fakturoid.');
+                        $closes[$removed->id] = 'The payment is back in Fakturoid.';
                     }
 
                     $row = $this->advances->find($connection->id(), $payment['id'], $db);
@@ -190,7 +192,7 @@ final class CaptureRecorder
                         $receipt['reviews'][] = $item->code;
                     }
 
-                    $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment) || $wake;
+                    $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment, $closes) || $wake;
 
                     continue;
                 }
@@ -243,6 +245,10 @@ final class CaptureRecorder
                     $receipt['reviews'][] = $this->raise($connection, $target, ReviewRequired::PAYMENT_REMOVED, ['id' => $id, 'amount_minor' => (int) $row->amount_minor,
                         'paid_on' => substr((string) $row->received_on, 0, 10)], ['finance_payment_id' => $row->capture_ref])->code;
                 }
+            }
+
+            foreach ($closes as $id => $reason) {
+                $this->reviews->resolve($id, 'afinafakturoid', $reason);
             }
 
             if ($wake) {
@@ -475,7 +481,8 @@ final class CaptureRecorder
     }
 
     /** Status and tax document of a row brought up to date; true when a tax document appeared (deliveries may wake). */
-    private function refresh(ConnectionInterface $db, object $row, array $common, Connection $connection, InboundTarget $target, ?string $scenario, array $payment): bool
+    /** @param array<int, string> $closes review items to close after the pass, with their reasons */
+    private function refresh(ConnectionInterface $db, object $row, array $common, Connection $connection, InboundTarget $target, ?string $scenario, array $payment, array &$closes): bool
     {
         $documented = ($row->tax_document_id === null && $payment['tax_document_id'] !== null) || ($common['status'] !== $row->status && $common['status'] === Advances::DOCUMENTED);
         $changes = array_filter($common, static fn ($v, $k) => (string) $row->{$k} !== (string) $v, ARRAY_FILTER_USE_BOTH);
@@ -490,7 +497,7 @@ final class CaptureRecorder
                 $open = $this->reviews->findOpen($connection->id(), $code, 'fakturoid_payment:' . $payment['id']);
 
                 if ($open !== null) {
-                    $this->reviews->resolve($open->id, 'afinafakturoid', 'The tax document is recorded.');
+                    $closes[$open->id] = 'The tax document is recorded.';
                 }
             }
         }
