@@ -122,6 +122,22 @@ and would hide this one.
 - `php artisan fakturoid:invoice <order> --reason="…"`: issues the invoice of an order now in its routed connection
   (the manual trigger; see [Issuing invoices and payments](invoicing.md#issuing-invoices-and-payments)).
 
+## Operator reviews
+
+What the package cannot decide on its own (a possible duplicate, an amount that does not add up, a document changed
+in Fakturoid) becomes a review item in `fakturoid_reviews`. With aFina 0.1.19 or later the open items appear in
+aFina's **Reviews** tab (source *Fakturoid*), its daily digest and health, each with what to do; **Resolve** and
+**Dismiss** there ask for a reason and keep it with the item, with the manager as the actor.
+
+- `php artisan fakturoid:reviews [--code=CODE] [--page=N]`: lists the open items (50 per page).
+- `php artisan fakturoid:reviews --resolve=<id> --reason="…"` or `--dismiss=<id> --reason="…"`: closes one, exactly
+  as the tab does, with the actor `console`.
+
+For `POSSIBLE_DUPLICATE_REFUND`, **Resolve** means "both refunds are real": the refund is corrected in Fakturoid
+under its own correction key when its delivery, parked on the item, runs again; the console asks for `--both-real`
+with `--resolve`. **Dismiss** means "a duplicate": nothing is corrected. See
+[Refunds and cancellations](invoicing.md#refunds-and-cancellations).
+
 ## Plans and quotas
 
 | Plan | Requests a month | Webhooks | Bank pairing | Inventory | Peppol |

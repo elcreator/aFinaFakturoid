@@ -42,6 +42,9 @@ final class InvoiceDelivery
 {
     public const SOURCE = 'afinafakturoid';
 
+    /** How soon a delivery runs again when a review it parks on was closed while it ran (waiting()). */
+    public const CLOSED_REVIEW_WAKE_SECONDS = 5;
+
     public function __construct(
         private readonly ConnectionRepository $connections,
         private readonly FakturoidClients $clients,
@@ -57,6 +60,9 @@ final class InvoiceDelivery
     ) {
     }
 
+    /** When the running consumer call started (waiting()). */
+    private ?\Carbon\Carbon $ranFrom = null;
+
     /**
      * `refunds.v1`: each refunded order on its own, as the orders of one capture (each()): one that waits, fails or
      * raises a review holds back none of the others. Rule 2 does not apply: a refund of a Fakturoid bank payment (after
@@ -64,6 +70,8 @@ final class InvoiceDelivery
      */
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
+        $this->ranFrom = \Carbon\Carbon::now();
+
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
@@ -97,6 +105,8 @@ final class InvoiceDelivery
     /** `payments.v1`: a capture issues the invoice (`on_payment`) and is posted as a payment on it. */
     public function payment(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
+        $this->ranFrom = \Carbon\Carbon::now();
+
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
@@ -179,7 +189,7 @@ final class InvoiceDelivery
         if ($waits !== []) {
             $wakeOn = array_values(array_unique(array_merge(...array_map(static fn (WaitingFor $w) => $w->wakeOn, $waits)), SORT_REGULAR));
 
-            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
+            return $this->waiting(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
         }
 
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
@@ -192,6 +202,8 @@ final class InvoiceDelivery
      */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
+        $this->ranFrom = \Carbon\Carbon::now();
+
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
@@ -388,6 +400,37 @@ final class InvoiceDelivery
             return $this->reviews->settle($e, $connection);
         }
 
+        if ($e instanceof WaitingFor) {
+            return $this->waiting($e);
+        }
+
         return $this->mapper->map($e, fn (): bool => $this->clients->forConnection($connection)->ping());
+    }
+
+    /**
+     * The park of a delivery waiting for review items. Closing an item wakes only a delivery already parked (KR-47), so
+     * one closed while this delivery ran (after it was raised, while other orders were handled) would wake nothing: the
+     * delivery then runs again in a few seconds instead of at its safety recheck. Only an item closed during this run
+     * counts, so a wait that outlives its item backs off as before.
+     */
+    private function waiting(WaitingFor $e): DeliveryOutcome
+    {
+        $outcome = $this->mapper->map($e);
+
+        if ($outcome->kind !== DeliveryOutcome::PARKED || $this->ranFrom === null) {
+            return $outcome;
+        }
+
+        foreach ($e->wakeOn as $subject) {
+            $id = ($subject['entity_type'] ?? null) === 'fakturoid_review' ? (int) ($subject['entity_id'] ?? 0) : 0;
+            $item = $id > 0 ? $this->reviews->find($id) : null;
+
+            // Stored to the second: the second the run started counts as during it.
+            if ($item !== null && !$item->isOpen() && \Carbon\Carbon::parse($item->updatedAt)->greaterThanOrEqualTo($this->ranFrom->copy()->startOfSecond())) {
+                return DeliveryOutcome::park($outcome->code, $outcome->error, $e->wakeOn, null, $outcome->remedy, \Carbon\Carbon::now()->addSeconds(self::CLOSED_REVIEW_WAKE_SECONDS));
+            }
+        }
+
+        return $outcome;
     }
 }

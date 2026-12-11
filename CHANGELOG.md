@@ -5,6 +5,19 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The review queue is aFina's review source `fakturoid` (aFina 0.1.19, now the minimum): open items appear in the
+  Reviews tab, digest and health with their title and remedy, and are resolved or dismissed there with a reason.
+  `fakturoid:reviews` lists them and closes one the same way (actor `console`).
+- `POSSIBLE_DUPLICATE_REFUND` on a refund's own row parks its delivery on the item. Resolving it means "both
+  refunds are real": the row is marked `both_real` (`fakturoid_refunds.decision`) and the woken delivery corrects
+  the refund under its own correction key, once. Dismissing it means "a duplicate", as before. The console asks for
+  `--both-real`. A review without a key of its own or a waiting delivery is refused and corrected by hand.
+  A delivery whose review was closed while it still ran (before it parked) runs again within seconds instead of
+  at its safety recheck. One that parked just after the close is woken by the next `fakturoid:poll` tick (every
+  minute) instead.
+
 ### Changed
 
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).

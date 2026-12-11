@@ -26,6 +26,9 @@ final class ReviewQueue
 {
     public const TABLE = 'fakturoid_reviews';
 
+    /** How far back the poll tick looks for closed items (wakeRecentlyClosed()): a few minute ticks, so a late one still counts. */
+    public const REWAKE_SECONDS = 180;
+
     public const MAX_DETAILS = 20;
 
     /** Detail keys that name personal data, whatever the caller meant. */
@@ -110,6 +113,27 @@ final class ReviewQueue
         return ['source' => 'afinafakturoid', 'entity_type' => 'fakturoid_review', 'entity_id' => (string) $id];
     }
 
+    /**
+     * Wakes again the deliveries parked on items closed in the last `$seconds` (the `fakturoid:poll` tick). A close
+     * wakes only deliveries already parked (KR-47): one whose park the worker stored just after the close would wait
+     * for its safety recheck (up to `recheck_max_minutes`). A delivery not parked on them is left alone.
+     *
+     * @return int the deliveries made due
+     */
+    public function wakeRecentlyClosed(int $seconds = self::REWAKE_SECONDS): int
+    {
+        $now = Carbon::now();
+        $ids = $this->db()->table(self::TABLE)->whereIn('status', [ReviewItem::RESOLVED, ReviewItem::DISMISSED])
+            ->where('updated_at', '>=', $now->copy()->subSeconds($seconds))->pluck('id')->all();
+        $woken = 0;
+
+        foreach ($ids as $id) {
+            $woken += Parking::wakeKey($this->db(), Subject::of(self::subject((int) $id))->key(), $now);
+        }
+
+        return $woken;
+    }
+
     public function find(int $id): ?ReviewItem
     {
         $row = $this->db()->table(self::TABLE)->where('id', $id)->first();
@@ -162,6 +186,27 @@ final class ReviewQueue
             ->orderBy('id')
             ->limit(max(1, min(500, $limit)))
             ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /**
+     * Open items of all connections oldest first, `$limit` after the first `$offset` (the operator's inbox pages).
+     *
+     * @return list<ReviewItem>
+     */
+    public function openPage(int $offset, int $limit, ?string $code = null): array
+    {
+        return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)
+            ->when($code !== null, static fn ($q) => $q->where('code', $code))
+            ->orderBy('id')->offset(max(0, $offset))->limit(max(1, min(500, $limit)))
+            ->get()->map(static fn (object $row) => self::hydrate($row))->all();
+    }
+
+    /** Open items of all connections, only those raised at or after `$since` when given. */
+    public function openCount(?\DateTimeInterface $since = null): int
+    {
+        return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)
+            ->when($since !== null, static fn ($q) => $q->where('created_at', '>=', Carbon::instance($since)->setTimezone(Carbon::now()->getTimezone())->format('Y-m-d H:i:s')))
+            ->count();
     }
 
     /** @return list<ReviewItem> open items about one subject, such as an order */

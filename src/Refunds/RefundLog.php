@@ -29,6 +29,9 @@ final class RefundLog
     /** Statuses whose correction may still be due. */
     public const OPEN = [self::PENDING, self::REVIEW];
 
+    /** `decision`: a person resolved the refund's duplicate review as "both refunds are real" (ReviewActions). */
+    public const BOTH_REAL = 'both_real';
+
     public function __construct(private readonly ?string $db = null)
     {
     }

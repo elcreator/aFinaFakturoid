@@ -8,12 +8,14 @@ use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Inbound\Poller;
 use Elcreator\aFinaFakturoid\Inbound\PollJob;
+use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Illuminate\Console\Command;
 
 /**
  * The scheduler tick of polling (spec §16.2), every minute: queues `fakturoid.poll` for each usable connection this
- * instance polls whose `next_at` has come. `--now` queues it regardless of `next_at`.
+ * instance polls whose `next_at` has come. `--now` queues it regardless of `next_at`. It also wakes deliveries parked
+ * on review items closed in the last minutes (ReviewQueue::wakeRecentlyClosed()), polling on or off.
  */
 class PollCommand extends Command
 {
@@ -21,8 +23,10 @@ class PollCommand extends Command
 
     protected $description = 'Queue Fakturoid polling for the connections that are due.';
 
-    public function handle(FakturoidConnections $connections, Poller $poller, TaskQueue $jobs): int
+    public function handle(FakturoidConnections $connections, Poller $poller, TaskQueue $jobs, ReviewQueue $reviews): int
     {
+        $reviews->wakeRecentlyClosed();
+
         if (!$poller->enabled()) {
             $this->line(Lang::get('console_poll_queued', ['count' => 0]));
 

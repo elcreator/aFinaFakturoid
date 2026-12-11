@@ -54,6 +54,7 @@ use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Console\RefundCommand;
+use Elcreator\aFinaFakturoid\Console\ReviewsCommand;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
@@ -85,7 +86,10 @@ use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
+use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
+use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
@@ -130,6 +134,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
+        $this->app->singleton(ReviewActions::class, static fn ($app) => new ReviewActions($app->make(ReviewQueue::class), $app->make(RefundLog::class)));
         $this->app->singleton(FakturoidMappings::class, static fn ($app) => new FakturoidMappings($app->make(MappingRepository::class), $app->make(Settings::class)));
         $this->app->singleton(FakturoidMappingValidator::class, static fn ($app) => new FakturoidMappingValidator($app->make(FakturoidClients::class)));
         $this->app->singleton(MappingTransfer::class, static fn ($app) => new MappingTransfer($app->make(MappingRepository::class), $app->make(FakturoidMappingValidator::class)));
@@ -450,7 +455,12 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(dirname(__DIR__) . '/database/migrations');
         $this->commands([AccountsCommand::class, DoctorCommand::class, MappingsExportCommand::class, MappingsImportCommand::class, MappingsCheckCommand::class, InvoiceCommand::class,
             ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class,
-            FinalInvoiceCommand::class, RefundCommand::class]);
+            FinalInvoiceCommand::class, RefundCommand::class, ReviewsCommand::class]);
+        // The review queue in aFina's Reviews tab (aFina 0.1.19), built only when aFina lists its sources.
+        $this->whenResolved(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get('fakturoid') ?? $sources->add(new FakturoidReviewSource(
+            static fn () => $app->make(ReviewQueue::class),
+            static fn () => $app->make(ReviewActions::class),
+        )));
         if ((bool) $this->app['config']->get('cms.settings.' . self::NAME . '.enabled', true)) {
             Schedules::everyMinute($this->app, 'fakturoid:poll');
             Schedules::every($this->app, 'fakturoid:advances', 60);
