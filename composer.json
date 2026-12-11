@@ -1,6 +1,6 @@
 {
   "name": "elcreator/afinafakturoid",
-  "description": "aFinaFakturoid: Fakturoid invoicing connector for Evolution CMS shops, built on the aFina integration kernel.",
+  "description": "aFinaFakturoid helps Czech Evolution CMS shop owners get Fakturoid invoices, proformas and tax documents for their orders without retyping them, by taking orders, payments and connections from the aFina integration kernel and sending them to the Fakturoid API.",
   "type": "evolutioncms-plugin",
   "keywords": ["evo", "evocms", "evolution-cms", "fakturoid", "invoicing", "accounting", "integration"],
   "license": "GPL-3.0-or-later",
