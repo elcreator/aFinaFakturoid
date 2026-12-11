@@ -402,6 +402,18 @@ it('patches the linked contact once per changed buyer data when subjects.update 
         ->and($this->fake->calls('PATCH'))->toHaveCount(1);
 });
 
+it('clears a contact field the buyer removed when subjects.update is on_change', function () {
+    ($this->setUp)(['subjects' => ['update' => 'on_change']]);
+    $first = ($this->resolve)(['customer' => fakturoidCustomer(['phone' => '+420123456789'])]);
+    ($this->resolve)(['localId' => '1002', 'customer' => fakturoidCustomer(['phone' => '+420123456789'])]);
+
+    expect($this->fake->record('subjects', $first->subjectId)['phone'])->toBe('+420123456789');
+
+    ($this->resolve)(['localId' => '1003', 'customer' => fakturoidCustomer(['phone' => null])]);
+
+    expect($this->fake->record('subjects', $first->subjectId)['phone'])->toBeNull();
+});
+
 it('does not stop the order when the contact update is refused', function () {
     ($this->setUp)(['subjects' => ['update' => 'on_change']]);
     $first = ($this->resolve)();

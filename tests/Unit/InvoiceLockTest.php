@@ -45,3 +45,35 @@ it('does not lock an unpaid invoice, nor any invoice while the setting is off', 
 
     expect($this->fake->record('invoices', $this->id)['locked_at'] ?? null)->toBeNull();
 });
+
+it('retries the job after a lost lock answer and recovers by reading, without sending the lock again', function () {
+    fakturoidLockSetup($this, true);
+    $this->fake->merchant()->pay($this->id);
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/fire.json');
+    $this->s['inboundQueue']->enqueue($this->connection, $this->id);
+    fakturoidWork($this->s, 1);
+
+    $job = \Illuminate\Support\Facades\DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE)->first();
+
+    expect($job->status)->toBe('retry')
+        ->and($this->fake->record('invoices', $this->id)['locked_at'])->not->toBeNull();
+
+    fakturoidTravel($this->fake, 4000);
+    fakturoidWork($this->s);
+
+    expect(\Illuminate\Support\Facades\DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE)->value('status'))->toBe('succeeded')
+        ->and(array_filter($this->fake->calls('POST'), static fn ($c) => str_ends_with($c->path, 'fire.json')))->toHaveCount(1);
+});
+
+it('does not lock a document that is no longer paid when it is read again just before the lock', function () {
+    fakturoidLockSetup($this, true);
+    $paymentId = $this->fake->merchant()->pay($this->id);
+    $stale = $this->fake->record('invoices', $this->id);
+    $this->fake->merchant()->removePayment($this->id, $paymentId);
+    $target = $this->s['targets']->find($this->connection, $this->id);
+    $locker = new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($this->s['runner'], $this->s['settings']);
+
+    expect($locker->lock($this->connection, $target, $stale, $this->s['client']))->toBeNull()
+        ->and(array_filter($this->fake->calls('POST'), static fn ($c) => str_ends_with($c->path, 'fire.json')))->toHaveCount(0)
+        ->and($this->fake->record('invoices', $this->id)['locked_at'] ?? null)->toBeNull();
+});

@@ -53,6 +53,9 @@ final class SubjectResolver
 
     private const MAX = CustomIds::MAX;
 
+    /** Optional contact fields a patch clears with null; name, country and the technical settings always have a value. */
+    private const CLEARABLE = ['full_name', 'email', 'phone', 'street', 'city', 'zip', 'registration_no', 'vat_no', 'local_vat_no'];
+
     public function __construct(
         private readonly ExternalReferenceRepository $references,
         private readonly OperationRunner $runner,
@@ -331,6 +334,12 @@ final class SubjectResolver
     {
         $body = $this->payload($connection, $order, $customId);
         unset($body['custom_id'], $body['type']);
+
+        // The create payload drops empty fields; a patch must send them as null, or a removed phone or VAT number stays.
+        foreach (self::CLEARABLE as $field) {
+            $body[$field] ??= null;
+        }
+
         ksort($body);
         $hash = substr(hash('sha256', json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: ''), 0, 32);
 

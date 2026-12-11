@@ -56,6 +56,7 @@ final class InvoiceLocker
 
         $id = $target->invoiceId;
         $refused = null;
+        $stale = false;
         $result = $this->runner->run(
             new OperationRequest(
                 idempotencyKey: InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/document.lock/' . $id),
@@ -68,10 +69,19 @@ final class InvoiceLocker
                 target: 'invoice:' . $id,
                 recovery: RecoveryStrategy::QUERY,
             ),
-            function (OperationContext $context) use ($client, $id, &$refused): array {
+            function (OperationContext $context) use ($client, $id, &$refused, &$stale): array {
                 try {
-                    if (self::locked((array) $client->get("invoices/{$id}.json")->data)) {
+                    $fresh = (array) $client->get("invoices/{$id}.json")->data;
+
+                    if (self::locked($fresh)) {
                         return ['locked' => $id, 'existing' => true];
+                    }
+
+                    // The document read by the caller may be older than this read: lock only what is still paid.
+                    if (($fresh['status'] ?? null) !== 'paid' || ($fresh['cancelled_at'] ?? null) !== null) {
+                        $stale = true;
+
+                        throw new OperationNotSentException("Document {$id} is no longer paid in full.");
                     }
 
                     $client->post("invoices/{$id}/fire.json", null, ['event' => 'lock']);
@@ -111,11 +121,16 @@ final class InvoiceLocker
             return ($result->result['existing'] ?? false) ? 'existing' : 'locked';
         }
 
+        if ($stale) {
+            return null;
+        }
+
         if ($refused instanceof ValidationFailed || $refused instanceof PolicyRefused) {
             return 'refused';
         }
 
-        throw $refused ?? new InDoubt("Whether Fakturoid locked document {$id} is not known yet; it is read again before anything is sent.");
+        // Retryable: the operation stays open and the next attempt recovers it by reading the document, never by sending again.
+        throw $refused ?? new Transient(Transient::UNKNOWN, "Whether Fakturoid locked document {$id} is not known yet; it is read again before anything is sent.");
     }
 
     /** @param array<string, mixed> $invoice */
