@@ -523,3 +523,67 @@ it('neither accepts webhooks nor schedules polling while the package is disabled
     expect($app->make(\Elcreator\aFina\Webhooks\WebhookRegistry::class)->verifier('fakturoid'))->toBeNull()
         ->and($app->make(\Illuminate\Console\Scheduling\Schedule::class)->events())->toBe([]);
 });
+
+function fakturoidKernelRegistries(bool $enabled): array
+{
+    fakturoidBoot();
+    $app = \Illuminate\Container\Container::getInstance();
+    $app['config']->set('cms.settings', ['aFinaFakturoid' => ['enabled' => $enabled]]);
+    $app->instance(\Illuminate\Http\Client\Factory::class, new \Illuminate\Http\Client\Factory());
+    $app->singleton(\Elcreator\aFina\Mappings\MappingRepository::class);
+    $app->singleton(\Elcreator\aFina\References\ExternalReferenceRepository::class);
+    $app->singleton(\Elcreator\aFina\Jobs\TaskQueue::class, static fn ($app) => new \Elcreator\aFina\Jobs\DatabaseTaskQueue($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)));
+    foreach ([\Elcreator\aFina\Connections\ConnectionSources::class, \Elcreator\aFina\Jobs\JobHandlerRegistry::class,
+        \Elcreator\aFina\Finance\ProviderRegistry::class, \Elcreator\aFina\Webhooks\WebhookRegistry::class,
+        \Elcreator\aFina\Review\ReviewSources::class] as $class) {
+        $app->singleton($class);
+    }
+    $provider = new class ($app) extends aFinaFakturoidServiceProvider {
+        public array $commandList = [];
+
+        public function commands($commands)
+        {
+            $this->commandList = is_array($commands) ? $commands : func_get_args();
+        }
+    };
+    $provider->register();
+    $provider->boot();
+    $jobs = $app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+
+    return [
+        'sources' => $app->make(\Elcreator\aFina\Connections\ConnectionSources::class)->schema('fakturoid') !== null,
+        'jobs' => $jobs->has(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE) || $jobs->has(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE),
+        'internal' => $app->make(\Elcreator\aFina\Finance\ProviderRegistry::class)->hasInternalSource('fakturoid'),
+        'webhook' => $app->make(\Elcreator\aFina\Webhooks\WebhookRegistry::class)->verifier('fakturoid') !== null,
+        'review' => $app->make(\Elcreator\aFina\Review\ReviewSources::class)->get('fakturoid') !== null,
+        'commands' => $provider->commandList !== [],
+    ];
+}
+
+it('registers nothing in the kernel when enabled is false', function () {
+    expect(fakturoidKernelRegistries(false))->toBe([
+        'sources' => false, 'jobs' => false, 'internal' => false, 'webhook' => false, 'review' => false, 'commands' => false,
+    ]);
+});
+
+it('registers everything in the kernel when enabled is true', function () {
+    expect(fakturoidKernelRegistries(true))->toBe([
+        'sources' => true, 'jobs' => true, 'internal' => true, 'webhook' => true, 'review' => true, 'commands' => true,
+    ]);
+});
+
+it('reads the enabled flag from AFINAFAKTUROID_ENABLED, on by default', function () {
+    $file = fakturoidPath('config/aFinaFakturoid.php');
+    $was = getenv('AFINAFAKTUROID_ENABLED');
+    putenv('AFINAFAKTUROID_ENABLED=false');
+    $_ENV['AFINAFAKTUROID_ENABLED'] = 'false';
+    $off = (require $file)['enabled'];
+    putenv('AFINAFAKTUROID_ENABLED');
+    unset($_ENV['AFINAFAKTUROID_ENABLED']);
+    $on = (require $file)['enabled'];
+    if ($was !== false) {
+        putenv('AFINAFAKTUROID_ENABLED=' . $was);
+    }
+
+    expect($off)->toBeFalse()->and($on)->toBeTrue();
+});

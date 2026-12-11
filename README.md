@@ -43,6 +43,16 @@ composer require elcreator/afinafakturoid
 2. Click **Connect** on the connection's card and approve the app on Fakturoid's page.
 3. Check the connection with the health check; see [Connection](docs/connection.md) for every field and the console.
 
+## Turning the package off
+
+`AFINAFAKTUROID_ENABLED=false` (or `enabled => false` in the settings file) stops the package: it registers no
+connection kind, event consumers, jobs, webhook verifier, review source, console commands or schedules. Migrations,
+the published config and translations stay. The package keeps no subject-data listener of its own, so there is none
+to leave running. Events published while it is off are not queued for it and do not arrive after it is turned back
+on. To pause only temporarily, pause the package's consumer in the manager (Deliveries) or disable the connection
+(`afina:connection:disable`): the queue keeps filling. For a staging copy of a site set
+`AFINAFAKTUROID_ENABLED=false`.
+
 ## Documentation
 
 - [Configuration reference](docs/configuration.md): every option and where it is set

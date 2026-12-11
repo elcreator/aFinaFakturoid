@@ -72,7 +72,7 @@ All keys are in `config/aFinaFakturoid.php`. "Per connection" means `overrides` 
 
 | Key | Type, default | Per connection | Meaning |
 |---|---|---|---|
-| `enabled` | bool, `true` | no | `false` stops the package's jobs and the poller. Nothing is sent to Fakturoid |
+| `enabled` | bool, `true` (env `AFINAFAKTUROID_ENABLED`) | no | `false` registers nothing in the kernel: no connection kind, consumers, jobs, webhook verifier, review source, console commands or schedules. Nothing is sent to Fakturoid |
 | `site` | text, `default` | no | Part of every `custom_id`: `evo:<site>:<order source>:order:<id>`. Do not change it once documents exist. See [Customers](routing-and-mappings.md#customers-subjects) |
 | `fakturoid.timezone` | time zone, `Europe/Prague` | yes | The zone of Fakturoid dates and months. See [Plans and quotas](connection.md#plans-and-quotas) |
 | `operations.absent_margin_seconds` | int, `120` | yes | Added to `http.timeout` before a send of unknown outcome is decided. See [Fakturoid API notes](fakturoid-api-notes.md) |
