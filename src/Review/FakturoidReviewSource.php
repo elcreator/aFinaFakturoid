@@ -16,8 +16,8 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * through ReviewActions, as `fakturoid:reviews` does; for POSSIBLE_DUPLICATE_REFUND, Resolve is "both refunds are
  * real" (the refund is corrected) and Dismiss "a duplicate" (nothing is corrected).
  *
- * A duplicate refund the package can correct itself offers these two as actions only (aFina review actions): `duplicate` and
- * `both_real`, the latter with a warning, so an operator never picks one through a generic button.
+ * An item with decisions (ReviewActions::decisions()) offers them as actions only (aFina review actions), with a
+ * warning where one sends or records money, so an operator never picks one through a generic button.
  */
 final class FakturoidReviewSource implements ResolvesWithAction
 {
@@ -103,10 +103,16 @@ final class FakturoidReviewSource implements ResolvesWithAction
             Lang::has("error_{$code}") ? Lang::get("error_{$code}") : Lang::get('review_title', ['code' => $item->code]),
             Lang::has("remedy_{$code}") ? Lang::get("remedy_{$code}") : Lang::get('review_remedy'),
             $details,
-            array_map(static fn (string $key) => new ReviewAction($key, Lang::get("review_action_{$key}"),
-                $key === ReviewActions::BOTH_REAL ? Lang::get('review_action_both_real_confirm') : ''), $decisions),
+            array_map(static fn (string $key) => new ReviewAction($key, Lang::get(self::actionKey($code, $key)),
+                Lang::has(self::actionKey($code, $key) . '_confirm') ? Lang::get(self::actionKey($code, $key) . '_confirm') : ''), $decisions),
             $decisions === [] ? InboxItem::CLOSABLE_ANY : InboxItem::CLOSABLE_ACTIONS_ONLY,
         );
+    }
+
+    /** The label key of an action: one of its own for the code when the same action reads otherwise elsewhere. */
+    public static function actionKey(string $code, string $action): string
+    {
+        return Lang::has("review_action_{$code}_{$action}") ? "review_action_{$code}_{$action}" : "review_action_{$action}";
     }
 
     private static function id(string $id): int

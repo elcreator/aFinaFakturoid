@@ -127,6 +127,24 @@ it('holds a bank payment beyond what the order still lacks as POSSIBLE_DUPLICATE
         ->and(($this->rows)()[0]->capture_status)->toBe($captured === 1 ? 'captured' : 'not_captured');
 })->with([['resolve', 1], ['dismiss', 0]]);
 
+it('captures a held duplicate payment decided as real_payment, and never one decided as duplicate', function (string $action, int $captured) {
+    ($this->issue)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000c0de')];
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $row = ($this->rows)()[0];
+    $source = new \Elcreator\aFinaFakturoid\Review\FakturoidReviewSource(fn () => $this->s['reviews'],
+        fn () => new \Elcreator\aFinaFakturoid\Review\ReviewActions($this->s['reviews'], new \Elcreator\aFinaFakturoid\Refunds\RefundLog()));
+    $offered = array_column($source->find((string) $row->hold_review_id)->toArray()['actions'], 'key');
+    $source->resolveWith((string) $row->hold_review_id, $action, 'manager:3', 'checked the bank statement');
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($offered)->toBe(['real_payment', 'duplicate'])
+        ->and(($this->captures)())->toHaveCount($captured)
+        ->and(($this->rows)()[0]->capture_status)->toBe($captured === 1 ? 'captured' : 'not_captured');
+})->with([['real_payment', 1], ['duplicate', 0]]);
+
 it('holds the capture without Finance as FINANCE_MISSING and captures once Finance is there', function () {
     ($this->issue)();
     $this->s['financeOn']['on'] = false;

@@ -22,11 +22,29 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  *
  * An item the package can correct itself offers the two decisions as actions (decide()): `duplicate` dismisses it,
  * `both_real` resolves it.
+ *
+ * Three more codes name their resolve and dismiss as actions, because the generic buttons would hide what they do:
+ * POSSIBLE_DUPLICATE_PAYMENT held by the capture (`real_payment` lets the payment into Finance, `duplicate` never
+ * captures it), CORRECTION_TOTAL_MISMATCH (`accept_total` lets the refund payment be recorded, `no_refund_payment`
+ * records none) and PROFORMA_ORDER_CHANGED (`accept_change` only: any close lets payments through, so there is no
+ * Dismiss to read as "reject"; not accepting it means cancelling the order).
  */
 final class ReviewActions
 {
     public const DUPLICATE = 'duplicate';
     public const BOTH_REAL = 'both_real';
+    public const REAL_PAYMENT = 'real_payment';
+    public const ACCEPT_TOTAL = 'accept_total';
+    public const NO_REFUND_PAYMENT = 'no_refund_payment';
+    public const ACCEPT_CHANGE = 'accept_change';
+
+    /** Per code, each action and the close it is: true resolves, false dismisses. */
+    private const ACTIONS = [
+        ReviewRequired::POSSIBLE_DUPLICATE_REFUND => [self::DUPLICATE => false, self::BOTH_REAL => true],
+        ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT => [self::REAL_PAYMENT => true, self::DUPLICATE => false],
+        ReviewRequired::CORRECTION_TOTAL_MISMATCH => [self::ACCEPT_TOTAL => true, self::NO_REFUND_PAYMENT => false],
+        ReviewRequired::PROFORMA_ORDER_CHANGED => [self::ACCEPT_CHANGE => true],
+    ];
 
     public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log)
     {
@@ -66,19 +84,24 @@ final class ReviewActions
     }
 
     /**
-     * The decisions an open item offers: `duplicate` and `both_real` for a POSSIBLE_DUPLICATE_REFUND whose refund the
-     * package can correct itself, none for any other.
+     * The decisions an open item offers (ACTIONS): a POSSIBLE_DUPLICATE_REFUND only when the package can correct its
+     * refund itself, a POSSIBLE_DUPLICATE_PAYMENT only when the capture holds it (other sources read neither close).
      *
      * @return list<string>
      */
     public function decisions(ReviewItem $item): array
     {
-        return $item->isOpen() && $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND && $this->decidable($item) !== null
-            ? [self::DUPLICATE, self::BOTH_REAL] : [];
+        $offered = $item->isOpen() && match ($item->code) {
+            ReviewRequired::POSSIBLE_DUPLICATE_REFUND => $this->decidable($item) !== null,
+            ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT => ($item->details['reason'] ?? null) === 'duplicate' && str_starts_with($item->subjectKey, 'fakturoid_payment:'),
+            default => isset(self::ACTIONS[$item->code]),
+        };
+
+        return $offered ? array_keys(self::ACTIONS[$item->code]) : [];
     }
 
     /**
-     * Applies one of the item's decisions: `both_real` resolves it (the refund is corrected), `duplicate` dismisses it.
+     * Applies one of the item's decisions as the resolve or dismiss it stands for (ACTIONS).
      *
      * @throws ReviewException
      */
@@ -92,7 +115,7 @@ final class ReviewActions
 
         self::check($actor, $reason, $requireReason);
 
-        return $action === self::BOTH_REAL ? $this->resolve($id, $actor, $reason, $requireReason) : $this->dismiss($id, $actor, $reason, $requireReason);
+        return self::ACTIONS[$item->code][$action] ? $this->resolve($id, $actor, $reason, $requireReason) : $this->dismiss($id, $actor, $reason, $requireReason);
     }
 
     /** @throws ReviewException */

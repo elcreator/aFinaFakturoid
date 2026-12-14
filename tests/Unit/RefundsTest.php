@@ -693,6 +693,26 @@ it('pays nothing back on a correction whose total review was dismissed', functio
         ->and(($this->reviews)())->toBe([]);
 });
 
+it('pays back on a correction whose total is decided as accept_total, and nothing on one decided as no_refund_payment', function (string $action) {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->switch('correction_ignores_price_mode');
+    $this->fake->clearJournal();
+
+    $parked = ($this->refund)();
+    $item = ($this->reviews)(ReviewRequired::CORRECTION_TOTAL_MISMATCH)[0];
+    $offered = fakturoidActions($this)->decisions($item);
+    fakturoidActions($this)->decide($item->id, $action, 'manager:3', '', false);
+    $woken = ($this->refund)();
+
+    expect($parked->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and($offered)->toBe(['accept_total', 'no_refund_payment'])
+        ->and($woken->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($this->s['reviews']->find($item->id)->reason)->toBeNull()
+        ->and($this->fake->writes('accounts/*/invoices/*/payments.json'))->toHaveCount($action === 'accept_total' ? 1 : 0)
+        ->and($woken->receipt)->toMatchArray($action === 'accept_total' ? ['refund_payment_id' => ($this->corrections)()[0]['payments'][0]['id']] : ['refund_payment' => 'review_dismissed']);
+})->with(['accept_total', 'no_refund_payment']);
+
 it('finishes the record of a correction that stopped between its reference and K44', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     ($this->unpaid)();
