@@ -565,6 +565,44 @@ describe('subjects.update = on_change with data that goes back to an earlier ver
         expect(($this->contactEmail)())->toBe('p@example.test');
     })->with(['the other order runs before this send' => [true], 'the other order runs after this send' => [false]]);
 
+    it('leaves the data unknown when a send outlives its claim and another order took the contact meanwhile', function () {
+        $inner = new DatabaseOperationRunner();
+        $nested = null;
+        $runner = new class ($inner, $nested) implements \Elcreator\aFina\Operations\OperationRunner {
+            public function __construct(private DatabaseOperationRunner $inner, private ?\Closure &$nested)
+            {
+            }
+
+            public function run(\Elcreator\aFina\Operations\OperationRequest $request, callable $effect, ?callable $recover = null): \Elcreator\aFina\Operations\OperationResult
+            {
+                $other = $this->nested;
+                $this->nested = null;
+
+                if ($other !== null) {
+                    $other();
+                }
+
+                return $this->inner->run($request, $effect, $recover);
+            }
+        };
+        $this->resolver = new SubjectResolver(new ExternalReferenceRepository(), $runner, new FakturoidMappings(new MappingRepository(), $this->s['settings']), $this->s['settings'], $this->s['quota']->clock());
+        ($this->email)('a@example.test', 1);
+
+        // P's claim runs out before its patch is sent; Q takes the contact and confirms, then P's patch lands.
+        $nested = function () {
+            fakturoidTravel($this->fake, 151);
+            ($this->email)('q@example.test', 3);
+        };
+        ($this->email)('p@example.test', 2);
+
+        expect(($this->contactEmail)())->toBe('p@example.test')
+            ->and(($this->sentRows)()->first())->toMatchArray(['data_hash' => '', 'pending_hash' => null, 'claimed_until' => null]);
+
+        ($this->email)('q@example.test', 4);
+
+        expect(($this->contactEmail)())->toBe('q@example.test');
+    });
+
     it('keeps the known data after a refused send, so returning to it sends nothing', function () {
         ($this->email)('a@example.test', 1);
         $this->fake->inject(Fault::rateLimited(40), 'PATCH', "accounts/demo-shop/subjects/{$this->subjectId}.json");

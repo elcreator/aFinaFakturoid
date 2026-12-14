@@ -458,9 +458,14 @@ final class SubjectResolver
         $settled = DB::table(self::SENT)->where($key)->where('sequence', $sequence)->where('pending_hash', $hash)
             ->update($values + ['claimed_until' => null, 'updated_at' => Carbon::now()]);
 
-        if ($settled === 0 && $state === OperationState::SUCCEEDED) {
-            // The claim ran out and another order took the contact: which patch landed last is not known.
-            DB::table(self::SENT)->where($key)->update(['data_hash' => '', 'updated_at' => Carbon::now()]);
+        if ($settled === 0) {
+            // The claim ran out and another order took the contact, or voided this one (below).
+            DB::table(self::SENT)->where($key)->where('sequence', $sequence)->update(['claimed_until' => null]);
+
+            if (!in_array($state, [OperationState::PENDING, OperationState::FAILED, OperationState::CANCELLED], true)) {
+                // This patch may have landed after the other one: the data is unknown, and the other send must not confirm it.
+                DB::table(self::SENT)->where($key)->update(['data_hash' => '', 'pending_hash' => null, 'updated_at' => Carbon::now()]);
+            }
         }
     }
 
