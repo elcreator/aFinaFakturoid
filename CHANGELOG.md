@@ -28,6 +28,15 @@ All notable changes to this package are recorded here. The format follows
   and **Both refunds are real** (with a warning that the refund is corrected) replace Resolve and Dismiss, which
   aFina refuses for it. `fakturoid:reviews --decide=<id> --action=duplicate|both_real` does the same in the console;
   `--resolve --both-real` still works, a plain `--resolve` or `--dismiss` of such an item is answered with a hint.
+- Three more reviews name their decisions as aFina review actions, in place of Resolve and Dismiss:
+  `POSSIBLE_DUPLICATE_PAYMENT` of a held bank payment offers **Real payment** (`real_payment`: recorded in
+  Finance) and **Duplicate** (`duplicate`: never recorded); `CORRECTION_TOTAL_MISMATCH` offers **Accept the total**
+  (`accept_total`: the refund payment is recorded on the correction) and **No refund payment**
+  (`no_refund_payment`: none is recorded); `PROFORMA_ORDER_CHANGED` offers only **Accept the change**
+  (`accept_change`), since any close lets payments through (not accepting means cancelling the order). Each is the
+  same close as before; `fakturoid:reviews --decide=<id> --action=…` takes them, and a plain `--resolve` or
+  `--dismiss` of such an item is answered with its decisions. Duplicate-payment reviews of other sources keep
+  Resolve and Dismiss.
 
 ### Removed
 

@@ -190,6 +190,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   stays even when the order goes back to an accepted state. The gate writes nothing to Fakturoid and looks no contact
   up; an error that may pass (rate limit, outage) is retried, never taken for a difference. A settings change that
   alters the rebuilt payload (such as `proforma.due_days`) holds open proformas too.
+  Because any close accepts the difference, the review offers one aFina review action and no Resolve or Dismiss:
+  **Accept the change** (`accept_change`, or `fakturoid:reviews --decide=<id> --action=accept_change`), with a
+  warning that payments are posted on this proforma for the changed order. There is no "reject": to not accept the
+  change, cancel the order; the package cancels the proforma and closes the review.
 - **Payload hook.** A listener of the payload event cannot change the follow-up document of a proforma (the resolved
   one is sent), its variable symbol, `custom_id`, `subject_id`, `document_type`, or the payment method of a proforma
   or an invoice (`PAYLOAD_HOOK_INVALID`).
@@ -226,7 +230,12 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   the order that cannot all be read, `PAYMENT_NOT_CAPTURED` (with the reason) and `POSSIBLE_DUPLICATE_PAYMENT` when
   the payment would take the order above its total (for example a card payment and a bank transfer for the same
   order). Resolving the duplicate review records the payment; dismissing any of these reviews means it is never
-  recorded (settle the money by hand). Other holds pass once their cause is gone. A recorded payment that changes
+  recorded (settle the money by hand). The duplicate review of a held payment offers these two as aFina review
+  actions instead of Resolve and Dismiss: **Real payment** (`real_payment`, with a warning that it is recorded in
+  Finance as a payment of the order on the next sync) and **Duplicate** (`duplicate`: never recorded); in the console
+  `fakturoid:reviews --decide=<id> --action=real_payment|duplicate`. `POSSIBLE_DUPLICATE_PAYMENT` raised elsewhere
+  (payments read back on a document, a ref another payment may hold, a proforma paid above its total) keeps
+  Resolve and Dismiss, which those sources do not tell apart. Other holds pass once their cause is gone. A recorded payment that changes
   or is removed in Fakturoid is `PAYMENT_CHANGED` or `PAYMENT_REMOVED`, once; Finance is never changed or reversed
   from here. A removed payment that comes back is recorded again and its `PAYMENT_REMOVED` closed; back with other
   values, it is `PAYMENT_CHANGED`. A recorded bank payment is never taken for a card payment of the same amount and day.
@@ -312,6 +321,11 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   backfill made where they were not that unambiguous; a refund such a link already resolved stays resolved and is
   worth checking by hand. A correction whose total is under review
   (`CORRECTION_TOTAL_MISMATCH`) is issued, so it counts as corrected for its deadline; only its payment back waits.
+  That review offers two aFina review actions instead of Resolve and Dismiss: **Accept the total**
+  (`accept_total`, with a warning) lets the refund's next delivery record the payment back on the correction in
+  Fakturoid when the invoice is paid; **No refund payment** (`no_refund_payment`) is final: the package records no
+  payment back for that correction and a person records it in Fakturoid by hand if needed. In the console:
+  `fakturoid:reviews --decide=<id> --action=accept_total|no_refund_payment`.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
   have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
   after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
