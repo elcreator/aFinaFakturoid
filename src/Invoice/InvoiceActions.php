@@ -58,7 +58,7 @@ final class InvoiceActions
             $order = $this->orders->read($connection, $orderLocalId);
             $this->logger?->info('aFinaFakturoid: invoice issued by hand', ['order' => $orderLocalId, 'connection' => $connection->id(), 'actor' => $actor, 'reason' => $reason === '' ? null : $reason]);
 
-            return $this->exporter->export($connection, $order, $this->clients->forConnection($connection), InvoiceExporter::MANUAL, null, $this->clock->now())
+            return $this->exporter->export($connection, $order, $this->clients->forConnection($connection), InvoiceExporter::MANUAL, null, $this->clock->now(), $actor)
                 + ['connection_id' => $connection->id()];
         } catch (ReviewRequired $e) {
             if ($connection instanceof Connection) {

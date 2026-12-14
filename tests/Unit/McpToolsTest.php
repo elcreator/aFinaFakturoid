@@ -169,6 +169,22 @@ it('registers nothing when the package is disabled, as boot() returns before the
     expect($registry->tools)->toBe([]);
 });
 
+it('registers the tools from boot() when the package and mcp.enabled are on, and not when either is off', function () {
+    $boot = function (array $settings): array {
+        $app = Container::getInstance();
+        $registry = new ToolRegistry();
+        $app->instance(ToolRegistry::class, $registry);
+        $app->instance('config', new Repository(['cms' => ['settings' => ['aFinaFakturoid' => $settings, 'aFina' => ['mcp' => ['server' => 'content']]]]]));
+        (new aFinaFakturoidServiceProvider($app))->boot();
+
+        return $registry->tools;
+    };
+
+    expect($boot(['enabled' => true]))->toBe(['content' => ToolProvider::TOOLS])
+        ->and($boot(['enabled' => true, 'mcp' => ['enabled' => false]]))->toBe([])
+        ->and($boot(['enabled' => false]))->toBe([]);
+});
+
 it('ships mcp.enabled on and mcp.server null in the defaults', function () {
     expect((require fakturoidPath('config/aFinaFakturoid.php'))['mcp'])->toBe(['enabled' => true, 'server' => null]);
 });
@@ -231,7 +247,8 @@ it('issues the invoice without a reason, logs the reason as null with the actor 
         ->and($again['data']['invoice_id'])->toBe($invoice['id'])
         ->and(($this->documents)('invoice'))->toHaveCount(1)
         ->and(($this->posts)())->toBe(1)
-        ->and($context)->toMatchArray(['actor' => 'mcp:' . FAKTUROID_MCP_MANAGER, 'reason' => null]);
+        ->and($context)->toMatchArray(['actor' => 'mcp:' . FAKTUROID_MCP_MANAGER, 'reason' => null])
+        ->and(DB::table(IssueIntents::TABLE)->where('document_type', 'invoice')->value('actor'))->toBe('mcp:' . FAKTUROID_MCP_MANAGER);
 
     foreach ($this->secrets as $secret) {
         expect($first['json'])->not->toContain($secret);
