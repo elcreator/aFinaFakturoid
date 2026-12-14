@@ -20,8 +20,8 @@ use Psr\Log\LoggerInterface;
 /**
  * Issuing a proforma by hand (spec §11.2 `manual`, §23: `afina_manage`), free of eMCP and the manager, so the console
  * command, the MCP tool `fakturoid.proforma.issue` and the manager button (FK11) share it. The caller checks the
- * permission; this requires a reason and records the actor (`console`, `manager:<id>`, `mcp:<id>`) with it in the log
- * and on the intent. The order goes to its routed connection, or to the connection whose proforma of it may already
+ * permission and decides whether a reason is required; a missing one is logged as null. The actor (`console`,
+ * `manager:<id>`, `mcp:<id>`) is recorded in the log and on the intent. The order goes to its routed connection, or to the connection whose proforma of it may already
  * exist: that one is looked up first, even for an order the shop no longer offers or knows. A review is raised before it is
  * thrown.
  */
@@ -41,16 +41,16 @@ final class ProformaActions
 
     /**
      * @return array<string, mixed> the receipt of ProformaExporter::issue() and the connection id
-     * @throws \InvalidArgumentException without a reason or an actor
+     * @throws \InvalidArgumentException without an actor
      * @throws FakturoidException a refusal with its code and remedy; a ReviewRequired is recorded first
      */
-    public function issue(string $orderLocalId, string $reason, string $actor): array
+    public function issue(string $orderLocalId, ?string $reason, string $actor): array
     {
-        $reason = trim($reason);
+        $reason = trim((string) $reason) ?: null;
         $actor = trim($actor);
 
-        if ($reason === '' || $actor === '' || strlen($actor) > 64) {
-            throw new \InvalidArgumentException('Issuing a proforma by hand needs a reason and an actor id of 1 to 64 bytes.');
+        if ($actor === '' || strlen($actor) > 64) {
+            throw new \InvalidArgumentException('Issuing a proforma by hand needs an actor id of 1 to 64 bytes.');
         }
 
         $connection = null;
@@ -102,7 +102,7 @@ final class ProformaActions
      *
      * @return array<string, mixed>
      */
-    private function gone(string $orderLocalId, OrderRefused $refusal, string $actor, string $reason, ?Connection &$connection): array
+    private function gone(string $orderLocalId, OrderRefused $refusal, string $actor, ?string $reason, ?Connection &$connection): array
     {
         $intent = $this->exporter->findRecoverable($orderLocalId) ?? throw $refusal;
         $connection = $this->connections->get($intent->connectionId);

@@ -654,13 +654,13 @@ it('refuses even a manual proforma while proforma.trigger is off', function () {
 
 // ---- By hand: ProformaActions and fakturoid:proforma ------------------------------------------------------------
 
-it('issues by hand with a reason and an actor, and records a review before throwing it', function () {
+it('issues by hand with an actor, and records a review before throwing it', function () {
     ($this->order)();
 
-    $noReason = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', '  ', 'console'));
+    $noActor = fakturoidCatch(fn () => $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', '  '));
     $receipt = $this->s['proformaActions']->issue('1001', 'Customer asked for a payment request', 'manager:7');
 
-    expect($noReason)->toBeInstanceOf(\InvalidArgumentException::class)
+    expect($noActor)->toBeInstanceOf(\InvalidArgumentException::class)
         ->and($receipt)->toMatchArray(['proforma_id' => ($this->proformas)()[0]['id'], 'connection_id' => $this->s['connection']->id()])
         ->and(DB::table(IssueIntents::TABLE)->value('actor'))->toBe('manager:7');
 });
@@ -1398,4 +1398,16 @@ it('records no follow-up document while the package is disabled', function () {
     expect(json_decode((string) $job->result, true))->toMatchArray(['skipped' => 'disabled'])
         ->and($s['queries']->findByExternal('fakturoid', $s['connection']->id(), 'live', (string) $tax))->toBeNull()
         ->and(count($this->fake->calls()))->toBe($calls);
+});
+
+it('issues by hand without a reason and logs it as null with the actor', function () {
+    ($this->order)();
+    $log = fakturoidLogger();
+    $actions = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($this->s['reader'], $this->s['router'], $this->s['repo'], $this->s['clients'], $this->s['proformas'],
+        $this->s['reviews'], $this->s['issueIntents'], $log);
+
+    $actions->issue('1001', '  ', 'mcp:5');
+
+    expect($log->records[0]['context'])->toMatchArray(['actor' => 'mcp:5', 'reason' => null])
+        ->and(DB::table(IssueIntents::TABLE)->value('actor'))->toBe('mcp:5');
 });

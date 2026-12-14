@@ -991,8 +991,7 @@ it('splits a payment of several orders into one payment each and refuses one wit
 it('issues an invoice by hand with fakturoid:invoice, and refuses without a reason', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
     ($this->order)();
-    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\InvoiceCommand(), $input, $this->s['reader'], $this->s['router'], $this->s['repo'],
-        $this->s['clients'], $this->s['exporter'], $this->s['reviews'], $this->s['clock']);
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\InvoiceCommand(), $input, $this->s['invoiceActions']);
 
     [$refused, $why] = $run(['order' => '1001']);
     [$code, $out] = $run(['order' => '1001', '--reason' => 'Paid in cash at the counter']);
@@ -1002,4 +1001,19 @@ it('issues an invoice by hand with fakturoid:invoice, and refuses without a reas
         ->and($code)->toBe(0)
         ->and($out)->toStartWith("Issued Fakturoid invoice {$invoice['number']} (id {$invoice['id']}), kept in aFina as document ")
         ->and($invoice['payments'])->toBe([]);
+});
+
+it('issues an invoice by hand without a reason and logs it as null with the actor', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    ($this->order)();
+    $log = fakturoidLogger();
+    $actions = new \Elcreator\aFinaFakturoid\Invoice\InvoiceActions($this->s['reader'], $this->s['router'], $this->s['repo'], $this->s['clients'], $this->s['exporter'],
+        $this->s['reviews'], $this->s['clock'], $log);
+
+    $noActor = fakturoidCatch(fn () => $actions->issue('1001', null, ' '));
+    $receipt = $actions->issue('1001', null, 'mcp:5');
+
+    expect($noActor)->toBeInstanceOf(\InvalidArgumentException::class)
+        ->and($receipt)->toMatchArray(['invoice_id' => ($this->invoices)()[0]['id'], 'connection_id' => $this->s['connection']->id()])
+        ->and($log->records[0]['context'])->toMatchArray(['actor' => 'mcp:5', 'reason' => null]);
 });
