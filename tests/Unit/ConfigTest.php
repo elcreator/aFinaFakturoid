@@ -9,7 +9,7 @@ it('ships the §21 defaults', function () {
 
     expect(array_keys($config))->toBe([
         'enabled', 'site', 'fakturoid', 'http', 'routing', 'orders', 'subjects', 'items', 'tax', 'rounding', 'currency', 'shipping',
-        'invoice', 'payments', 'proforma', 'advance', 'refunds', 'poll', 'quota', 'operations',
+        'invoice', 'payments', 'proforma', 'advance', 'refunds', 'poll', 'quota', 'operations', 'mcp',
     ])
         ->and($config['enabled'])->toBeTrue()
         ->and($config['site'])->toBe('default')

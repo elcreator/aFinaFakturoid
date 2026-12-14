@@ -24,6 +24,7 @@ order ports, money through aFina Finance, connections, mappings, operations and 
 - [Refunds and cancellations](docs/invoicing.md#refunds-and-cancellations).
 - [Inbound webhooks and polling](docs/webhooks.md).
 - [Operator reviews](docs/connection.md#operator-reviews): what needs a person, in aFina's Reviews tab and `fakturoid:reviews`.
+- [AI agent tools](docs/connection.md#mcp-tools-for-ai-agents) (eMCP, optional): `fakturoid.status`, `fakturoid.invoice.issue`, `fakturoid.proforma.issue`, `fakturoid.poll`.
 
 ## Requirements
 

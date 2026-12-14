@@ -132,7 +132,7 @@ invoice, or one being issued, gets no proforma (`ORDER_INVOICED`), and an order 
 no invoice (review `PROFORMA_OPEN`); both checks run again under the order's lock right before the create.
 
 - **Trigger** (`proforma.trigger`): `manual` (default) issues it by hand only:
-  `php artisan fakturoid:proforma <order> --reason="…"` (the MCP tool and the manager button follow in a later
+  `php artisan fakturoid:proforma <order> --reason="…"` or the MCP tool `fakturoid.proforma.issue` (the manager button follows in a later
   release and use the same `Proforma\ProformaActions`). `on_order` also issues it when an order is created, or
   updated, with a payment method `proforma.methods` names: a list of the shop's method codes, or a map of codes to
   `bank_transfer`; with no list, any method of kind `bank_transfer`. It needs aFina 0.1.7 or later with the payment

@@ -125,4 +125,7 @@ return [
     'quota' => ['monthly' => 'auto', 'on_exhausted' => 'continue'],
 
     'operations' => ['absent_margin_seconds' => 120],
+
+    // The fakturoid.* tools of eMCP (evolution-cms/emcp), when it is installed. server: null is aFina's MCP server.
+    'mcp' => ['enabled' => true, 'server' => null],
 ];

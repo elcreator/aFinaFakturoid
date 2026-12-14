@@ -146,6 +146,22 @@ answered with this hint. A duplicate refund that must be corrected by hand offer
 refused, so correct the missing refund in Fakturoid and dismiss the item. See
 [Refunds and cancellations](invoicing.md#refunds-and-cancellations).
 
+## MCP tools for AI agents
+
+With eMCP (evolution-cms/emcp, optional) installed, the package adds four tools to aFina's MCP server. They are not registered when the package (`enabled`) or `mcp.enabled` is false, and a site without eMCP loads nothing of them. `mcp.server` names another eMCP server.
+
+| Tool | Permission | What it does |
+|---|---|---|
+| `fakturoid.status` | `afina_view` | Per connection: account, environment, status, plan, the monthly quota, polling, deliveries by status and open reviews by code. Reads stored state only: no request to Fakturoid |
+| `fakturoid.invoice.issue` | `afina_manage` | Issues the invoice of an order (the same as `fakturoid:invoice`). Needs `confirm=true` |
+| `fakturoid.proforma.issue` | `afina_manage` | Issues the proforma of an order (the same as `fakturoid:proforma`). Needs `confirm=true` |
+| `fakturoid.poll` | `afina_manage` | Queues a poll (the same as `fakturoid:poll --now`) |
+
+- The reviews queue is already served by aFina's `afina.reviews` and `afina.review.resolve`; the package adds no tools for it.
+- An action's `reason` is optional: the agent passes the owner's own words, or leaves it out when the owner said to skip it. A missing reason is logged as null, never replaced by a filler text. The actor `mcp:<id>` is always logged; a proforma also keeps it on its issue intent.
+- Issuing goes through the services of the console commands, with the same keys: a document is never issued twice for an order, whichever way it was asked for.
+- Answers hold ids, numbers, codes and counts. They never hold credentials, tokens, raw Fakturoid answers or a buyer's name, email or address. A refusal carries its code (such as `PROFORMA_DISABLED`) and the remedy, and a review the order raises is answered as a conflict with its code.
+
 ## Plans and quotas
 
 | Plan | Requests a month | Webhooks | Bank pairing | Inventory | Peppol |
