@@ -494,7 +494,7 @@ describe('subjects.update = on_change with data that goes back to an earlier ver
         ($this->email)('a@example.test', 1);
 
         expect($this->fake->calls('PATCH'))->toHaveCount(1)
-            ->and(($this->sentRows)()->count())->toBe(0); // not known applied: not recorded
+            ->and(($this->sentRows)()->value('data_hash'))->toBe(''); // not known applied: the contact's data is unknown
 
         ($this->email)('a@example.test', 2);
 
@@ -509,17 +509,100 @@ describe('subjects.update = on_change with data that goes back to an earlier ver
             ->and(($this->contactEmail)())->toBe('a@example.test');
     });
 
+    it('sends A again after a send of B whose answer was lost, so the contact does not keep B', function () {
+        ($this->email)('a@example.test', 1);
+        $this->fake->inject(Fault::timeoutAfterWrite(), 'PATCH', 'accounts/*/subjects/*.json');
+        ($this->email)('b@example.test', 2);
+
+        expect(($this->contactEmail)())->toBe('b@example.test'); // applied, but the answer was lost
+
+        ($this->email)('a@example.test', 3);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(3)
+            ->and(($this->contactEmail)())->toBe('a@example.test');
+    });
+
+    it('serialises two orders updating one contact at once, so the recorded data is what the contact holds', function (bool $before) {
+        // A runner that runs another order of the same buyer while this order's update is under way.
+        $inner = new DatabaseOperationRunner();
+        $nested = null;
+        $runner = new class ($inner, $nested, $before) implements \Elcreator\aFina\Operations\OperationRunner {
+            public function __construct(private DatabaseOperationRunner $inner, private ?\Closure &$nested, private bool $before)
+            {
+            }
+
+            public function run(\Elcreator\aFina\Operations\OperationRequest $request, callable $effect, ?callable $recover = null): \Elcreator\aFina\Operations\OperationResult
+            {
+                $other = $this->nested;
+                $this->nested = null;
+
+                if ($other !== null && $this->before) {
+                    $other();
+                }
+
+                $result = $this->inner->run($request, $effect, $recover);
+
+                if ($other !== null && !$this->before) {
+                    $other();
+                }
+
+                return $result;
+            }
+        };
+        $this->resolver = new SubjectResolver(new ExternalReferenceRepository(), $runner, new FakturoidMappings(new MappingRepository(), $this->s['settings']), $this->s['settings'], $this->s['quota']->clock());
+        ($this->email)('a@example.test', 1);
+
+        $nested = fn () => ($this->email)('q@example.test', 3);
+        ($this->email)('p@example.test', 2);
+
+        // Whichever send landed last, the next order with Q must not be skipped while the contact holds other data.
+        ($this->email)('q@example.test', 4);
+
+        expect(($this->contactEmail)())->toBe('q@example.test');
+
+        ($this->email)('p@example.test', 5);
+
+        expect(($this->contactEmail)())->toBe('p@example.test');
+    })->with(['the other order runs before this send' => [true], 'the other order runs after this send' => [false]]);
+
+    it('keeps the known data after a refused send, so returning to it sends nothing', function () {
+        ($this->email)('a@example.test', 1);
+        $this->fake->inject(Fault::rateLimited(40), 'PATCH', "accounts/demo-shop/subjects/{$this->subjectId}.json");
+        ($this->email)('b@example.test', 2);
+        ($this->email)('a@example.test', 3);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(2)
+            ->and(($this->contactEmail)())->toBe('a@example.test');
+    });
+
+    it('sends nothing while a crashed send still holds the contact, and sends once its claim ran out', function () {
+        ($this->email)('a@example.test', 1);
+        // A process that claimed the contact for B and died before it settled.
+        ($this->sentRows)()->update(['data_hash' => '', 'pending_hash' => str_repeat('0', 32), 'sequence' => 2, 'claimed_until' => '2026-12-08 10:02:00']);
+        ($this->email)('a@example.test', 2);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(1);
+
+        fakturoidTravel($this->fake, 151);
+        ($this->email)('a@example.test', 3);
+
+        expect($this->fake->calls('PATCH'))->toHaveCount(2)
+            ->and(($this->sentRows)()->first())->toMatchArray(['sequence' => 3, 'pending_hash' => null, 'claimed_until' => null]);
+    });
+
     it('records the data as sent only after the update succeeded, and sends it next time when it was refused', function () {
         $this->fake->inject(Fault::rateLimited(40), 'PATCH', "accounts/demo-shop/subjects/{$this->subjectId}.json");
         ($this->email)('b@example.test', 1);
 
-        expect(($this->sentRows)()->count())->toBe(0);
+        expect(($this->sentRows)()->value('data_hash'))->toBe(''); // the create recorded nothing, and B was not sent
 
         fakturoidTravel($this->fake, 60);
         ($this->email)('b@example.test', 2);
 
         expect(($this->contactEmail)())->toBe('b@example.test')
             ->and(($this->sentRows)()->count())->toBe(1)
+            ->and(($this->sentRows)()->value('pending_hash'))->toBeNull()
+            ->and(array_unique(($this->updateKeys)()))->toHaveCount(1) // the refused send is retried under its key
             ->and($this->fake->calls('PATCH'))->toHaveCount(2);
     });
 });

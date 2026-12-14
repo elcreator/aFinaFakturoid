@@ -1,0 +1,37 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * The send of `subjects.update = on_change` that is in flight or not known applied: its data hash (its sequence is the
+ * row's) and until when it holds the contact, so only one order patches a contact at a time. An empty `data_hash`
+ * means the contact's data is not known.
+ */
+return new class () extends Migration {
+    public function up(): void
+    {
+        if (Schema::hasColumn('fakturoid_subject_updates', 'pending_hash')) {
+            return;
+        }
+
+        Schema::table('fakturoid_subject_updates', function (Blueprint $table) {
+            $table->string('pending_hash', 32)->nullable();
+            $table->timestamp('claimed_until')->nullable();
+        });
+    }
+
+    public function down(): void
+    {
+        if (!Schema::hasColumn('fakturoid_subject_updates', 'pending_hash')) {
+            return;
+        }
+
+        Schema::table('fakturoid_subject_updates', function (Blueprint $table) {
+            $table->dropColumn(['pending_hash', 'claimed_until']);
+        });
+    }
+};

@@ -58,6 +58,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_10_200001_unlink_fakturoid_refunds_ambiguous_reviews.php',
         '2026_12_11_100001_add_fakturoid_refunds_decision.php',
         '2026_12_11_100002_create_fakturoid_subject_updates.php',
+        '2026_12_14_100001_add_fakturoid_subject_updates_claim.php',
     ]);
 
     ($this->migration)()->up();
@@ -513,4 +514,23 @@ it('adds and drops fakturoid_refunds.decision, idempotently', function () {
 
     expect($has)->toBeTrue()->and($dropped)->toBeTrue()
         ->and(\Illuminate\Support\Facades\Schema::hasColumn('fakturoid_refunds', 'decision'))->toBeTrue();
+});
+
+it('adds and drops the claim columns of fakturoid_subject_updates, idempotently', function () {
+    $claim = fn () => require fakturoidPath('database/migrations/2026_12_14_100001_add_fakturoid_subject_updates_claim.php');
+
+    foreach (fakturoidMigrations() as $file) {
+        (require $file)->up();
+    }
+
+    $claim()->up();
+    $columns = Schema::getColumnListing('fakturoid_subject_updates');
+    $claim()->down();
+    $claim()->down();
+    $dropped = Schema::getColumnListing('fakturoid_subject_updates');
+    $claim()->up();
+
+    expect($columns)->toEqualCanonicalizing(['connection_id', 'environment', 'subject_id', 'data_hash', 'sequence', 'updated_at', 'pending_hash', 'claimed_until'])
+        ->and($dropped)->toEqualCanonicalizing(['connection_id', 'environment', 'subject_id', 'data_hash', 'sequence', 'updated_at'])
+        ->and(Schema::hasColumn('fakturoid_subject_updates', 'claimed_until'))->toBeTrue();
 });
