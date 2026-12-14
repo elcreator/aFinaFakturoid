@@ -193,7 +193,7 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   Because any close accepts the difference, the review offers one aFina review action and no Resolve or Dismiss:
   **Accept the change** (`accept_change`, or `fakturoid:reviews --decide=<id> --action=accept_change`), with a
   warning that payments are posted on this proforma for the changed order. There is no "reject": to not accept the
-  change, cancel the order; the package cancels the proforma and closes the review.
+  change, cancel the order; the package cancels an unpaid proforma and closes the review.
 - **Payload hook.** A listener of the payload event cannot change the follow-up document of a proforma (the resolved
   one is sent), its variable symbol, `custom_id`, `subject_id`, `document_type`, or the payment method of a proforma
   or an invoice (`PAYLOAD_HOOK_INVALID`).

@@ -215,7 +215,7 @@ return [
     'error_proforma_ambiguous' => 'Proformas that may exist in Fakturoid were started for orders of this id under several shops or connections, none of them the order\'s own; it is not known which one is this order\'s, so nothing was issued or posted.',
     'remedy_proforma_ambiguous' => 'Find the order\'s proforma in Fakturoid by the order id (its custom_id names the shop). Settle the order by hand there, and cancel any proforma that belongs to no order.',
     'error_proforma_order_changed' => 'The order differs from the one its proforma was sent for, or the proforma found in Fakturoid has another total; no payment is posted on it until a person closes the review item.',
-    'remedy_proforma_order_changed' => 'Compare the proforma in Fakturoid with the order (the review item names what changed). "Accept the change" lets payments be posted on this proforma for the changed order. To not accept it, cancel the order: the package cancels the proforma and closes this item.',
+    'remedy_proforma_order_changed' => 'Compare the proforma in Fakturoid with the order (the review item names what changed). "Accept the change" lets payments be posted on this proforma for the changed order. To not accept it, cancel the order: the package cancels an unpaid proforma and closes this item.',
     'error_legal_document_missing' => 'The K44 document of the Fakturoid document is gone, so no payment is posted on it.',
     'remedy_legal_document_missing' => 'Find out why the legal document was removed from aFina and restore it from a backup; then resolve the review item and the payment is posted.',
     'error_awaiting_review' => 'The payment waits until a person closes the review item that holds the order.',
