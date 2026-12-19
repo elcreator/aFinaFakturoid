@@ -8,7 +8,7 @@ namespace Elcreator\aFinaFakturoid\Exceptions;
  * The delivery waits for a known condition (a usable connection for the order, ...): a park of the kernel, which costs
  * no attempt. `wakeOn` lists the event subjects that wake it (`source`, `entity_type`, `entity_id`); an empty list
  * leaves it to the kernel's recheck and to `wakeParked` after a connection or config change. `wakeAt` replaces the next
- * recheck, for a wait with a limit of its own.
+ * recheck, for a wait with a limit of its own; `remedyKey` the text of the code, for a wait on a decision of aFina.
  */
 final class WaitingFor extends FakturoidException
 {
@@ -22,7 +22,8 @@ final class WaitingFor extends FakturoidException
     public const AWAITING_PAYMENT_OUTCOME = 'AWAITING_PAYMENT_OUTCOME';
 
     /** @param list<array{source: string, entity_type: string, entity_id: string}> $wakeOn */
-    public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [], public readonly ?\DateTimeInterface $wakeAt = null)
+    public function __construct(string $errorCode, string $message, public readonly array $wakeOn = [], public readonly ?\DateTimeInterface $wakeAt = null,
+        private readonly ?string $remedyKey = null)
     {
         parent::__construct($errorCode, $message);
     }
@@ -30,5 +31,10 @@ final class WaitingFor extends FakturoidException
     public function retryable(): bool
     {
         return true;
+    }
+
+    public function remedy(): ?string
+    {
+        return $this->remedyKey ?? parent::remedy();
     }
 }

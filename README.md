@@ -22,13 +22,14 @@ order ports, money through aFina Finance, connections, mappings, operations and 
 - [Tax and the invoice](docs/invoicing.md#tax-and-the-invoice), [issuing and payments](docs/invoicing.md#issuing-invoices-and-payments).
 - [Proformas](docs/invoicing.md#proformas) and [bank transfers and advances](docs/invoicing.md#bank-transfers-and-advances).
 - [Refunds and cancellations](docs/invoicing.md#refunds-and-cancellations).
+- [Next to other invoicing services](docs/routing-and-mappings.md#next-to-other-invoicing-services): one service issues all documents of an order.
 - [Inbound webhooks and polling](docs/webhooks.md).
 - [Operator reviews](docs/connection.md#operator-reviews): what needs a person, in aFina's Reviews tab and `fakturoid:reviews`.
 - [AI agent tools](docs/connection.md#mcp-tools-for-ai-agents) (eMCP, optional): `fakturoid.status`, `fakturoid.invoice.issue`, `fakturoid.proforma.issue`, `fakturoid.poll`.
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.34 or later (its OAuth connect, Reviews tab and wake signals are used). Cancelled orders are handled without a person only with the aFina release that has the order status history (`OrderStatusHistoryInterface`).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.34 or later (its OAuth connect, Reviews tab and wake signals are used). Cancelled orders are handled without a person only with the aFina release that has the order status history (`OrderStatusHistoryInterface`). A shop with a second invoicing package needs the aFina release that has document issuers (`DocumentIssuers`).
 - A Fakturoid account and your own OAuth 2 app (integration) in it.
 
 ## Install

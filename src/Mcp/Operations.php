@@ -16,6 +16,7 @@ use Elcreator\aFinaFakturoid\Delivery\OrdersSubscriber;
 use Elcreator\aFinaFakturoid\Delivery\PaymentsSubscriber;
 use Elcreator\aFinaFakturoid\Delivery\RefundsSubscriber;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Inbound\PollRequests;
@@ -156,6 +157,8 @@ final class Operations
             }
 
             throw AdminFailure::conflict("Issuing stopped: a review item was raised ({$e->errorCode}). A document of order {$order} may already exist in Fakturoid, so do not report that none was issued. Look at the item with afina.review.list; the owner checks Fakturoid and closes the item in aFina Reviews (or with afina.review.act when it offers actions). Issue again only after that.", ['code' => $e->errorCode]);
+        } catch (NotOurOrder $e) {
+            throw new AdminFailure('refused', $e->errorCode . ': ' . $e->getMessage() . ' ' . Lang::get((string) $e->remedy()), 409, ['code' => $e->errorCode]);
         } catch (FakturoidException $e) {
             $text = Lang::has($e->messageKey()) ? Lang::get($e->messageKey()) : 'Fakturoid refused or could not complete the request.';
             $remedy = $e->remedy();

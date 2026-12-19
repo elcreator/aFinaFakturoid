@@ -592,6 +592,20 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
+    // The package as the shop's only invoicing service; fakturoidSecondIssuer() adds another.
+    $s['issuerRules'] = new \ArrayObject(['rules' => []]);
+    $s['issuers'] = null;
+
+    if (class_exists(\Elcreator\aFina\Documents\Issuers\DocumentIssuers::class)) {
+        $s['issuerRegistry'] = new \Elcreator\aFina\Documents\Issuers\IssuerRegistry();
+        $s['fakturoidIssuer'] = new \Elcreator\aFinaFakturoid\Issuers\FakturoidIssuer($s['connections'], $s['router'], $s['reader'], $s['orderRefs'], $s['issueIntents'],
+            new \Elcreator\aFinaFakturoid\Advances\Advances(), new \Elcreator\aFinaFakturoid\Inbound\DocumentStates(), $s['queries'], new \Elcreator\aFina\Operations\OperationQueries());
+        $s['issuerRegistry']->register($s['fakturoidIssuer']);
+        $s['issuers'] = new \Elcreator\aFina\Documents\Issuers\DocumentIssuers($s['issuerRegistry'], static fn () => $s['issuerRules']['rules'], $s['queries'],
+            new \Elcreator\aFina\Delivery\DeliveryOperations(), new \Elcreator\aFina\Checkpoints\CheckpointRepository());
+    }
+
+    $s['claims'] = new \Elcreator\aFinaFakturoid\Issuers\OrderClaims(static fn () => $s['issuers']);
     $s['exporter'] = new \Elcreator\aFinaFakturoid\Export\InvoiceExporter(
         $s['router'],
         new \Elcreator\aFinaFakturoid\Subjects\SubjectResolver($s['references'], $s['runner'], $mappings, $s['settings'], $s['clock']),
@@ -605,6 +619,7 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
         $s['clock'],
         static fn (\Elcreator\aFina\Commerce\OrderSnapshot $order): ?array => $holder['finance'],
         $s['issueIntents'],
+        $s['claims'],
     );
     $s['opened'] = new \ArrayObject();
     $s['states'] = new \Elcreator\aFinaFakturoid\Inbound\DocumentStates();
@@ -626,11 +641,12 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
             $s['opened'][] = [$connection->id(), $id];
         },
         $s['poster'],
+        $s['claims'],
     );
-    $s['invoiceActions'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['exporter'], $s['reviews'], $s['clock']);
-    $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews'], $s['issueIntents']);
+    $s['invoiceActions'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['exporter'], $s['reviews'], $s['clock'], null, $s['claims']);
+    $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews'], $s['issueIntents'], null, $s['claims']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas']);
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], claims: $s['claims']);
     $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB, $s['pdfJob']);
 
@@ -761,7 +777,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         static fn (\Elcreator\aFina\Connections\Connection $connection, int $proformaId, int $paymentId) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::request($connection, $proformaId, $paymentId)),
         static fn (\Elcreator\aFina\Connections\Connection $connection, string $source, string $localId, string $suppliedOn) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)));
     $s['finals'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoices($s['orderRefs'], $s['proformas'], $s['issuer'], $s['issueIntents'], $s['advances'], $s['recorder'], $s['reviews'],
-        $s['reader'], $s['settings']);
+        $s['reader'], $s['settings'], $s['claims']);
     $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE, $s['finalJob']);
     // FK09: corrections, cancels and refunds.
@@ -772,21 +788,23 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['refundLog'] = new \Elcreator\aFinaFakturoid\Refunds\RefundLog();
     $s['refundDeadlines'] = new \Elcreator\aFinaFakturoid\Refunds\RefundDeadlines($s['refundLog'], $s['repo'], $s['reviews'], $s['settings'], $s['clock']);
     $s['refunds'] = new \Elcreator\aFinaFakturoid\Refunds\Refunds($s['reader'], $s['orderRefs'], $s['corrections'], $s['cancellations'], $s['issueIntents'], $s['router'],
-        $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines']);
+        $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines'], $s['claims']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations'],
         new \Elcreator\aFina\Delivery\DeliveryQueries(), $parking ?? new \Elcreator\aFina\Delivery\Parking(),
         $waits = new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($s['settings']),
         new \Elcreator\aFinaFakturoid\Refunds\CancellationOrigins($s['reader'], $waits, new \Elcreator\aFina\Checkpoints\CheckpointRepository(),
-            new \Elcreator\aFina\Delivery\DeliveryQueries(), interface_exists(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class) ? new \Elcreator\aFina\Commerce\JournalOrderStatusHistory() : null));
+            new \Elcreator\aFina\Delivery\DeliveryQueries(), interface_exists(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class) ? new \Elcreator\aFina\Commerce\JournalOrderStatusHistory() : null),
+        $s['claims']);
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
         new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
-        $s['inboundQueue'], $s['settings'], $s['clock']);
+        $s['inboundQueue'], $s['settings'], $s['clock'], $s['claims'], $s['reader']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::TYPE, $s['taxdocJob']);
     $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
     $s['poller'] = $poller['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock'], $s['advances']);
     $s['pollJob'] = new \Elcreator\aFinaFakturoid\Inbound\PollJob($s['repo'], $s['poller']);
+    $s['routingChanges'] = new \Elcreator\aFinaFakturoid\Issuers\RoutingChanges($s['connections'], $s['settings'], $s['checkpoints'], static fn () => $s['issuers']);
     $s['pollRequests'] = new \Elcreator\aFinaFakturoid\Inbound\PollRequests($s['connections'], $s['poller'], $s['queue']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE, $s['inboundJob']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE, $s['pollJob']);

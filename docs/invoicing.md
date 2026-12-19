@@ -51,6 +51,9 @@ each line's rate; an added line only at a rate the invoice already has, or 0 und
 
 ## Issuing invoices and payments
 
+In a shop with several invoicing packages this page is about the orders aFina gives to Fakturoid; see
+[Next to other invoicing services](routing-and-mappings.md#next-to-other-invoicing-services).
+
 Each Fakturoid connection that is not disabled has a consumer of aFina's payment events,
 `afinafakturoid/<connection>/payments.v1`, and one of order events, `…/orders.v1`, whatever the triggers: an order
 whose proforma may exist is recovered and held from its events even when no trigger reads orders, and an order event

@@ -96,7 +96,7 @@ See [Routing](routing-and-mappings.md#routing) and [Customers](routing-and-mappi
 
 | Key | Type, default | Per connection | Meaning |
 |---|---|---|---|
-| `routing.rules` | list, `[]` | no | Which connection takes an order when several are active. First match wins |
+| `routing.rules` | list, `[]` | no | Which connection takes an order when several are active. First match wins. Which invoicing **service** takes it is aFina's `document_issuers.rules` ([Next to other invoicing services](routing-and-mappings.md#next-to-other-invoicing-services)) |
 | `orders.cancelled_statuses` | list of status codes, `[9]` | yes | The shop's statuses that mean a cancelled order; 9 is sCommerce's. A list you set replaces the default, and an explicit `[]` means no status cancels an order. An order that had the status before it was listed is left to a person. See [Fresh and old cancellations](invoicing.md#fresh-and-old-cancellations) |
 | `orders.commerce_source` | text or `null` | yes | The order source id of the shop |
 | `orders.cancel_reason` | map language to text, `['en' => 'Order cancelled']` | yes | Reason on the full correction of a cancelled order, per invoice language |

@@ -14,6 +14,7 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
@@ -22,6 +23,7 @@ use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
 use Elcreator\aFinaFakturoid\Refunds\CancellationOrigin;
@@ -41,6 +43,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   and posts nothing back;
  * - the order is read through the order port, never from the event, and only an order of the configured
  *   `orders.commerce_source` (when set) is handled;
+ * - an order aFina gives to another invoicing service ends the delivery as skipped, an undecided one parks it with
+ *   aFina's code (NotOurOrder); of a payment of several orders only Fakturoid's are posted;
  * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper;
  * - `refunds.v1` hands each refunded order to Refunds (spec §13.1); a cancelled order with documents in the
  *   connection goes to Cancellations (§13.3), whatever the triggers say; only a fresh cancellation runs by itself
@@ -69,6 +73,7 @@ final class InvoiceDelivery
         private readonly ?Parking $parking = null,
         private readonly ?CancellationWaits $waits = null,
         private readonly ?CancellationOrigins $origins = null,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
     }
 
@@ -167,6 +172,13 @@ final class InvoiceDelivery
             } catch (WaitingFor $e) {
                 $waits[] = $e;
                 $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
+            } catch (NotOurOrder $e) {
+                if ($e->undecided()) {
+                    $waits[] = $e->wait();
+                    $receipts[] = ['order_local_id' => $localId, 'waiting' => $e->errorCode];
+                } else {
+                    $receipts[] = ['order_local_id' => $localId] + (array) $e->decision->outcome()?->receipt;
+                }
             } catch (ReviewRequired $e) {
                 $receipts[] = ['order_local_id' => $localId] + (array) $this->reviews->settle($e, $connection)->receipt;
             } catch (\Throwable $e) {
@@ -194,7 +206,7 @@ final class InvoiceDelivery
         if ($waits !== []) {
             $wakeOn = array_values(array_unique(array_merge(...array_map(static fn (WaitingFor $w) => $w->wakeOn, $waits)), SORT_REGULAR));
 
-            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn));
+            return $this->mapper->map(new WaitingFor($waits[0]->errorCode, implode(' ', array_map(static fn (WaitingFor $w) => $w->getMessage(), $waits)), $wakeOn, remedyKey: $waits[0]->remedy()));
         }
 
         return $permanent ?? DeliveryOutcome::succeeded(['orders' => $receipts]);
@@ -484,7 +496,14 @@ final class InvoiceDelivery
             return ['skipped' => 'other_source', 'order_local_id' => $capture->orderLocalId];
         }
 
-        $order = $this->orders->read($connection, $capture->orderLocalId);
+        try {
+            $order = $this->orders->read($connection, $capture->orderLocalId);
+        } catch (OrderRefused $e) {
+            // What stops an order here is no failure when another service has it.
+            $this->claims->refuseForeign(OrderClaims::standIn($connection, $capture->commerceSource, $capture->orderLocalId, $capture->money->currency));
+
+            throw $e;
+        }
 
         // The order port takes no source: an order of another shop with the same id is not this order.
         if ($order->source !== $capture->commerceSource) {

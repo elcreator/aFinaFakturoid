@@ -8,10 +8,12 @@ use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Routing\Router;
@@ -36,13 +38,14 @@ final class ProformaActions
         private readonly ReviewQueue $reviews,
         private readonly IssueIntents $intents,
         private readonly ?LoggerInterface $logger = null,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
     }
 
     /**
      * @return array<string, mixed> the receipt of ProformaExporter::issue() and the connection id
      * @throws \InvalidArgumentException without an actor
-     * @throws FakturoidException a refusal with its code and remedy; a ReviewRequired is recorded first
+     * @throws FakturoidException a refusal with its code and remedy (NotOurOrder: another service's order); a ReviewRequired is recorded first
      */
     public function issue(string $orderLocalId, ?string $reason, string $actor): array
     {
@@ -64,7 +67,12 @@ final class ProformaActions
 
             $pending = $this->exporter->findRecoverable($snapshot->localId, $snapshot->source);
             // A proforma that may exist decides the connection; routing, which reads the order now, does not.
-            $connection = $this->connections->get($pending?->connectionId ?? $this->router->route($snapshot)->connectionId);
+            try {
+                $connection = $this->connections->get($pending?->connectionId ?? $this->router->route($snapshot)->connectionId);
+            } catch (WaitingFor|OrderRefused $e) {
+                throw $this->claims->expected($snapshot) ?? $e;
+            }
+
             $client = $this->clients->forConnection($connection);
             $this->logger?->info('aFinaFakturoid: proforma issued by hand', ['order' => $orderLocalId, 'connection' => $connection->id(), 'actor' => $actor, 'reason' => $reason]);
 

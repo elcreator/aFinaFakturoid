@@ -14,6 +14,7 @@ use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
@@ -78,6 +79,15 @@ final class FinalInvoiceJob implements JobHandlerInterface
 
             return JobOutcome::succeeded($this->finals->settle($connection, $order, $this->clients->forConnection($connection), FinalInvoices::ON_FULL_PAYMENT,
                 (string) ($request->payload['supplied_on'] ?? '')));
+        } catch (NotOurOrder $e) {
+            if (!$e->undecided()) {
+                return JobOutcome::succeeded((array) $e->decision->outcome()?->receipt + ['order_local_id' => $localId]);
+            }
+
+            // No delivery that aFina could wake: the hourly pass queues it again until the order is decided.
+            $this->finals->park($connection, $order, (string) ($request->payload['supplied_on'] ?? ''), []);
+
+            return JobOutcome::succeeded(['order_local_id' => $localId, 'waiting' => $e->errorCode, 'parked' => true]);
         } catch (WaitingFor $e) {
             // Parked on its reviews, however long they stay open: the hourly pass queues it again once all are closed.
             if ($e->errorCode === WaitingFor::AWAITING_REVIEW && isset($order)) {

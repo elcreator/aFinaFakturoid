@@ -181,7 +181,7 @@ it('does not poll a connection the hosted service polls', function () {
 
 it('queues a poll from the tick only when next_at has come, and always with --now', function () {
     $command = new PollCommand();
-    $run = fn (array $input = []) => fakturoidRun($command, $input, $this->s['pollRequests']);
+    $run = fn (array $input = []) => fakturoidRun($command, $input, $this->s['pollRequests'], $this->s['routingChanges']);
     $polls = fn () => DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count();
 
     [$code, $out] = $run();
@@ -199,6 +199,13 @@ it('queues a poll from the tick only when next_at has come, and always with --no
         ->and($notDue)->toBe(1)
         ->and($polls())->toBeGreaterThanOrEqual(2)
         ->and(DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->value('deduplication_key'))->toBe('poll');
+});
+
+it('queues the polls even when telling aFina about a changed routing fails', function () {
+    $broken = new \Elcreator\aFinaFakturoid\Issuers\RoutingChanges($this->s['connections'], $this->s['settings'], $this->s['checkpoints'], static fn () => throw new \RuntimeException('no table'));
+
+    expect(fakturoidCatch(fn () => fakturoidRun(new PollCommand(), [], $this->s['pollRequests'], $broken)))->toBeInstanceOf(\RuntimeException::class)
+        ->and(DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count())->toBe(1);
 });
 
 it('runs a poll job to success and skips an unusable connection', function () {
@@ -246,7 +253,7 @@ it('backs off after a failed run instead of asking Fakturoid every minute', func
     $command = new PollCommand();
 
     for ($minute = 0; $minute < 10; $minute++) {
-        fakturoidRun($command, [], $this->s['pollRequests']);
+        fakturoidRun($command, [], $this->s['pollRequests'], $this->s['routingChanges']);
         fakturoidWork($this->s);
         fakturoidTravel($this->fake, 60);
     }

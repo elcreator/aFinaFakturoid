@@ -7,9 +7,12 @@ namespace Elcreator\aFinaFakturoid\Invoice;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Routing\Router;
@@ -33,13 +36,14 @@ final class InvoiceActions
         private readonly ReviewQueue $reviews,
         private readonly Clock $clock,
         private readonly ?LoggerInterface $logger = null,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
     }
 
     /**
      * @return array<string, mixed> the receipt of InvoiceExporter::export() and the connection id
      * @throws \InvalidArgumentException without an actor
-     * @throws FakturoidException a refusal with its code and remedy; a ReviewRequired is recorded first
+     * @throws FakturoidException a refusal with its code and remedy (NotOurOrder: another service's order); a ReviewRequired is recorded first
      */
     public function issue(string $orderLocalId, ?string $reason, string $actor): array
     {
@@ -53,7 +57,14 @@ final class InvoiceActions
         $connection = null;
 
         try {
-            $route = $this->router->route($this->orders->snapshot($orderLocalId));
+            $snapshot = $this->orders->snapshot($orderLocalId);
+
+            try {
+                $route = $this->router->route($snapshot);
+            } catch (WaitingFor|OrderRefused $e) {
+                throw $this->claims->expected($snapshot) ?? $e;
+            }
+
             $connection = $this->connections->get($route->connectionId);
             $order = $this->orders->read($connection, $orderLocalId);
             $this->logger?->info('aFinaFakturoid: invoice issued by hand', ['order' => $orderLocalId, 'connection' => $connection->id(), 'actor' => $actor, 'reason' => $reason === '' ? null : $reason]);

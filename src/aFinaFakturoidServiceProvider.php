@@ -18,6 +18,8 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
+use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
+use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
@@ -33,6 +35,7 @@ use Elcreator\aFinaFakturoid\Console\AdvancesCommand;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFina\Mappings\MappingRepository;
+use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\Webhooks\WebhookRegistry;
@@ -87,6 +90,9 @@ use Elcreator\aFinaFakturoid\Inbound\Webhooks;
 use Elcreator\aFinaFakturoid\Inbound\WebhookVerifier;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceBuilder;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Issuers\FakturoidIssuer;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
+use Elcreator\aFinaFakturoid\Issuers\RoutingChanges;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappingValidator;
@@ -205,6 +211,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
                 $providers->registerInternalSource(CaptureRecorder::SOURCE);
             }
         });
+        // One of the shop's invoicing services: aFina gives each order to one of them.
+        $this->whenResolved(IssuerRegistry::class, static fn (IssuerRegistry $issuers, Container $app) => $issuers->register($app->make(FakturoidIssuer::class)));
         $this->whenResolved(WebhookRegistry::class, static function (WebhookRegistry $webhooks, Container $app): void {
             $webhooks->register(self::PROVIDER, new WebhookVerifier($app->make(ConnectionRepository::class)),
                 new WebhookProcessor($app->make(InboundTargets::class), $app->make(InboundQueue::class)));
@@ -276,6 +284,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(InboundQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(OrderClaims::class),
+            $app->make(OrderReader::class),
         ));
         $this->app->singleton(AdvanceDeadlines::class, static fn ($app) => new AdvanceDeadlines(
             $app->make(Advances::class),
@@ -313,6 +323,22 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
     /** Issuing invoices and posting payments (FK05): all lazy, nothing runs while the site boots. */
     private function registerExport(): void
     {
+        // Not bound by an older aFina: then every order is Fakturoid's, as before.
+        $issuers = static fn (Container $app): \Closure => static fn (): ?DocumentIssuers => $app->bound(DocumentIssuers::class) ? $app->make(DocumentIssuers::class) : null;
+        $this->app->singleton(OrderClaims::class, static fn ($app) => new OrderClaims($issuers($app)));
+        $this->app->singleton(RoutingChanges::class, static fn ($app) => new RoutingChanges($app->make(FakturoidConnections::class), $app->make(Settings::class),
+            $app->make(CheckpointRepository::class), $issuers($app)));
+        $this->app->singleton(FakturoidIssuer::class, static fn ($app) => new FakturoidIssuer(
+            $app->make(FakturoidConnections::class),
+            $app->make(Router::class),
+            $app->make(OrderReader::class),
+            $app->make(OrderReferences::class),
+            $app->make(IssueIntents::class),
+            $app->make(Advances::class),
+            $app->make(DocumentStates::class),
+            $app->make(DocumentQueries::class),
+            $app->make(OperationQueries::class),
+        ));
         $this->app->singleton(Clock::class, static fn ($app) => $app->make(QuotaBudget::class)->clock());
         $this->app->singleton(OrderReader::class, static fn ($app) => new OrderReader(
             static fn (): ?OrderProviderInterface => $app->bound(OrderProviderInterface::class) ? $app->make(OrderProviderInterface::class) : null,
@@ -359,6 +385,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             self::financePayments($app),
             $app->make(IssueIntents::class),
+            $app->make(OrderClaims::class),
         ));
         $this->app->singleton(ProformaExporter::class, static fn ($app) => new ProformaExporter(
             $app->make(Router::class),
@@ -377,6 +404,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             // A new proforma is watched for its payment at once (FK06).
             static fn (Connection $connection, int $id) => $app->make(Poller::class)->openDocumentCreated($connection, $id),
             $app->make(PaymentPoster::class),
+            $app->make(OrderClaims::class),
         ));
         $this->app->singleton(ProformaActions::class, static fn ($app) => new ProformaActions(
             $app->make(OrderReader::class),
@@ -387,6 +415,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(IssueIntents::class),
             $app->bound('log') ? $app->make('log') : null,
+            $app->make(OrderClaims::class),
         ));
         $this->app->singleton(InvoiceActions::class, static fn ($app) => new InvoiceActions(
             $app->make(OrderReader::class),
@@ -397,6 +426,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Clock::class),
             $app->bound('log') ? $app->make('log') : null,
+            $app->make(OrderClaims::class),
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
             $app->make(ConnectionRepository::class),
@@ -414,6 +444,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Parking::class),
             $app->make(CancellationWaits::class),
             $app->make(CancellationOrigins::class),
+            $app->make(OrderClaims::class),
         ));
         // Refunds and cancellations (FK09, spec §13).
         $this->app->singleton(Corrections::class, static fn ($app) => new Corrections(
@@ -461,6 +492,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             self::financePayments($app),
             $app->make(RefundLog::class),
             $app->make(RefundDeadlines::class),
+            $app->make(OrderClaims::class),
         ));
         $this->app->singleton(RefundLog::class);
         $this->app->singleton(RefundDeadlines::class, static fn ($app) => new RefundDeadlines(
@@ -480,6 +512,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(OrderReader::class),
             $app->make(Settings::class),
+            $app->make(OrderClaims::class),
         ));
     }
 

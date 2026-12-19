@@ -12,6 +12,7 @@ use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
@@ -19,6 +20,7 @@ use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Routing\Router;
@@ -32,7 +34,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *
  * - no invoice: a proforma of the order is REFUND_ON_ADVANCE; an invoice that may exist, or an order of this
  *   connection still to be invoiced, parks the refund on the order (the invoice's K44 record wakes it; the kernel's
- *   park limit stands for "the order closed"); a cancelled, deleted or unknown order has `no_invoice`;
+ *   park limit stands for "the order closed"); an order aFina gave to another service is skipped; a cancelled, deleted or unknown order has `no_invoice`;
  * - a cancelled invoice: nothing, except a non-VAT payer's full refund, whose cancel (its storno, maybe the one sent
  *   for it before a lost answer) is the refund's document; a final invoice that settles advances: REFUND_ON_ADVANCE; an invoice made after the
  *   refund: REFUND_BEFORE_INVOICE (it may carry the lower amount already);
@@ -63,6 +65,7 @@ final class Refunds
         private readonly \Closure $financePayments,
         private readonly RefundLog $log = new RefundLog(),
         private readonly ?RefundDeadlines $deadlines = null,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
     }
 
@@ -354,12 +357,18 @@ final class Refunds
         }
 
         $wake = new WaitingFor(WaitingFor::AWAITING_INVOICE, "Order {$order->localId} has no Fakturoid invoice yet; the refund is handled once it is issued.",
-            [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]]);
+            [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId], ...$this->claims->wakeOn($order)]);
 
         foreach ([InvoiceIssuer::INVOICE, InvoiceIssuer::FINAL] as $type) {
             if ($this->intents->mayExist($connection->id(), $order->source, $order->localId, $type)) {
                 throw $wake;
             }
+        }
+
+        try {
+            $this->claims->refuseForeign($order);
+        } catch (NotOurOrder $e) {
+            return (array) $e->decision->outcome()?->receipt + ['order_local_id' => $refund->orderLocalId];
         }
 
         if ($shop === null) {
@@ -372,7 +381,14 @@ final class Refunds
             return ['skipped' => 'no_invoice', 'order_local_id' => $refund->orderLocalId];
         }
 
-        if (!$this->router->route($shop)->isFor($connection)) {
+        try {
+            $route = $this->router->route($shop);
+        } catch (WaitingFor|OrderRefused $e) {
+            // A refund is no reason to choose the service of the order: it waits for the invoice, whoever issues it.
+            throw $this->claims->expected($shop) === null ? $e : $wake;
+        }
+
+        if (!$route->isFor($connection)) {
             return ['skipped' => 'other_connection', 'order_local_id' => $refund->orderLocalId];
         }
 

@@ -12,9 +12,9 @@ use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\NotFound;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
-use Elcreator\aFinaFakturoid\Exceptions\Transient;
 use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Export\Capture;
@@ -27,6 +27,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceDraft;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntent;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
@@ -52,8 +53,9 @@ use Illuminate\Database\ConnectionInterface;
  *    forgotten and the order goes the normal way, every check of a new order included;
  * 2. otherwise: the routed connection only; for the automatic trigger the trigger and the payment method; no
  *    proforma next to an invoice (rule 4: ORDER_INVOICED; skipped for the automatic trigger), no automatic proforma
- *    for a paid order, the advance scenario (AdvanceScenario), no deposit proforma yet, the route pinned before the
- *    create;
+ *    for a paid order, the order claimed for Fakturoid in aFina (OrderClaims; a proforma that may exist is only looked
+ *    up when it is another service's), the advance scenario (AdvanceScenario), no deposit proforma yet, the route
+ *    pinned before the create;
  * 3. the create intent (IssueIntents: the custom_id of the first attempt), subject, line links and the payload
  *    (InvoiceBuilder in proforma mode, with the variable symbol and `proforma_followup_document`); the claim stores
  *    the payload's and the buyer's fingerprints, the payment method and the K44 role of the PDF;
@@ -66,7 +68,8 @@ use Illuminate\Database\ConnectionInterface;
  *    terms), the K44 document as Fakturoid issued it (`advance_invoice`, the PDF with the stored role), then
  *    Poller::openDocumentCreated(), on every pass, so a crash between the steps loses nothing;
  * 6. capture(): a payment of the order goes on its proforma (§12.2) through PaymentPoster, after the same recovery and
- *    gate, never as an invoice.
+ *    gate, never as an invoice. The order needs no claim for it, except where the payment makes Fakturoid issue the
+ *    next document (followup()).
  *
  * The hold gate compares the order with what the intent stored: the order rebuilt with the stored date, symbol and
  * scenario (payload fingerprint, total, currency, symbol), the buyer's fingerprint, the payment method, the total
@@ -107,6 +110,7 @@ final class ProformaExporter
         private readonly \Closure $financePayments,
         private readonly ?\Closure $opened = null,
         private readonly ?PaymentPoster $payments = null,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
     }
 
@@ -116,7 +120,12 @@ final class ProformaExporter
     /** The operation key of the order's proforma (`n` = 1: one proforma per order and connection). */
     public static function operationKey(Connection $connection, OrderSnapshot $order): string
     {
-        return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/proforma.create/order-' . rawurlencode($order->source) . '-' . rawurlencode($order->localId) . '/1');
+        return self::operationKeyOf($connection->id(), $order->source, $order->localId);
+    }
+
+    public static function operationKeyOf(string $connectionId, string $orderSource, string $orderLocalId): string
+    {
+        return InvoiceIssuer::key('afinafakturoid/' . $connectionId . '/proforma.create/order-' . rawurlencode($orderSource) . '-' . rawurlencode($orderLocalId) . '/1');
     }
 
     /**
@@ -155,7 +164,7 @@ final class ProformaExporter
         if ($issued !== null) {
             // Recorded and watched first: a pin that cannot be written does not leave the proforma unrecorded.
             $receipt = $this->settle($connection, $order, $client, $issued, $intent, $this->differences($connection, $order, $client, $intent, []));
-            $this->router->ensurePinned($connection, $order, $this->router->route($order), 'proforma');
+            $this->router->pinDocument($connection, $order, 'proforma');
 
             return $receipt;
         }
@@ -369,7 +378,7 @@ final class ProformaExporter
         }
 
         $terms = (array) ($this->references->proforma($connection, $order)?->metadata['proforma'] ?? []);
-        $followup = AdvanceScenario::fromTerms($terms)?->followup();
+        $followup = $this->followup($connection, $order, AdvanceScenario::fromTerms($terms));
         $posted = $this->poster()->post($connection, $order, $issued, $capture, $client, $this->remaining($order, $capture), false,
             $followup === null ? [] : ['proforma_followup_document' => $followup]);
         $receipt = ['proforma_id' => $issued->id, 'number' => $issued->number, 'document_id' => $documentId];
@@ -381,6 +390,26 @@ final class ProformaExporter
         $this->documents->linkPayment($documentId, $capture->paymentId);
 
         return $receipt + ['payment_id' => $posted['payment_id']] + array_filter(['payment_adopted' => $posted['adopted'] ?: null]);
+    }
+
+    /**
+     * The document Fakturoid issues for a payment on the proforma. That is a new document, so the order is claimed for
+     * it. When it is not Fakturoid's, the payment is posted without one; only a payment that would issue the final
+     * invoice of an undecided order waits, as nothing would issue that invoice later (a tax document has its job).
+     *
+     * @throws NotOurOrder
+     */
+    private function followup(Connection $connection, OrderSnapshot $order, ?AdvanceScenario $scenario): ?string
+    {
+        if ($scenario === null || $scenario->scenario === AdvanceScenario::MANUAL || ($refusal = $this->claims->refusal($order, $connection)) === null) {
+            return $scenario?->followup();
+        }
+
+        if ($refusal->undecided() && $scenario->scenario === AdvanceScenario::FINAL_ON_PAYMENT) {
+            throw $refusal;
+        }
+
+        return AdvanceScenario::FOLLOWUP[AdvanceScenario::MANUAL];
     }
 
     /**
@@ -402,12 +431,24 @@ final class ProformaExporter
     /** No proforma may exist yet: every check of the order applies. */
     private function fresh(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $actor, ?IssueIntent $intent): array
     {
-        $route = $this->router->route($order);
+        try {
+            $route = $this->router->route($order);
+        } catch (WaitingFor|OrderRefused $e) {
+            // Fakturoid's order waits for its connection; another service's is not eligible, or ends with the claim.
+            $skip = $this->claims->expected($order) === null ? null : $this->eligible($connection, $order, $trigger, null);
+
+            if ($skip !== null) {
+                return $skip;
+            }
+
+            throw $this->claims->refusal($order, null, $actor) ?? $e;
+        }
 
         if (($skip = $this->eligible($connection, $order, $trigger, $route)) !== null) {
             return $skip;
         }
 
+        $this->claims->claim($order, $connection, $actor);
         $scenario = AdvanceScenario::resolve($connection, $this->settings);
         $this->refuseDeposit($connection, $order);
         // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
@@ -445,8 +486,15 @@ final class ProformaExporter
             $state[] = strtolower($e->errorCode);
         }
 
-        return $this->recover($connection, $order, $client, $intent, $state)
-            ?? $this->fresh($connection, $order, $client, $trigger, $actor, $this->intents->reload($intent));
+        // A retry may send again, so it claims again; an order that is not Fakturoid's (any more) is only looked up.
+        $refusal = $this->claims->refusal($order, $connection, $actor);
+        $receipt = $this->recover($connection, $order, $client, $intent, $state, lookupOnly: $refusal !== null);
+
+        if ($receipt === null && $refusal !== null) {
+            throw $refusal;
+        }
+
+        return $receipt ?? $this->fresh($connection, $order, $client, $trigger, $actor, $this->intents->reload($intent));
     }
 
     /**
@@ -477,29 +525,15 @@ final class ProformaExporter
             return $this->settle($connection, $order, $client, $proforma, $this->intents->reload($intent), $diff);
         }
 
-        $held = false;
-
         try {
-            $proforma = $this->issuer->create($connection, $order, [], $client, $intent, [], static function () use (&$held): void {
-                $held = true;
-
-                throw new Transient(Transient::UNKNOWN, 'The proforma is only looked up: the order changed while it was in doubt.', null, false);
-            });
+            $proforma = $this->issuer->find($connection, $order, $client, $intent);
         } catch (InDoubt $e) {
             $this->gate($connection, $order, null, $intent, $diff);
 
             throw $e;
-        } catch (FakturoidException $e) {
-            if (!$held) {
-                throw $e;
-            }
-
-            $this->intents->forget($intent);
-
-            return null;
         }
 
-        return $this->settle($connection, $order, $client, $proforma, $this->intents->reload($intent), $diff, $gone);
+        return $proforma === null ? null : $this->settle($connection, $order, $client, $proforma, $this->intents->reload($intent), $diff, $gone);
     }
 
     /**
@@ -738,14 +772,14 @@ final class ProformaExporter
     }
 
     /**
-     * The skip or refusal of the order as it is now; null when it may get a proforma.
+     * The skip or refusal of the order as it is now; null when it may get a proforma. A null route: none was found.
      *
      * @return array<string, mixed>|null
      * @throws OrderRefused PROFORMA_DISABLED, ORDER_INVOICED
      */
-    private function eligible(Connection $connection, OrderSnapshot $order, string $trigger, RouteDecision $route): ?array
+    private function eligible(Connection $connection, OrderSnapshot $order, string $trigger, ?RouteDecision $route): ?array
     {
-        if (!$route->isFor($connection)) {
+        if ($route !== null && !$route->isFor($connection)) {
             return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
         }
 

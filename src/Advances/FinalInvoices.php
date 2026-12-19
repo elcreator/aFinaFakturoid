@@ -9,6 +9,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
@@ -18,6 +19,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntent;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
@@ -44,6 +46,8 @@ use Illuminate\Database\ConnectionInterface;
  *   tax document is recorded). Payments above the proforma's total are POSSIBLE_DUPLICATE_PAYMENT.
  * - **No second invoice.** A tax document already settled (`related_id`, A.36) names its final invoice, which is
  *   adopted; under the order's lock no invoice may exist (reference or sent intent).
+ * - **The order claimed** for Fakturoid in aFina (OrderClaims) before anything is written; an issued one is adopted
+ *   without it.
  * - **Payload.** The order as an invoice (`final_invoice`), `tax_document_ids` from the fresh read and `related_id`
  *   the proforma; recorded as the order's invoice in K44. `paid_advances` other than the sent set is the review
  *   FINAL_INVOICE_ADVANCES_MISMATCH (the invoice stays issued).
@@ -67,6 +71,7 @@ final class FinalInvoices
         private readonly ReviewQueue $reviews,
         private readonly OrderReader $orders,
         private readonly Settings $settings,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
     }
 
@@ -79,7 +84,12 @@ final class FinalInvoices
 
     public static function operationKey(Connection $connection, OrderSnapshot $order): string
     {
-        return InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/final_invoice.create/order-' . $order->source . '-' . $order->localId);
+        return self::operationKeyOf($connection->id(), $order->source, $order->localId);
+    }
+
+    public static function operationKeyOf(string $connectionId, string $orderSource, string $orderLocalId): string
+    {
+        return InvoiceIssuer::key('afinafakturoid/' . $connectionId . '/final_invoice.create/order-' . $orderSource . '-' . $orderLocalId);
     }
 
     /** Whether the order's proforma of this connection was issued under the scenario `tax_document`. */
@@ -93,7 +103,7 @@ final class FinalInvoices
     /**
      * @param string|null $suppliedOn the date of taxable supply, `Y-m-d`; required
      * @return array<string, mixed>
-     * @throws WaitingFor|ReviewRequired|OrderRefused|FakturoidException
+     * @throws WaitingFor|ReviewRequired|OrderRefused|NotOurOrder|FakturoidException
      */
     public function settle(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?string $suppliedOn, ?string $actor = null): array
     {
@@ -155,6 +165,7 @@ final class FinalInvoices
             }
         }
 
+        $this->claims->claim($order, $connection, $actor);
         $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::FINAL, self::operationKey($connection, $order), CustomIds::finalInvoice($site, $order), $trigger, $actor);
         $supplied = new \DateTimeImmutable($suppliedOn . ' 12:00:00', new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')));
         $draft = $this->proformas->finalDraft($connection, $order, $client, $intent->customId, $supplied);
@@ -174,7 +185,7 @@ final class FinalInvoices
     /**
      * Parks the final invoice of `$order` on the reviews it waits for (`fakturoid.final`): its intent keeps them, and
      * the hourly `fakturoid:advances` queues the job again once all are closed (KR-47: closing a review wakes only
-     * deliveries).
+     * deliveries). Without a review (an order aFina has not given to a service yet) the next hourly pass queues it.
      *
      * @param list<array<string, string>> $wakeOn the WaitingFor subjects
      */
