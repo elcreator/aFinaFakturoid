@@ -86,7 +86,9 @@ final class CancellationOrigins
         $delivery = $own || $last?->eventId === null ? null
             : $this->deliveries->find(OrdersSubscriber::consumerId($connection->id()), $last->eventId)?->status;
 
-        if ($at !== null && ($own || ($delivery !== null && $this->since($connection, (int) $last->after)?->lessThan($at) === true))) {
+        $unfinished = in_array($delivery, self::UNFINISHED, true);
+
+        if ($at !== null && ($own || ($delivery !== null && !$unfinished && $this->since($connection, (int) $last->after)?->lessThan($at) === true))) {
             return new CancellationOrigin(CancellationOrigin::RUN, $at);
         }
 
@@ -97,7 +99,7 @@ final class CancellationOrigins
             }
         }
 
-        return new CancellationOrigin(in_array($delivery, self::UNFINISHED, true) ? CancellationOrigin::LATER : CancellationOrigin::ASK, $at);
+        return new CancellationOrigin($unfinished ? CancellationOrigin::LATER : CancellationOrigin::ASK, $at);
     }
 
     private function since(Connection $connection, int $status): ?Carbon

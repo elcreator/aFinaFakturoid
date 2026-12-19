@@ -2207,13 +2207,19 @@ it('finishes a cancellation whose own delivery was lost, under its own day, only
     'the status was listed after the cancellation' => ['status listed later', false],
 ]);
 
-it('leaves the cancellation to its own event when that is still to be handled', function (string $status) {
+it('leaves the cancellation to its own event when that is still to be handled', function (string $status, bool $sinceStart) {
     ($this->unpaid)();
-    fakturoidCancelledBy($this, '2026-12-01T10:00:00.000Z', $status);
+
+    if ($sinceStart) {
+        $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 1));
+    }
+
+    fakturoidCancelledBy($this, $sinceStart ? '2026-12-09T10:00:00.000Z' : '2026-12-01T10:00:00.000Z', $status);
 
     expect(($this->edited)()->receipt['cancellation'])->toBe(['skipped' => 'later_event'])
+        ->and(($this->corrections)())->toBe([])
         ->and(($this->reviews)())->toBe([]);
-})->with(['queued', 'retry', 'parked']);
+})->with(['queued', 'running', 'retry', 'parked'])->with(['before the start' => [false], 'after the start' => [true]]);
 
 it('does nothing for an event older than the cancellation', function () {
     ($this->unpaid)();
