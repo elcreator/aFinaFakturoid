@@ -39,6 +39,17 @@ All notable changes to this package are recorded here. The format follows
 
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).
 
+### Fixed
+
+- `subjects.update = on_change`: after an update whose answer was lost, the contact's data counts as unknown, so the
+  next order sends its data even when it equals what was confirmed before (A, then B lost, then A left the contact on B).
+- `subjects.update = on_change`: one order at a time patches a contact. A send claims the contact under its named lock
+  (`fakturoid_subject_updates.pending_hash`, `claimed_until` and `claim_token`, new migration); an order that finds it claimed sends
+  nothing, and the contact is free again when the send settles or, after a crash, once the HTTP timeout plus
+  `operations.absent_margin_seconds` has passed. Two orders at once no longer leave a recorded hash the contact does
+  not hold. A retry that finds the same send still running keeps the contact claimed, and each claim is settled only
+  by its own token. A refused send keeps the data known before it and is retried under its own key.
+
 ### Added
 
 - Package skeleton: service provider, `config/aFinaFakturoid.php` merged under `cms.settings.aFinaFakturoid`,
