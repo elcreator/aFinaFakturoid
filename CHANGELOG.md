@@ -8,7 +8,9 @@ All notable changes to this package are recorded here. The format follows
 ### Changed
 
 - `orders.cancelled_statuses` defaults to `[9]` (sCommerce's cancelled order), so an order that is cancelled cancels or corrects its unpaid invoice and proforma without any setting. A list you set wins, and an explicit `[]` still means none. Upgrade: a site whose published config holds `'cancelled_statuses' => []` keeps cancellations off until it removes that line or lists `9`.
-- A cancellation reads the order afresh right before each write and leaves a restored or deleted order alone (receipt `order_not_cancelled`), and a payment of the order that is pending, partly captured, unknown or captured but not yet on the document stops it with `CANCEL_WITH_PAYMENTS`.
+- A cancellation reads the order afresh right before each write and leaves an order alone that was restored or deleted, or that is now of another order source, shop (`orders.commerce_source`) or environment (receipt `order_not_cancelled`). A cancelled order of another shop or environment raises no review (`other_source`, `other_environment`).
+- Money of a cancelled order captured in aFina Finance, also in part, but not yet on the document stops the cancellation with `CANCEL_WITH_PAYMENTS`. A payment that is only pending or unknown, such as an abandoned checkout, makes it wait (`AWAITING_PAYMENT_OUTCOME`): it goes on by itself once the payment failed, expired or was cancelled, and the new review `CANCEL_PAYMENT_UNSETTLED` asks a person when aFina's parking deadline comes first. See [docs/invoicing.md](docs/invoicing.md#refunds-and-cancellations).
+- A cancelled order's proforma is held for review (`PROFORMA_ORDER_CHANGED`) only when it is not cancelled with the order, not for the moment before it is.
 
 ### Added
 

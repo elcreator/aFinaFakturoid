@@ -334,11 +334,36 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 - **Cancelled orders.** An order reaching `orders.cancelled_statuses` (default `[9]`, sCommerce's cancelled status; `[]` switches it off) cancels its unpaid proforma, corrects in full
   the unpaid invoice of a VAT payer (`invoice.cancel_mode = correction`, the reason `orders.cancel_reason`; `review`
   raises `CANCEL_NEEDS_DECISION`) and cancels a non-payer's. A paid document is left to its refund, one with
-  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. Money the shop holds that Fakturoid does not show yet (a payment pending, partly captured, unknown or
-  captured and not posted) is `CANCEL_WITH_PAYMENTS` too. The order is read afresh right before each write: one
-  restored or deleted since is left alone (`order_not_cancelled`); a deleted order is never cancelled. A proforma hold
+  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. Money aFina Finance captured that Fakturoid does not show yet
+  (also a part of it) is `CANCEL_WITH_PAYMENTS` too. A payment that is only open makes the cancellation wait (see
+  **Open payments of a cancelled order** below). The order is read afresh right before each write: one restored or
+  deleted since, or that now belongs to another order source, another shop than `orders.commerce_source` or another
+  environment than the connection, is left alone (`order_not_cancelled`); a deleted order is never cancelled. An
+  order of another shop or environment from the start is skipped (`other_source`, `other_environment`). A proforma hold
   (`PROFORMA_ORDER_CHANGED`) closes when the package cancels the proforma. Documents are never deleted
   (LB-CZ-ACC-NO-DELETE).
+- **Open payments of a cancelled order.** A checkout the customer abandoned stays `pending` in aFina Finance, and a
+  payment whose creation got no clear answer stays `unknown`. The unpaid document of a cancelled order waits for such
+  a payment (`AWAITING_PAYMENT_OUTCOME`, no review) and is cancelled or corrected by itself once the payment failed,
+  expired or was cancelled; a correction keeps the day of the cancellation. If the money arrives after all, it is
+  `CANCEL_WITH_PAYMENTS`. The wait ends at once on the payment's event (`PaymentFailed`, `PaymentCaptured`) or an
+  event of the order, else on aFina's recheck (after 1 minute, then doubling up to 6 hours). An order restored
+  during the wait is left to its own next event.
+  - *How long it takes.* aFina never decides by itself that a checkout is abandoned: the provider does. All three
+    endings (declined, expired, cancelled) become the status `failed`. A provider that announces an expiry (Stripe:
+    `checkout.session.expired`) ends the payment when its page expires. One that can be asked for a payment's state
+    is asked by `afina:finance:recover` from 10 minutes after the payment was opened, then after 1, 2, 4 … minutes up
+    to every 6 hours (`finance.pending_poll_after_minutes`, `finance.recover_max_minutes`, or the provider's own
+    shorter limit), so aFina normally learns of the end within about 6 hours of it. An `unknown` payment is not asked about:
+    it ends only when the provider reports it or a checkout tries the same payment again, which a cancelled order
+    seldom does.
+  - *When nothing ends it.* A provider that does neither, or an `unknown` payment, can stay open for ever. An operator
+    can end a pending one with **Cancel payment** on aFina's Payments tab, where the provider supports it. At the
+    parking deadline (aFina's `delivery.park.max_days`, 90 days; `max_days_by_consumer` with the key `afinafakturoid/*`
+    sets another one for every wait of this package) the review `CANCEL_PAYMENT_UNSETTLED` names the payment and the
+    document for a person. If the payment ends later, the next event of the order finishes the cancellation and closes the review.
+    A Czech VAT payer's correction is due within 15 days (LB-CZ-VAT-42), and nothing alerts on a cancellation
+    that waits longer, so lower the deadline if a provider of yours leaves payments open.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then

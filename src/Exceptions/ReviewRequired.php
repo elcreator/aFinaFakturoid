@@ -44,6 +44,7 @@ final class ReviewRequired extends FakturoidException
     public const REFUND_NOT_IN_SHOP = 'REFUND_NOT_IN_SHOP';
     public const PARTIAL_REFUND_NON_VAT = 'PARTIAL_REFUND_NON_VAT';
     public const CANCEL_WITH_PAYMENTS = 'CANCEL_WITH_PAYMENTS';
+    public const CANCEL_PAYMENT_UNSETTLED = 'CANCEL_PAYMENT_UNSETTLED';
     public const CANCEL_REFUSED = 'CANCEL_REFUSED';
     public const CANCEL_NEEDS_DECISION = 'CANCEL_NEEDS_DECISION';
     public const REFUND_EXCEEDS_INVOICE = 'REFUND_EXCEEDS_INVOICE';

@@ -1763,7 +1763,7 @@ it('reads the order afresh right before it writes: a restored order is left alon
         ->and(($this->corrections)())->toBe([]);
 });
 
-it('stops with CANCEL_WITH_PAYMENTS for a pending, partial or unposted payment of the order', function (string $status, int $captured) {
+it('stops with CANCEL_WITH_PAYMENTS for money captured in part or not posted yet', function (string $status, int $captured) {
     ($this->unpaid)();
     $payment = fakturoidFinancePayment($captured, '0192a4f0-7c1e-7d3a-9b1e-00000000card', 'card');
     $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord($payment->id, '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', $status, $captured, 0, null)];
@@ -1772,7 +1772,7 @@ it('stops with CANCEL_WITH_PAYMENTS for a pending, partial or unposted payment o
 
     expect($outcome->receipt['cancellation']['invoice'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS])
         ->and(($this->corrections)())->toBe([]);
-})->with([['pending', 0], ['partially_captured', 5000], ['captured', 12100], ['unknown', 0]]);
+})->with([['partially_captured', 5000], ['captured', 12100]]);
 
 it('does not stop for a failed payment or one refunded in full', function () {
     ($this->unpaid)();
@@ -1784,14 +1784,19 @@ it('does not stop for a failed payment or one refunded in full', function () {
     expect(($this->cancelled)()->receipt['cancellation']['invoice'])->toHaveKey('correction_id');
 });
 
-it('stops a pending payment before it cancels an unpaid proforma', function () {
+it('waits for an open payment before it cancels an unpaid proforma', function () {
     $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
     $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'pending', 0, 0, null)];
 
     $outcome = ($this->cancelled)();
 
-    expect($outcome->receipt['cancellation']['proforma'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS])
+    expect([$outcome->kind, $outcome->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_PAYMENT_OUTCOME'])
+        ->and(($this->reviews)())->toBe([])
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
+
+    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'failed', 0, 0, null)];
+
+    expect(($this->cancelled)()->receipt['cancellation']['proforma'])->toHaveKey('cancelled');
 });
 
 it('checks source, shop and environment of the fresh order, not its status alone', function (array $fresh, array $settings) {
@@ -1812,7 +1817,7 @@ it('cancels nothing, asks nobody and waits for nothing for an order of another e
     $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'a')];
     $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9] + $fresh));
 
-    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrder1001Updated());
 
     expect($outcome->receipt)->toBe(['cancellation' => ['skipped' => $skipped]])
         ->and(($this->corrections)())->toBe([])
@@ -1822,3 +1827,124 @@ it('cancels nothing, asks nobody and waits for nothing for an order of another e
     'another environment than the connection' => [['environment' => 'test'], [], 'other_environment'],
     'another shop than orders.commerce_source' => [[], ['orders' => ['commerce_source' => 'other-shop']], 'other_source'],
 ]);
+
+/** The worker of orders.v1 on the suite's database, and an order cancelled in the shop with an open payment of the kernel's Finance. */
+function fakturoidCancelledWithOpenPayment(object $test, string $status = 'pending'): \Closure
+{
+    $s = $test->s;
+    $config = \Illuminate\Container\Container::getInstance()['config'];
+    (new \Elcreator\aFinaFakturoid\Delivery\Consumers($s['settings'], fn () => $s['delivery']))->register($s['subscriptions'], $config, $s['connections']->all());
+    $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation', []));
+
+    DB::table('afina_payments')->insert(['uuid' => '0192a4f0-7c1e-7d3a-9b1e-00000000abcd', 'connection_id' => $s['connection']->id(), 'account_key' => $s['connection']->accountKey(),
+        'environment' => 'live', 'provider' => 'card', 'remote_payment_id' => 'cs_1', 'commerce_source' => 'shop', 'order_local_type' => 'order', 'order_local_id' => '1001',
+        'ledger_kind' => 'final', 'amount_minor' => 12100, 'currency' => 'CZK', 'method_code' => 'card', 'status' => $status, 'create_operation_key' => 'op-1',
+        'context' => json_encode((new \Elcreator\aFina\Finance\Data\ExecutionContext('live', $s['connection']->id(), $s['connection']->accountKey(), \Illuminate\Support\Str::uuid()->toString()))->toArray()),
+        'created_at' => \Carbon\Carbon::now(), 'updated_at' => \Carbon\Carbon::now()]);
+    $s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+    $s['publisher']->publish(fakturoidOrder1001Updated());
+
+    return function () use ($s, $minimiser): object {
+        (new \Elcreator\aFina\Delivery\DeliveryWorker($s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
+            new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+
+        return DB::table('afina_deliveries')->where('consumer_id', \Elcreator\aFinaFakturoid\Delivery\OrdersSubscriber::consumerId($s['connection']->id()))->orderBy('created_at')->first();
+    };
+}
+
+/** The provider reports the open payment's outcome, applied by the kernel's own journal. */
+function fakturoidPaymentFact(object $test, \Elcreator\aFina\Finance\Data\FactKind $kind): void
+{
+    $money = $kind === \Elcreator\aFina\Finance\Data\FactKind::CAPTURE ? new \Elcreator\aFina\Events\Money(12100, 'CZK') : null;
+    DB::transaction(fn () => (new \Elcreator\aFina\Finance\Payments\PaymentJournal($test->s['publisher']))->apply($test->s['connection'],
+        new \Elcreator\aFina\Finance\Data\ProviderFact($kind, 'fact-1', 'cs_1', '0192a4f0-7c1e-7d3a-9b1e-00000000abcd', $money, \Elcreator\aFina\Events\Timestamp::format(\Carbon\Carbon::now()), 'card'), \Illuminate\Support\Str::uuid()->toString()));
+}
+
+it('waits for an open payment of a cancelled order and corrects the invoice by itself once it ended without money', function (string $kind) {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+
+    $parked = $run();
+    $before = [($this->corrections)(), ($this->reviews)()];
+    // No time passes: only the payment's own event makes the delivery due.
+    fakturoidPaymentFact($this, \Elcreator\aFina\Finance\Data\FactKind::from($kind));
+    $done = $run();
+
+    expect([$parked->status, $parked->park_code])->toBe(['parked', 'AWAITING_PAYMENT_OUTCOME'])
+        ->and($before)->toBe([[], []])
+        ->and($done->status)->toBe('succeeded')
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(($this->reviews)())->toBe([]);
+})->with(['expired', 'canceled', 'failure']);
+
+it('also finds the payment ended on the recheck, without an event', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    DB::table('afina_payments')->update(['status' => 'failed']);
+
+    $early = $run();
+    fakturoidTravel($this->fake, 61);
+
+    expect($early->status)->toBe('parked')
+        ->and($run()->status)->toBe('succeeded')
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
+it('asks a person when the awaited payment of a cancelled order brought money', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+
+    fakturoidPaymentFact($this, \Elcreator\aFina\Finance\Data\FactKind::CAPTURE);
+
+    expect($run()->status)->toBe('succeeded')
+        ->and(($this->reviews)(ReviewRequired::CANCEL_WITH_PAYMENTS))->toHaveCount(1)
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('raises CANCEL_PAYMENT_UNSETTLED at the parking deadline, and closes it when the payment ends later', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this, 'unknown');
+    $run();
+    fakturoidTravel($this->fake, 90 * 86400 - 10);
+    $last = $run();
+    fakturoidTravel($this->fake, 10);
+
+    $over = $run();
+    $raised = ($this->reviews)();
+
+    expect($last->status)->toBe('parked')
+        ->and($over->status)->toBe('succeeded')
+        ->and(array_column($raised, 'code'))->toBe([ReviewRequired::CANCEL_PAYMENT_UNSETTLED])
+        ->and($raised[0]->details)->toMatchArray(['payment_id' => '0192a4f0-7c1e-7d3a-9b1e-00000000abcd', 'payment_status' => 'unknown'])
+        ->and(($this->corrections)())->toBe([]);
+
+    DB::table('afina_payments')->update(['status' => 'failed']);
+    $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrder1001Updated());
+
+    expect(($this->reviews)())->toBe([])
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
+it('leaves an order restored during the wait to the restoring event', function () {
+    ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => [3]]]);
+    $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 3]));
+    fakturoidTravel($this->fake, 5 * 86400);
+
+    $done = $run();
+
+    expect(json_decode($done->remote_receipt, true))->toBe(['skipped' => 'order_not_cancelled'])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
+});
+
+it('prefers the review of captured money to the wait for another open payment', function () {
+    ($this->unpaid)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'a'),
+        new \Elcreator\aFina\Finance\Payments\PaymentRecord('b', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'pending', 0, 0, null)];
+
+    expect(($this->cancelled)()->receipt['cancellation']['invoice'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS]);
+});

@@ -4,9 +4,12 @@
 
 namespace Elcreator\aFinaFakturoid\Delivery;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Delivery\DeliveryPark;
+use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
@@ -36,7 +39,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   `orders.commerce_source` (when set) is handled;
  * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper;
  * - `refunds.v1` hands each refunded order to Refunds (spec §13.1); a cancelled order with documents in the
- *   connection goes to Cancellations (§13.3), whatever the triggers say.
+ *   connection goes to Cancellations (§13.3), whatever the triggers say. One that waits for an open payment gets its
+ *   review on the run at the park's deadline.
  */
 final class InvoiceDelivery
 {
@@ -54,6 +58,7 @@ final class InvoiceDelivery
         private readonly ?FinalInvoices $finals = null,
         private readonly ?Refunds $refunds = null,
         private readonly ?Cancellations $cancellations = null,
+        private readonly ?DeliveryQueries $deliveries = null,
     ) {
     }
 
@@ -240,6 +245,12 @@ final class InvoiceDelivery
                 throw $e;
             }
 
+            // A cancellation that waited for a payment and whose order was restored meanwhile: the restoring event, delivered
+            // next, acts on the live order. This one would date it by the cancellation.
+            if ($documents && $this->park($connection, $event)?->code === WaitingFor::AWAITING_PAYMENT_OUTCOME) {
+                return DeliveryOutcome::succeeded(['skipped' => 'order_not_cancelled']);
+            }
+
             if ($order->source !== $event->source) {
                 // The shop now names the id under another source: the proforma of the event's source is looked up
                 // from its intent and held, never sent again.
@@ -294,41 +305,58 @@ final class InvoiceDelivery
     }
 
     /**
-     * A cancelled order (§13.3): a proforma that may exist is recovered and held first, as before; then each document of
-     * the order in the connection is cancelled or corrected, or raises its review. The day of a correction is the day of
+     * A cancelled order (§13.3): a proforma that may exist without a reference is recovered and held first; then each
+     * document of the order in the connection is cancelled or corrected, or raises its review, or waits for an open
+     * payment. A referenced proforma is held only when it stays uncancelled, so a wait asks nobody. The day of a correction is the day of
      * the cancellation (LB-CZ-VAT-42-3), else today.
      *
      * @return array<string, mixed>
      */
     private function cancelled(Connection $connection, IntegrationEvent $event, bool $pending, OrderRefused $refusal): array
     {
-        $receipt = [];
-
-        if ($pending) {
-            // A lookup still in doubt parks the whole delivery (WaitingFor); the cancellation runs again on its wake.
-            try {
-                $receipt = $this->recoverPending($connection, $event->source, $event->source_entity_id, $refusal) ?? [];
-            } catch (ReviewRequired $e) {
-                $receipt = (array) $this->reviews->settle($e, $connection)->receipt;
-            }
-        }
-
+        $attached = $pending && $this->cancellations->hasProforma($connection, $event->source, $event->source_entity_id);
+        $receipt = $pending && !$attached ? $this->holdPending($connection, $event, $refusal) : [];
+        $hold = fn (): array => $attached ? $this->holdPending($connection, $event, $refusal) : $receipt;
         $order = $this->orders->snapshot($event->source_entity_id);
 
         // Checked here too, not only right before a write: another shop's or environment's order raises no review and waits for nothing.
         if ($order->source !== $event->source || !$this->orders->ourSource($connection, $order->source)) {
-            return $receipt + ['cancellation' => ['skipped' => 'other_source']];
+            return $hold() + ['cancellation' => ['skipped' => 'other_source']];
         }
 
         if ($order->environment !== $connection->environment()) {
-            return $receipt + ['cancellation' => ['skipped' => 'other_environment']];
+            return $hold() + ['cancellation' => ['skipped' => 'other_environment']];
         }
 
         $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
             ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
-        return $receipt + ['cancellation' => $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
-            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source))];
+        // The kernel runs a parked delivery once more at its deadline; parking again then would only bury it (parked_expired).
+        $until = $this->park($connection, $event)?->until;
+
+        $cancellation = $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
+            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source), $until !== null && $until <= Carbon::now());
+
+        $proforma = $cancellation['proforma'] ?? [];
+        $settled = isset($proforma['cancelled']) || in_array($proforma['skipped'] ?? null, ['cancelled', 'order_not_cancelled'], true);
+
+        return ($settled ? $receipt : $hold()) + ['cancellation' => $cancellation];
+    }
+
+    /** @return array<string, mixed> the receipt of recoverPending(), or of its review; a lookup still in doubt parks the delivery (WaitingFor) */
+    private function holdPending(Connection $connection, IntegrationEvent $event, OrderRefused $refusal): array
+    {
+        try {
+            return $this->recoverPending($connection, $event->source, $event->source_entity_id, $refusal) ?? [];
+        } catch (ReviewRequired $e) {
+            return (array) $this->reviews->settle($e, $connection)->receipt;
+        }
+    }
+
+    /** What the event's orders.v1 delivery was parked for before this run; null when it was not. */
+    private function park(Connection $connection, IntegrationEvent $event): ?DeliveryPark
+    {
+        return $this->deliveries?->find(OrdersSubscriber::consumerId($connection->id()), $event->event_id)?->park;
     }
 
     /** The day of the event in `fakturoid.timezone`; null when its time is not readable (never today instead). */

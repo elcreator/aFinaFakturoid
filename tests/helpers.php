@@ -773,7 +773,8 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['refunds'] = new \Elcreator\aFinaFakturoid\Refunds\Refunds($s['reader'], $s['orderRefs'], $s['corrections'], $s['cancellations'], $s['issueIntents'], $s['router'],
         $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations']);
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations'],
+        new \Elcreator\aFina\Delivery\DeliveryQueries());
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
         new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
@@ -820,7 +821,7 @@ function fakturoidWork(array $s, int $rounds = 5): void
 }
 
 /** The shop's OrderUpdated of order 1001. */
-function fakturoidOrderUpdated(string $at = '2026-12-08T11:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
+function fakturoidOrder1001Updated(string $at = '2026-12-08T11:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
 {
     return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, FAKTUROID_TEST_SOURCE, 'order', '1001', null,
         $at, $at, \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
