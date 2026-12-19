@@ -1,4 +1,41 @@
 # Routing, customers and mappings
+## Next to other invoicing services
+
+A shop can have several invoicing packages, for example this one and one for Zoho Books. aFina then gives each order to
+one of them (its `document_issuers.rules`, see
+[One invoicing service per order](https://github.com/elcreator/aFina/blob/main/docs/document-issuers.md)), and that
+service issues every document of the order: proforma, tax document, invoice and final invoice. This needs the aFina
+release that has document issuers (`DocumentIssuers`). With an older aFina, or when this is the only invoicing package,
+nothing changes and nothing has to be set.
+
+`document_issuers.rules` of aFina chooses the **service**, `routing.rules` below only the **connection** inside this
+package. Fakturoid's provider id in aFina's rules is `fakturoid`.
+
+- The order is fixed right before its first document, automatic or by hand (`fakturoid:invoice`, `fakturoid:proforma`,
+  the manager, the MCP tools). Waiting for a full payment or for a status fixes nothing yet.
+- **Another service's order:** its payments, refunds and cancellations end as skipped (`other_issuer` in the receipt),
+  no request is sent to Fakturoid and no contact is created. By hand it is refused with `OTHER_ISSUER`. To move an order
+  that has no document yet: `php artisan afina:documents:issuer <order> --to=fakturoid`.
+- **An undecided order** waits with aFina's code (`ISSUER_NOT_CHOSEN`, `ISSUER_NO_COUNTRY`, `ISSUER_CONFLICT` and others)
+  and goes on by itself after the decision.
+- **Documents Fakturoid already has** are always finished here, whoever the order belongs to: a payment is posted on its
+  invoice or proforma, a refund corrected, a cancellation followed. The follow-up document of a proforma is a new one: when
+  the order is not Fakturoid's, the payment is posted without it. When the follow-up would be the final invoice
+  (`final_on_payment`) and the order is undecided, the payment waits for the decision.
+- **A payment of several orders:** only the shares of Fakturoid's orders are posted.
+
+What Fakturoid tells aFina about an order, from local data only:
+
+| Answer | When |
+|---|---|
+| yes | A connection takes the order, also one that is paused or needs a new connect (the order then waits for it), and when several connections fit |
+| no | `routing.rules` leave no connection for it, or `orders.commerce_source` names another shop on every connection that fits |
+| unclear | A malformed `routing.rules`, a rule or an earlier pin that names a missing or disabled connection, or a rule on a field the order does not have (a billing country, for example) |
+
+Fakturoid has no legal duty of its own to issue, so it never claims an order ahead of the rules. It counts as having
+documents of an order while there is an invoice, proforma or tax document that is not cancelled or deleted, or a creation
+whose answer was lost.
+
 ## Routing
 
 Each Fakturoid connection gets every order of its environment; exactly one of them handles it. `test` orders never go
@@ -21,6 +58,9 @@ to a `live` connection and the other way round.
 - Orders no rule matches go to the one connection no rule names.
 - A connection that cannot take orders right now (not connected yet, needs a new connect, paused) keeps its orders
   waiting (`ROUTING_NO_CONNECTION`); they are never sent to another account. Disabled connections do not count.
+- An order no connection takes waits with the same code only when it is Fakturoid's; another service's is skipped. After a
+  change of `routing.rules` or of the connections, orders nobody was chosen for are decided again within a minute
+  (`fakturoid:poll`).
 - Once the first document of an order is issued, the order is pinned to its connection for good, whatever the
   rules say later.
 
