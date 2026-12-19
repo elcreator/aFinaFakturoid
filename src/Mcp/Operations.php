@@ -177,11 +177,7 @@ final class Operations
             }
         }
 
-        $open = [];
-
-        foreach ($reviews->open($connection->id(), null, 500) as $item) {
-            $open[$item->code] = ($open[$item->code] ?? 0) + 1;
-        }
+        $open = $reviews->openCountsByCode($connection->id());
 
         return [
             'id' => $connection->id(),

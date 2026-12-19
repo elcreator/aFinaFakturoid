@@ -403,3 +403,15 @@ it('refuses a poll without the manage permission', function () {
     expect($result['data']['error'])->toBe('forbidden')
         ->and(DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count())->toBe(0);
 });
+
+it('counts every open review in the status, not only the first page', function () {
+    ($this->order)();
+
+    for ($i = 1; $i <= 501; $i++) {
+        $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::TOTAL_MISMATCH, 'order:' . (2000 + $i));
+    }
+
+    $row = fakturoidMcpCall(Tools\StatusTool::class)['data']['connections'][0];
+
+    expect($row['open_reviews'])->toBe(['total' => 501, 'by_code' => [ReviewRequired::TOTAL_MISMATCH => 501]]);
+});
