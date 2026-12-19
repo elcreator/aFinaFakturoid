@@ -201,6 +201,13 @@ it('queues a poll from the tick only when next_at has come, and always with --no
         ->and(DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->value('deduplication_key'))->toBe('poll');
 });
 
+it('queues the polls even when telling aFina about a changed routing fails', function () {
+    $broken = new \Elcreator\aFinaFakturoid\Issuers\RoutingChanges($this->s['connections'], $this->s['settings'], $this->s['checkpoints'], static fn () => throw new \RuntimeException('no table'));
+
+    expect(fakturoidCatch(fn () => fakturoidRun(new PollCommand(), [], $this->s['pollRequests'], $broken)))->toBeInstanceOf(\RuntimeException::class)
+        ->and(DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count())->toBe(1);
+});
+
 it('runs a poll job to success and skips an unusable connection', function () {
     $request = PollJob::request($this->connection);
     $runtime = new class implements \Elcreator\aFina\Jobs\JobRuntime {

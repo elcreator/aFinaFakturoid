@@ -286,6 +286,23 @@ it('skips the payment of another service\'s order that Fakturoid itself would re
         ->and($this->fake->writes('accounts/**'))->toBe([]);
 });
 
+it('leaves the cancellation of another service\'s order alone: skipped, no request, no review', function (array $package) {
+    ($this->setUp)($package);
+    ($this->foreign)(['status' => 9]);
+    $calls = count($this->fake->calls());
+
+    $outcome = $this->s['delivery']->order($this->id, fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9));
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->toHaveKey('skipped')
+        ->and($this->s['reviews']->open($this->id))->toBe([])
+        ->and(($this->untouched)($calls))->toBe([0, 0, 0]);
+})->with([
+    'invoices on payment' => [[]],
+    'triggers on orders' => [['invoice' => ['trigger' => 'on_status', 'supply_statuses' => [4]], 'proforma' => ['trigger' => 'on_order']]],
+    'no connection of its own for the order' => [['proforma' => ['trigger' => 'on_order'], 'routing' => ['rules' => [['match' => ['country' => 'SK'], 'connection' => FakeFakturoid::ACCOUNT]]]]],
+]);
+
 it('issues neither on the supply status nor a proforma on the order event for another service\'s order', function (array $package) {
     ($this->setUp)($package);
     ($this->foreign)(['status' => 4, 'paymentMethod' => new \Elcreator\aFina\Commerce\PaymentMethod('wire', \Elcreator\aFina\Commerce\PaymentMethod::BANK_TRANSFER)]);

@@ -21,7 +21,6 @@ class PollCommand extends Command
 
     public function handle(PollRequests $requests, RoutingChanges $routing): int
     {
-        $routing->refresh();
         $queued = $requests->queue((string) ($this->argument('connection') ?? ''), (bool) $this->option('now'));
 
         if (is_string($queued)) {
@@ -31,6 +30,8 @@ class PollCommand extends Command
         }
 
         $this->line(Lang::get('console_poll_queued', ['count' => $queued]));
+        // Last, so that a failure here never holds back the polls.
+        $routing->refresh();
 
         return self::SUCCESS;
     }
