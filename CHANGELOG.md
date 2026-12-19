@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- The connection form asks for the account once: the account key is taken from the account slug (with aFina 0.1.72).
 - Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
 - `enabled` follows the common switch-off rule and reads `AFINAFAKTUROID_ENABLED`: when false the package registers nothing in the kernel.
 - `subjects.update = on_change` patches the linked Fakturoid contact when the buyer's data differs from what was last sent to it, so a buyer who goes back to earlier data is sent again (`fakturoid_subject_updates` keeps the last sent hash per contact).
