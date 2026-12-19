@@ -365,6 +365,9 @@ it('answers a review the order raises as a conflict with its code, and an unknow
     expect($review['ok'])->toBeFalse()
         ->and($review['data']['error'])->toBe('afina.conflict')
         ->and($review['data']['code'])->toBe(ReviewRequired::PROFORMA_OPEN)
+        // The proforma exists, so the answer must not say that no document does.
+        ->and($review['json'])->not->toContain('Nothing was issued')
+        ->and($review['json'])->toContain('may already exist in Fakturoid')
         ->and($unknown['ok'])->toBeFalse()
         ->and(($this->documents)('invoice'))->toBe([]);
 });
@@ -382,6 +385,7 @@ it('does not claim a review for a proforma ambiguity raised before a connection 
     expect($out['ok'])->toBeFalse()
         ->and($out['data']['code'])->toBe(ReviewRequired::PROFORMA_AMBIGUOUS)
         ->and($out['json'])->toContain('no review item was raised')
+        ->and($out['json'])->not->toContain('Nothing was issued')
         ->and($out['json'])->not->toContain('closes it');
 });
 
