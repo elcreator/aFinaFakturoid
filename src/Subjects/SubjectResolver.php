@@ -11,6 +11,7 @@ use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
 use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationResult;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
@@ -343,7 +344,8 @@ final class SubjectResolver
      * data hash: a retry of one send reuses its key, a later send never does.
      *
      * One order at a time patches a contact: the send is claimed under the contact's named lock (with its number) and
-     * holds the contact until it settles, or for the HTTP timeout plus the margin after a crash. The runner works
+     * holds the contact until it settles, or for the HTTP timeout plus the margin after a crash or while another
+     * order's call still runs the same operation. The runner works
      * outside transactions, so an order that finds the contact claimed sends nothing. While a send is in flight, or
      * when its answer was lost, the contact's data counts as unknown and the next order sends its own. Best effort:
      * the document carries the buyer's data itself (`client_*`), so a skipped, refused or lost update never stops an
@@ -366,11 +368,11 @@ final class SubjectResolver
             return;
         }
 
-        [$sequence, $known] = $claim;
-        $state = null;
+        [$sequence, $known, $token] = $claim;
+        $result = null;
 
         try {
-            $state = $this->runner->run(
+            $result = $this->runner->run(
                 new OperationRequest(
                     idempotencyKey: 'afinafakturoid/' . $connection->id() . '/subject.update/' . $subjectId . '/' . $sequence . '/' . $hash,
                     class: OperationClass::NORMAL_WRITE,
@@ -401,11 +403,11 @@ final class SubjectResolver
                 },
                 // A patch applies the same way twice: after a lost answer it is safe to send again.
                 static fn (OperationContext $context): Recovery => Recovery::absent(),
-            )->state;
+            );
         } catch (FakturoidException) {
             // Left for the next order; see above.
         } finally {
-            $this->settle($connection, $subjectId, $hash, $sequence, $known, $state);
+            $this->settle($connection, $subjectId, $hash, $token, $known, $result);
         }
     }
 
@@ -416,9 +418,10 @@ final class SubjectResolver
 
     /**
      * Claims the contact for one send, under its named lock: null when the contact already holds the data or another
-     * order's send holds the contact. The same data as a send not known applied reuses that send's number (its key).
+     * order's send holds the contact. The same data as a send not known applied reuses that send's number (its key),
+     * so only the token tells the two claims apart.
      *
-     * @return array{int, string}|null the send's number and the data hash known before it ('' when unknown)
+     * @return array{int, string, string}|null the send's number, the data hash known before it ('' when unknown) and the claim's token
      */
     private function claim(Connection $connection, int $subjectId, string $hash): ?array
     {
@@ -435,37 +438,48 @@ final class SubjectResolver
             }
 
             $sequence = $row === null ? 1 : (int) $row->sequence + ($row->pending_hash === $hash ? 0 : 1);
-            $values = ['data_hash' => '', 'pending_hash' => $hash, 'sequence' => $sequence,
+            $token = bin2hex(random_bytes(16));
+            $values = ['data_hash' => '', 'pending_hash' => $hash, 'claim_token' => $token, 'sequence' => $sequence,
                 'claimed_until' => $now->modify('+' . $margin . ' seconds')->format('Y-m-d H:i:s'), 'updated_at' => Carbon::now()];
             $row === null ? $db->table(self::SENT)->insert($key + $values) : $db->table(self::SENT)->where($key)->update($values);
 
-            return [$sequence, $row === null ? '' : (string) $row->data_hash];
+            return [$sequence, $row === null ? '' : (string) $row->data_hash, $token];
         });
     }
 
     /**
      * Releases the claim: applied, the contact holds the data; not sent, it holds what it held before; otherwise
      * (lost answer, crash) its data stays unknown. A send not known applied keeps its hash for key reuse.
+     *
+     * When another call may still be sending under the same operation key, the claim is not released but runs out:
+     * that patch is in flight and no other data may be sent beside it.
      */
-    private function settle(Connection $connection, int $subjectId, string $hash, int $sequence, string $known, ?OperationState $state): void
+    private function settle(Connection $connection, int $subjectId, string $hash, string $token, string $known, ?OperationResult $result): void
     {
-        $values = match ($state) {
-            OperationState::SUCCEEDED => ['data_hash' => $hash, 'pending_hash' => null],
-            OperationState::PENDING, OperationState::FAILED, OperationState::CANCELLED => ['data_hash' => $known],
+        $state = $result?->state;
+        $refused = in_array($state, [OperationState::PENDING, OperationState::FAILED, OperationState::CANCELLED], true);
+        $inFlight = $result === null || $state === OperationState::RUNNING || ($state === OperationState::UNKNOWN && !$result->executed);
+        $values = match (true) {
+            $state === OperationState::SUCCEEDED => ['data_hash' => $hash, 'pending_hash' => null],
+            $refused => ['data_hash' => $known],
             default => [],
         };
-        $key = self::sentKey($connection, $subjectId);
-        $settled = DB::table(self::SENT)->where($key)->where('sequence', $sequence)->where('pending_hash', $hash)
-            ->update($values + ['claimed_until' => null, 'updated_at' => Carbon::now()]);
+        $release = $inFlight ? [] : ['claimed_until' => null, 'claim_token' => null];
+        $sent = fn () => DB::table(self::SENT)->where(self::sentKey($connection, $subjectId));
 
-        if ($settled === 0) {
-            // The claim ran out and another order took the contact, or voided this one (below).
-            DB::table(self::SENT)->where($key)->where('sequence', $sequence)->update(['claimed_until' => null]);
+        if ($sent()->where('claim_token', $token)->where('pending_hash', $hash)->update($values + $release + ['updated_at' => Carbon::now()]) > 0) {
+            return;
+        }
 
-            if (!in_array($state, [OperationState::PENDING, OperationState::FAILED, OperationState::CANCELLED], true)) {
-                // This patch may have landed after the other one: the data is unknown, and the other send must not confirm it.
-                DB::table(self::SENT)->where($key)->update(['data_hash' => '', 'pending_hash' => null, 'updated_at' => Carbon::now()]);
-            }
+        // This claim was voided (below) while it still holds the contact: its send confirms nothing.
+        if ($sent()->where('claim_token', $token)->update($release + ['updated_at' => Carbon::now()]) > 0) {
+            return;
+        }
+
+        // The claim ran out and another order took the contact. This patch may have landed after the other one: the
+        // data is unknown, and the other send must not confirm it. The other order's claim stays its own.
+        if (!$refused) {
+            $sent()->update(['data_hash' => '', 'pending_hash' => null, 'updated_at' => Carbon::now()]);
         }
     }
 

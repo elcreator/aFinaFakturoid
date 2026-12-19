@@ -530,7 +530,7 @@ it('adds and drops the claim columns of fakturoid_subject_updates, idempotently'
     $dropped = Schema::getColumnListing('fakturoid_subject_updates');
     $claim()->up();
 
-    expect($columns)->toEqualCanonicalizing(['connection_id', 'environment', 'subject_id', 'data_hash', 'sequence', 'updated_at', 'pending_hash', 'claimed_until'])
+    expect($columns)->toEqualCanonicalizing(['connection_id', 'environment', 'subject_id', 'data_hash', 'sequence', 'updated_at', 'pending_hash', 'claimed_until', 'claim_token'])
         ->and($dropped)->toEqualCanonicalizing(['connection_id', 'environment', 'subject_id', 'data_hash', 'sequence', 'updated_at'])
         ->and(Schema::hasColumn('fakturoid_subject_updates', 'claimed_until'))->toBeTrue();
 });

@@ -603,6 +603,54 @@ describe('subjects.update = on_change with data that goes back to an earlier ver
         expect(($this->contactEmail)())->toBe('q@example.test');
     });
 
+    it('keeps the contact claimed when a retry finds the same send still in flight, also after that send settles', function () {
+        // A runner that runs other orders while this order's patch is in flight: its operation is running.
+        $inner = new DatabaseOperationRunner();
+        $nested = null;
+        $runner = new class ($inner, $nested) implements \Elcreator\aFina\Operations\OperationRunner {
+            public function __construct(private DatabaseOperationRunner $inner, private ?\Closure &$nested)
+            {
+            }
+
+            public function run(\Elcreator\aFina\Operations\OperationRequest $request, callable $effect, ?callable $recover = null): \Elcreator\aFina\Operations\OperationResult
+            {
+                $other = $this->nested;
+                $this->nested = null;
+
+                return $this->inner->run($request, static function ($context) use ($effect, $other) {
+                    $other === null || $other();
+
+                    return $effect($context);
+                }, $recover);
+            }
+        };
+        $this->resolver = new SubjectResolver(new ExternalReferenceRepository(), $runner, new FakturoidMappings(new MappingRepository(), $this->s['settings']), $this->s['settings'], $this->s['quota']->clock());
+        ($this->email)('a@example.test', 1);
+        $during = [];
+
+        $nested = function () use (&$during) {
+            fakturoidTravel($this->fake, 151); // P's claim ran out, its operation still holds its lease
+            ($this->email)('p@example.test', 3);
+            $during['retry'] = ($this->sentRows)()->first();
+            ($this->email)('q@example.test', 4);
+            $during['patches'] = count($this->fake->calls('PATCH'));
+        };
+        ($this->email)('p@example.test', 2);
+        $after = ($this->sentRows)()->first();
+
+        expect($during['retry']->claimed_until)->not->toBeNull()
+            ->and($during['patches'])->toBe(1) // only A: neither the retry nor Q was sent beside P
+            ->and($after->claimed_until)->toBe($during['retry']->claimed_until) // P's send does not free the retry's claim
+            ->and($after->claim_token)->toBe($during['retry']->claim_token)
+            ->and($after->data_hash)->toBe('');
+
+        fakturoidTravel($this->fake, 151);
+        ($this->email)('q@example.test', 5);
+
+        expect(($this->contactEmail)())->toBe('q@example.test')
+            ->and(($this->sentRows)()->first())->toMatchArray(['pending_hash' => null, 'claimed_until' => null, 'claim_token' => null]);
+    });
+
     it('keeps the known data after a refused send, so returning to it sends nothing', function () {
         ($this->email)('a@example.test', 1);
         $this->fake->inject(Fault::rateLimited(40), 'PATCH', "accounts/demo-shop/subjects/{$this->subjectId}.json");
