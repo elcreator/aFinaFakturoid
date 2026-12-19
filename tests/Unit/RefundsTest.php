@@ -1793,9 +1793,9 @@ it('does not stop for a failed payment or one refunded in full', function () {
     expect(($this->cancelled)()->receipt['cancellation']['invoice'])->toHaveKey('correction_id');
 });
 
-it('waits for an open payment before it cancels an unpaid proforma', function () {
+it('waits for an open payment before it cancels an unpaid proforma', function (string $open) {
     $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
-    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'pending', 0, 0, null)];
+    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', $open, 0, 0, null)];
 
     $outcome = ($this->cancelled)();
 
@@ -1806,7 +1806,7 @@ it('waits for an open payment before it cancels an unpaid proforma', function ()
     $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'failed', 0, 0, null)];
 
     expect(($this->cancelled)()->receipt['cancellation']['proforma'])->toHaveKey('cancelled');
-});
+})->with(['created', 'pending', 'unknown']);
 
 it('checks source, shop and environment of the fresh order, not its status alone', function (array $fresh, array $settings) {
     ($this->setUp)($settings);
