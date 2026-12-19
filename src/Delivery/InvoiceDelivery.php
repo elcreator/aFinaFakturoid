@@ -77,7 +77,7 @@ final class InvoiceDelivery
         try {
             $refunds = Refund::fromEvent($event);
             $run = function (Refund $refund) use ($connection): array {
-                if (!$this->ourSource($connection, $refund->commerceSource) && !$this->cancellations?->concerns($connection, $refund->commerceSource, $refund->orderLocalId)) {
+                if (!$this->orders->ourSource($connection, $refund->commerceSource) && !$this->cancellations?->concerns($connection, $refund->commerceSource, $refund->orderLocalId)) {
                     return ['skipped' => 'other_source', 'order_local_id' => $refund->orderLocalId];
                 }
 
@@ -211,7 +211,7 @@ final class InvoiceDelivery
         }
 
         // The intent was made for this source: a source setting changed since does not stop its lookup.
-        if ($event->source_entity_type !== 'order' || (!$pending && !$documents && !$inFlight && !$this->ourSource($connection, $event->source))) {
+        if ($event->source_entity_type !== 'order' || (!$pending && !$documents && !$inFlight && !$this->orders->ourSource($connection, $event->source))) {
             return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
         }
 
@@ -252,7 +252,7 @@ final class InvoiceDelivery
             }
 
             // Documents alone let only a cancellation through; a live order goes no further without its source and a trigger.
-            if (!$pending && !$this->ourSource($connection, $event->source)) {
+            if (!$pending && !$this->orders->ourSource($connection, $event->source)) {
                 return DeliveryOutcome::succeeded(['skipped' => 'other_source']);
             }
 
@@ -315,15 +315,20 @@ final class InvoiceDelivery
 
         $order = $this->orders->snapshot($event->source_entity_id);
 
-        if ($order->source !== $event->source) {
+        // Checked here too, not only right before a write: another shop's or environment's order raises no review and waits for nothing.
+        if ($order->source !== $event->source || !$this->orders->ourSource($connection, $order->source)) {
             return $receipt + ['cancellation' => ['skipped' => 'other_source']];
+        }
+
+        if ($order->environment !== $connection->environment()) {
+            return $receipt + ['cancellation' => ['skipped' => 'other_environment']];
         }
 
         $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
             ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
         return $receipt + ['cancellation' => $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
-            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id))];
+            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source))];
     }
 
     /** The day of the event in `fakturoid.timezone`; null when its time is not readable (never today instead). */
@@ -362,7 +367,7 @@ final class InvoiceDelivery
             return $receipt + ['order_local_id' => $capture->orderLocalId];
         }
 
-        if (!$this->ourSource($connection, $capture->commerceSource)) {
+        if (!$this->orders->ourSource($connection, $capture->commerceSource)) {
             return ['skipped' => 'other_source', 'order_local_id' => $capture->orderLocalId];
         }
 
@@ -374,13 +379,6 @@ final class InvoiceDelivery
         }
 
         return $this->exporter->export($connection, $order, $this->clients->forConnection($connection), InvoiceExporter::ON_PAYMENT, $capture);
-    }
-
-    private function ourSource(Connection $connection, string $source): bool
-    {
-        $configured = trim((string) $this->settings->get($connection, 'orders.commerce_source', ''));
-
-        return $configured === '' || $configured === $source;
     }
 
     private function fail(Connection $connection, \Throwable $e): DeliveryOutcome

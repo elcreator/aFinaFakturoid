@@ -818,3 +818,10 @@ function fakturoidWork(array $s, int $rounds = 5): void
     for ($i = 0; $i < $rounds && $s['worker']->run(50)->claimed > 0; $i++) {
     }
 }
+
+/** The shop's OrderUpdated of order 1001. */
+function fakturoidOrderUpdated(string $at = '2026-12-08T11:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, FAKTUROID_TEST_SOURCE, 'order', '1001', null,
+        $at, $at, \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+}

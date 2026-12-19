@@ -1757,7 +1757,7 @@ it('reads the order afresh right before it writes: a restored order is left alon
     $stale = $reader->snapshot('1001');
     $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 1]));
 
-    $receipt = $this->s['cancellations']->order($this->s['connection'], $stale, $this->s['client'], '2026-12-08', fn () => $reader->stillCancelled($this->s['connection'], '1001'));
+    $receipt = $this->s['cancellations']->order($this->s['connection'], $stale, $this->s['client'], '2026-12-08', fn () => $reader->stillCancelled($this->s['connection'], '1001', 'shop'));
 
     expect($receipt['invoice'])->toMatchArray(['skipped' => 'order_not_cancelled'])
         ->and(($this->corrections)())->toBe([]);
@@ -1793,3 +1793,32 @@ it('stops a pending payment before it cancels an unpaid proforma', function () {
     expect($outcome->receipt['cancellation']['proforma'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS])
         ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
 });
+
+it('checks source, shop and environment of the fresh order, not its status alone', function (array $fresh, array $settings) {
+    ($this->setUp)($settings);
+    ($this->order)(['status' => 9] + $fresh);
+
+    expect($this->s['reader']->stillCancelled($this->s['connection'], '1001', 'shop'))->toBe($fresh === [] && $settings === []);
+})->with([
+    'the same order' => [[], []],
+    'another source than the event' => [['source' => 'other-shop'], []],
+    'another environment than the connection' => [['environment' => 'test'], []],
+    'another shop than orders.commerce_source' => [[], ['orders' => ['commerce_source' => 'other-shop']]],
+]);
+
+it('cancels nothing, asks nobody and waits for nothing for an order of another environment or shop', function (array $fresh, array $settings, string $skipped) {
+    ($this->unpaid)();
+    ($this->setUp)($settings);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, 'a')];
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9] + $fresh));
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+
+    expect($outcome->receipt)->toBe(['cancellation' => ['skipped' => $skipped]])
+        ->and(($this->corrections)())->toBe([])
+        ->and(($this->reviews)())->toBe([]);
+})->with([
+    'another source than the event' => [['source' => 'other-shop'], [], 'other_source'],
+    'another environment than the connection' => [['environment' => 'test'], [], 'other_environment'],
+    'another shop than orders.commerce_source' => [[], ['orders' => ['commerce_source' => 'other-shop']], 'other_source'],
+]);

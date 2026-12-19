@@ -59,8 +59,11 @@ final class OrderReader
         return $order;
     }
 
-    /** Whether the order, read afresh, is still cancelled in the shop and not deleted (asked right before a cancellation writes). */
-    public function stillCancelled(Connection $connection, string $localId): bool
+    /**
+     * Whether the order, read afresh, is still the cancelled order the delivery was about: of the event's source, ours
+     * (ours()), cancelled and not deleted. Asked right before a cancellation writes.
+     */
+    public function stillCancelled(Connection $connection, string $localId, string $source): bool
     {
         try {
             $order = $this->snapshot($localId);
@@ -68,7 +71,21 @@ final class OrderReader
             return false;
         }
 
-        return !$order->deleted && $this->cancelled($connection, $order);
+        return $order->source === $source && $this->ours($connection, $order) && !$order->deleted && $this->cancelled($connection, $order);
+    }
+
+    /** Whether the connection may act on the order: of its environment and of the shop `orders.commerce_source` names. */
+    public function ours(Connection $connection, OrderSnapshot $order): bool
+    {
+        return $order->environment === $connection->environment() && $this->ourSource($connection, $order->source);
+    }
+
+    /** Whether `orders.commerce_source` allows the order source; unset allows every one. */
+    public function ourSource(Connection $connection, string $source): bool
+    {
+        $configured = trim((string) $this->settings->get($connection, 'orders.commerce_source', ''));
+
+        return $configured === '' || $configured === $source;
     }
 
     /** Whether the order's status is one of the connection's `invoice.supply_statuses`, compared as text. */
