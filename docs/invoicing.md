@@ -346,7 +346,7 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   (`PROFORMA_ORDER_CHANGED`) closes when the package cancels the proforma. Documents are never deleted
   (LB-CZ-ACC-NO-DELETE).
 - **Open payments of a cancelled order.** A checkout the customer abandoned stays `pending` in aFina Finance, and a
-  payment whose creation got no clear answer stays `unknown`. The unpaid document of a cancelled order waits for such
+  payment whose creation got no clear answer stays `unknown`, or `created` when the request was cut off. The unpaid document of a cancelled order waits for such
   a payment (`AWAITING_PAYMENT_OUTCOME`, no review) and is cancelled or corrected by itself once the payment failed,
   expired or was cancelled; a correction keeps the day of the cancellation. If the money arrives after all, it is
   `CANCEL_WITH_PAYMENTS`. The wait ends at once on the payment's event (`PaymentFailed`, `PaymentCaptured`) or an

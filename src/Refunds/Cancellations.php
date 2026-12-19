@@ -454,7 +454,8 @@ final class Cancellations
 
     /**
      * The order's Finance payments that Fakturoid does not show yet. Money captured (also in part) and not given back:
-     * a person decides once it is posted or refunded. A payment still open (pending, unknown) may yet bring money or,
+     * a person decides once it is posted or refunded. A payment still open (created, which aFina records before it
+     * asks the provider, pending, unknown) may yet bring money or,
      * like an abandoned checkout, end without any: its outcome is waited for, until $waitOver.
      *
      * @throws ReviewRequired CANCEL_WITH_PAYMENTS, CANCEL_PAYMENT_UNSETTLED
@@ -477,7 +478,7 @@ final class Cancellations
             throw self::withPayments($order, $document);
         }
 
-        $open = array_values(array_filter($payments, static fn (PaymentRecord $p) => in_array($p->status, [PaymentStatus::PENDING, PaymentStatus::UNKNOWN], true)));
+        $open = array_values(array_filter($payments, static fn (PaymentRecord $p) => in_array($p->status, [PaymentStatus::CREATED, PaymentStatus::PENDING, PaymentStatus::UNKNOWN], true)));
 
         if ($open === []) {
             return;
