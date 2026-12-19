@@ -134,7 +134,8 @@ package that are not listed here will be covered by a later backfill.
   payer's evidence in the cases it lists. A VAT payer's invoice is therefore never cancelled or deleted after a
   refund or a cancelled order: Fakturoid's correction (`document_type: correction`) takes back the refunded part,
   or the whole invoice. The 15 days run from the day of LB-CZ-VAT-42-3. The package issues the correction when aFina
-  reports the refund or the cancellation. A refund still to be corrected (parked, or under a review) is alerted
+  reports the refund or the cancellation; a cancellation first waits for an open payment of the order to end, and no
+  deadline alert covers that wait. A refund still to be corrected (parked, or under a review) is alerted
   before and after the deadline (`RefundDeadlines`, business buyers by default; owner default 2026-12-08).
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08

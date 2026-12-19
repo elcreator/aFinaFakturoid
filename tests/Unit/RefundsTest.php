@@ -20,13 +20,13 @@ beforeEach(function () {
     fakturoidBoot();
     $this->fake = FakeFakturoid::seeded();
     fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
-    $this->setUp = function (array $package = [], bool $vatPayer = true, string $slug = FakeFakturoid::ACCOUNT): void {
+    $this->setUp = function (array $package = [], bool $vatPayer = true, string $slug = FakeFakturoid::ACCOUNT, ?\Elcreator\aFina\Delivery\Parking $parking = null): void {
         if (!$vatPayer) {
             $this->fake->updateAccount($slug, ['vat_mode' => 'non_vat_payer']);
         }
 
         // An invoice issued by hand is dated by its issue (its payment date is not known).
-        $this->s = fakturoidInbound($this->fake, array_replace_recursive(['invoice' => ['taxable_date' => 'issue_date']], $package), $slug);
+        $this->s = fakturoidInbound($this->fake, array_replace_recursive(['invoice' => ['taxable_date' => 'issue_date']], $package), $slug, $parking);
 
         if (!$vatPayer || $slug !== FakeFakturoid::ACCOUNT) {
             $this->s['snapshots']->refresh($this->s['connection'], $this->s['client']);
@@ -1833,7 +1833,7 @@ function fakturoidCancelledWithOpenPayment(object $test, string $status = 'pendi
 {
     $s = $test->s;
     $config = \Illuminate\Container\Container::getInstance()['config'];
-    (new \Elcreator\aFinaFakturoid\Delivery\Consumers($s['settings'], fn () => $s['delivery']))->register($s['subscriptions'], $config, $s['connections']->all());
+    (new \Elcreator\aFinaFakturoid\Delivery\Consumers($s['settings'], fn () => $test->s['delivery']))->register($s['subscriptions'], $config, $s['connections']->all());
     $minimiser = \Elcreator\aFina\Minimisation\Minimiser::fromConfig((array) $config->get('cms.settings.aFina.minimisation', []));
 
     DB::table('afina_payments')->insert(['uuid' => '0192a4f0-7c1e-7d3a-9b1e-00000000abcd', 'connection_id' => $s['connection']->id(), 'account_key' => $s['connection']->accountKey(),
@@ -1844,9 +1844,10 @@ function fakturoidCancelledWithOpenPayment(object $test, string $status = 'pendi
     $s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
     $s['publisher']->publish(fakturoidOrder1001Updated());
 
-    return function () use ($s, $minimiser): object {
+    return function (?\Elcreator\aFina\Delivery\Parking $parking = null) use ($test, $minimiser): object {
+        $s = $test->s;
         (new \Elcreator\aFina\Delivery\DeliveryWorker($s['subscriptions'], new \Elcreator\aFina\Outbox\EventStore(), \Elcreator\aFina\Delivery\Backoff::fromConfig([]),
-            new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser))->run(100);
+            new \Elcreator\aFina\Delivery\Heartbeat(), 60, 50, minimiser: $minimiser, parking: $parking))->run(100);
 
         return DB::table('afina_deliveries')->where('consumer_id', \Elcreator\aFinaFakturoid\Delivery\OrdersSubscriber::consumerId($s['connection']->id()))->orderBy('created_at')->first();
     };
@@ -1907,9 +1908,9 @@ it('raises CANCEL_PAYMENT_UNSETTLED at the parking deadline, and closes it when 
     ($this->unpaid)();
     $run = fakturoidCancelledWithOpenPayment($this, 'unknown');
     $run();
-    fakturoidTravel($this->fake, 90 * 86400 - 10);
+    fakturoidTravel($this->fake, 90 * 86400 - 600);
     $last = $run();
-    fakturoidTravel($this->fake, 10);
+    fakturoidTravel($this->fake, 600);
 
     $over = $run();
     $raised = ($this->reviews)();
@@ -1947,4 +1948,27 @@ it('prefers the review of captured money to the wait for another open payment', 
         new \Elcreator\aFina\Finance\Payments\PaymentRecord('b', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'pending', 0, 0, null)];
 
     expect(($this->cancelled)()->receipt['cancellation']['invoice'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS]);
+});
+
+it('asks a person, not a dead delivery, when the parking limit was lowered during the wait', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    $lowered = new \Elcreator\aFina\Delivery\Parking(maxDays: 10);
+    $subscriptions = $this->s['subscriptions'];
+    ($this->setUp)(parking: $lowered);
+    $this->s['subscriptions'] = $subscriptions;
+    ($this->order)(['status' => 9]);
+    fakturoidTravel($this->fake, 20 * 86400);
+
+    expect($run($lowered)->status)->toBe('succeeded')
+        ->and(($this->reviews)(ReviewRequired::CANCEL_PAYMENT_UNSETTLED))->toHaveCount(1);
+});
+
+it('finishes the record of a proforma before it cancels it, and holds nothing', function () {
+    $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'failed', 0, 0, null)];
+
+    expect(($this->cancelled)()->receipt)->toHaveKeys(['proforma_id', 'document_id', 'cancellation'])->not->toHaveKey('held')
+        ->and(($this->reviews)())->toBe([]);
 });

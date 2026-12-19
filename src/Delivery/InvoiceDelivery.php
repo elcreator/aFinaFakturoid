@@ -10,6 +10,7 @@ use Elcreator\aFina\Connections\ConnectionRepository;
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFina\Delivery\DeliveryPark;
 use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
@@ -45,6 +46,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
 final class InvoiceDelivery
 {
     public const SOURCE = 'afinafakturoid';
+    private const DEADLINE_MARGIN_SECONDS = 300;
 
     public function __construct(
         private readonly ConnectionRepository $connections,
@@ -59,6 +61,7 @@ final class InvoiceDelivery
         private readonly ?Refunds $refunds = null,
         private readonly ?Cancellations $cancellations = null,
         private readonly ?DeliveryQueries $deliveries = null,
+        private readonly ?Parking $parking = null,
     ) {
     }
 
@@ -315,8 +318,8 @@ final class InvoiceDelivery
     private function cancelled(Connection $connection, IntegrationEvent $event, bool $pending, OrderRefused $refusal): array
     {
         $attached = $pending && $this->cancellations->hasProforma($connection, $event->source, $event->source_entity_id);
-        $receipt = $pending && !$attached ? $this->holdPending($connection, $event, $refusal) : [];
-        $hold = fn (): array => $attached ? $this->holdPending($connection, $event, $refusal) : $receipt;
+        $receipt = $pending ? $this->recovered($connection, $event, $refusal, !$attached) : [];
+        $hold = fn (): array => $attached ? $this->recovered($connection, $event, $refusal, true) : $receipt;
         $order = $this->orders->snapshot($event->source_entity_id);
 
         // Checked here too, not only right before a write: another shop's or environment's order raises no review and waits for nothing.
@@ -331,11 +334,8 @@ final class InvoiceDelivery
         $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
             ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
-        // The kernel runs a parked delivery once more at its deadline; parking again then would only bury it (parked_expired).
-        $until = $this->park($connection, $event)?->until;
-
         $cancellation = $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
-            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source), $until !== null && $until <= Carbon::now());
+            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source), $this->waitOver($connection, $event));
 
         $proforma = $cancellation['proforma'] ?? [];
         $settled = isset($proforma['cancelled']) || in_array($proforma['skipped'] ?? null, ['cancelled', 'order_not_cancelled'], true);
@@ -344,10 +344,10 @@ final class InvoiceDelivery
     }
 
     /** @return array<string, mixed> the receipt of recoverPending(), or of its review; a lookup still in doubt parks the delivery (WaitingFor) */
-    private function holdPending(Connection $connection, IntegrationEvent $event, OrderRefused $refusal): array
+    private function recovered(Connection $connection, IntegrationEvent $event, OrderRefused $refusal, bool $hold): array
     {
         try {
-            return $this->recoverPending($connection, $event->source, $event->source_entity_id, $refusal) ?? [];
+            return $this->recoverPending($connection, $event->source, $event->source_entity_id, $refusal, $hold) ?? [];
         } catch (ReviewRequired $e) {
             return (array) $this->reviews->settle($e, $connection)->receipt;
         }
@@ -357,6 +357,21 @@ final class InvoiceDelivery
     private function park(Connection $connection, IntegrationEvent $event): ?DeliveryPark
     {
         return $this->deliveries?->find(OrdersSubscriber::consumerId($connection->id()), $event->event_id)?->park;
+    }
+
+    /**
+     * Whether the delivery's park is at its deadline, as the kernel counts it (a limit lowered meanwhile applies at
+     * once): its worker buries a delivery that parks again then (parked_expired). A little early, as this run takes time.
+     */
+    private function waitOver(Connection $connection, IntegrationEvent $event): bool
+    {
+        $park = $this->park($connection, $event);
+
+        if ($this->parking === null || $park?->since === null) {
+            return false;
+        }
+
+        return $this->parking->deadline(OrdersSubscriber::consumerId($connection->id()), $park->since, $park->until) <= Carbon::now()->addSeconds(self::DEADLINE_MARGIN_SECONDS);
     }
 
     /** The day of the event in `fakturoid.timezone`; null when its time is not readable (never today instead). */
@@ -374,7 +389,7 @@ final class InvoiceDelivery
      *
      * @return array<string, mixed>|null
      */
-    private function recoverPending(Connection $connection, string $source, string $localId, OrderRefused $refusal): ?array
+    private function recoverPending(Connection $connection, string $source, string $localId, OrderRefused $refusal, bool $hold = true): ?array
     {
         $client = $this->clients->forConnection($connection);
 
@@ -384,7 +399,7 @@ final class InvoiceDelivery
             return $this->proformas?->recoverGone($connection, $source, $localId, $client, $gone->errorCode);
         }
 
-        return $this->proformas?->recoverPending($connection, $snapshot, $client, $refusal->errorCode);
+        return $this->proformas?->recoverPending($connection, $snapshot, $client, $refusal->errorCode, $hold);
     }
 
     /** @return array<string, mixed> */

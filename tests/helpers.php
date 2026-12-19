@@ -726,7 +726,8 @@ function fakturoidFinancePayment(int $captured, string $id, string $provider = '
  * fakturoidExport() plus the inbound side: targets, queue, states, sync, jobs (registered), poller, webhooks and the
  * kernel's webhook intake (synchronous handoff) with the package's verifier and processor, and a job worker.
  */
-function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], string $slug = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT): array
+function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], string $slug = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT,
+    ?\Elcreator\aFina\Delivery\Parking $parking = null): array
 {
     $s = fakturoidExport($fake, $package, $slug);
     $s['targets'] = new \Elcreator\aFinaFakturoid\Inbound\InboundTargets($s['references']);
@@ -774,7 +775,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations'],
-        new \Elcreator\aFina\Delivery\DeliveryQueries());
+        new \Elcreator\aFina\Delivery\DeliveryQueries(), $parking ?? new \Elcreator\aFina\Delivery\Parking());
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
         new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],

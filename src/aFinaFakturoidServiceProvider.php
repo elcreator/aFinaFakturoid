@@ -13,6 +13,7 @@ use Elcreator\aFina\Connections\ConnectionSources;
 use Elcreator\aFina\Connections\OAuth\OAuthConnectionSource;
 use Elcreator\aFina\Console\Schedules;
 use Elcreator\aFina\Delivery\DeliveryQueries;
+use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Documents\DocumentFiles;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
@@ -407,6 +408,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Refunds::class),
             $app->make(Cancellations::class),
             $app->make(DeliveryQueries::class),
+            $app->make(Parking::class),
         ));
         // Refunds and cancellations (FK09, spec §13).
         $this->app->singleton(Corrections::class, static fn ($app) => new Corrections(

@@ -232,9 +232,10 @@ final class ProformaExporter
      * absent.
      *
      * @param string $reason the code that stops the order (ORDER_CANCELLED, ...)
+     * @param bool $hold false: a referenced proforma has its record and PDF finished, without the gate
      * @return array<string, mixed>|null
      */
-    public function recoverPending(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $reason): ?array
+    public function recoverPending(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $reason, bool $hold = true): ?array
     {
         $intent = $this->intents->find($connection->id(), self::operationKey($connection, $order));
         $state = [strtolower($reason)];
@@ -243,6 +244,10 @@ final class ProformaExporter
         if ($issued === null && !$intent?->mayExist() && ($moved = $this->intentOf($connection, $order->source, $order->localId)) !== null
             && $moved->orderSource !== $order->source) {
             return $this->recoverGone($connection, $moved->orderSource, $order->localId, $client, $reason);
+        }
+
+        if ($issued !== null && !$hold) {
+            return $this->finish($connection, $order, $client, $issued, $intent, [], false);
         }
 
         if ($issued !== null) {

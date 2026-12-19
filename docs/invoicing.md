@@ -363,7 +363,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     sets another one for every wait of this package) the review `CANCEL_PAYMENT_UNSETTLED` names the payment and the
     document for a person. If the payment ends later, the next event of the order finishes the cancellation and closes the review.
     A Czech VAT payer's correction is due within 15 days (LB-CZ-VAT-42), and nothing alerts on a cancellation
-    that waits longer, so lower the deadline if a provider of yours leaves payments open.
+    that waits longer. A lower limit asks a person sooner, but it also ends every other wait of the package sooner,
+    as a dead delivery.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then
