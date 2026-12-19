@@ -12,7 +12,7 @@ use Laravel\Mcp\Server\Attributes\Name;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('fakturoid.status')]
-#[Description('Read-only, from stored state (no request to Fakturoid, no quota used). The Fakturoid connections at a glance: account, environment and status, the plan, the monthly request quota (used, limit, share, about how many orders are left), polling (this instance polls, the interval, whether a poll is due), the deliveries of the connection by status (the queue), and its open reviews by code (read them with afina.reviews; decide one with afina.review.act when it offers actions). Start here.')]
+#[Description('Read-only, from stored state (no request to Fakturoid, no quota used). The Fakturoid connections at a glance: account, environment and status, the plan, the monthly request quota (used, limit, share, about how many orders are left), polling (this instance polls, the interval, whether a poll is due), the deliveries of the connection by status (the queue), and its open reviews by code (read them with afina.review.list; decide one with afina.review.act when it offers actions). Start here.')]
 #[IsReadOnly]
 class StatusTool extends FakturoidTool
 {

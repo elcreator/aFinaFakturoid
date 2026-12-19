@@ -150,7 +150,7 @@ final class Operations
         try {
             $receipt = $issue();
         } catch (ReviewRequired $e) {
-            throw AdminFailure::conflict("Nothing was issued: a review item was raised ({$e->errorCode}). Look at it with afina.reviews; the owner closes it in aFina Reviews (or with afina.review.act when it offers actions), then issue again.", ['code' => $e->errorCode]);
+            throw AdminFailure::conflict("Nothing was issued: a review item was raised ({$e->errorCode}). Look at it with afina.review.list; the owner closes it in aFina Reviews (or with afina.review.act when it offers actions), then issue again.", ['code' => $e->errorCode]);
         } catch (FakturoidException $e) {
             $text = Lang::has($e->messageKey()) ? Lang::get($e->messageKey()) : 'Fakturoid refused or could not complete the request.';
             $remedy = $e->remedy();

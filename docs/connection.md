@@ -157,7 +157,7 @@ With eMCP (evolution-cms/emcp, optional) installed, the package adds four tools 
 | `fakturoid.proforma.issue` | `afina_manage` | Issues the proforma of an order (the same as `fakturoid:proforma`). Needs `confirm=true` |
 | `fakturoid.poll` | `afina_manage` | Queues a poll (the same as `fakturoid:poll --now`) |
 
-- The reviews queue is served by aFina's `afina.reviews` (read) and `afina.review.act` (the decisions a review offers, such as the two for a possible duplicate refund); the package adds no tools for it. aFina offers no MCP tool to resolve or dismiss a plain review: the owner does that in aFina's Reviews tab or with `fakturoid:reviews`.
+- The reviews queue is served by aFina's `afina.review.list` (read) and `afina.review.act` (the decisions a review offers, such as the two for a possible duplicate refund); the package adds no tools for it. aFina offers no MCP tool to resolve or dismiss a plain review: the owner does that in aFina's Reviews tab or with `fakturoid:reviews`.
 - An action's `reason` is optional: the agent passes the owner's own words, or leaves it out when the owner said to skip it. A missing reason is logged as null, never replaced by a filler text. The actor `mcp:<id>` is always logged and kept on the document's issue intent.
 - Issuing goes through the services of the console commands, with the same keys: a document is never issued twice for an order, whichever way it was asked for.
 - Answers hold ids, numbers, codes and counts. They never hold credentials, tokens, raw Fakturoid answers or a buyer's name, email or address. A refusal carries its code (such as `PROFORMA_DISABLED`) and the remedy, and a review the order raises is answered as a conflict with its code.
