@@ -62,7 +62,7 @@ final class InvoiceActions
                 + ['connection_id' => $connection->id()];
         } catch (ReviewRequired $e) {
             if ($connection instanceof Connection) {
-                $this->reviews->settle($e, $connection);
+                $e->reviewId = $this->reviews->raiseFor($e, $connection)->id;
             }
 
             throw $e;

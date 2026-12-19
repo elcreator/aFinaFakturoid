@@ -369,6 +369,22 @@ it('answers a review the order raises as a conflict with its code, and an unknow
         ->and(($this->documents)('invoice'))->toBe([]);
 });
 
+it('does not claim a review for a proforma ambiguity raised before a connection was chosen', function () {
+    ($this->order)();
+    fakturoidMcpCall(Tools\ProformaIssueTool::class, ['order' => '1001', 'confirm' => true]);
+    $row = (array) DB::table(IssueIntents::TABLE)->first();
+    unset($row['id']);
+    DB::table(IssueIntents::TABLE)->insert(['order_source' => 'shop-b', 'operation_key' => 'other-key', 'custom_id' => 'evo:default:shop-b:order:1001:proforma'] + $row);
+    DB::table(IssueIntents::TABLE)->where('order_source', '!=', 'shop-b')->update(['order_source' => 'shop-a']);
+
+    $out = fakturoidMcpCall(Tools\ProformaIssueTool::class, ['order' => '1001', 'confirm' => true]);
+
+    expect($out['ok'])->toBeFalse()
+        ->and($out['data']['code'])->toBe(ReviewRequired::PROFORMA_AMBIGUOUS)
+        ->and($out['json'])->toContain('no review item was raised')
+        ->and($out['json'])->not->toContain('closes it');
+});
+
 // ---- fakturoid.poll --------------------------------------------------------------------------------------------
 
 it('queues a poll now with the same job as the console, logs the actor, and queues once for the same minute', function () {

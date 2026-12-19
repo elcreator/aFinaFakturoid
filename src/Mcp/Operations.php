@@ -150,6 +150,11 @@ final class Operations
         try {
             $receipt = $issue();
         } catch (ReviewRequired $e) {
+            // Raised before a connection was chosen (e.g. proformas under several shops): nothing is in the queue.
+            if ($e->reviewId === null) {
+                throw AdminFailure::conflict("Nothing was issued, and no review item was raised ({$e->errorCode}): the order's documents cannot be told apart yet. Ask the owner to settle the open documents of order {$order} in Fakturoid or in aFina, then issue again.", ['code' => $e->errorCode]);
+            }
+
             throw AdminFailure::conflict("Nothing was issued: a review item was raised ({$e->errorCode}). Look at it with afina.review.list; the owner closes it in aFina Reviews (or with afina.review.act when it offers actions), then issue again.", ['code' => $e->errorCode]);
         } catch (FakturoidException $e) {
             $text = Lang::has($e->messageKey()) ? Lang::get($e->messageKey()) : 'Fakturoid refused or could not complete the request.';
