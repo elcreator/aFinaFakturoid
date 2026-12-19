@@ -8,6 +8,7 @@ All notable changes to this package are recorded here. The format follows
 ### Added
 
 - MCP tools for AI agents on aFina's server, when eMCP (evolution-cms/emcp) is installed: `fakturoid.status` (read, `afina_view`), `fakturoid.invoice.issue`, `fakturoid.proforma.issue` and `fakturoid.poll` (`afina_manage`). Issuing needs `confirm=true`; a reason is optional (a missing one is logged as null, never filled in) and the actor `mcp:<id>` is always recorded. They use the same services as `fakturoid:invoice`, `fakturoid:proforma` and `fakturoid:poll`, so the idempotency keys are the same. The settings `mcp.enabled` and `mcp.server` return. See [docs/connection.md](docs/connection.md#mcp-tools-for-ai-agents).
+- The connection form asks for the account once: the account key is taken from the account slug (with aFina 0.1.72).
 - Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
 - `enabled` follows the common switch-off rule and reads `AFINAFAKTUROID_ENABLED`: when false the package registers nothing in the kernel.
 - `subjects.update = on_change` patches the linked Fakturoid contact when the buyer's data differs from what was last sent to it, so a buyer who goes back to earlier data is sent again (`fakturoid_subject_updates` keeps the last sent hash per contact).

@@ -132,13 +132,25 @@ it('takes the test plan on a test connection', function () {
 it('refuses another slug for a stored connection, and an account key that differs from the slug', function () {
     $connection = fakturoidConnection($this->s);
     $e = fakturoidCatch(fn () => $this->s['manager']->update($connection->id(), $this->s['repo']->get($connection->id())->configRevision(), ['account_slug' => 'free-shop', 'contact_email' => FAKTUROID_TEST_CONTACT]));
-    $other = fakturoidConnection($this->s, ['account_slug' => 'free-shop'], null, 'live', 'shop-two');
+    // One stored before aFina took the account key from the slug.
+    $stored = $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', $connection->type(), 'live', 'shop-two', 'active', ['account_slug' => 'free-shop', 'contact_email' => FAKTUROID_TEST_CONTACT]));
+    $this->s['repo']->replaceCredentials($stored->id(), 0, fakturoidSecrets());
+    $other = $this->s['manager']->test($stored->id())->connection;
 
     expect($e)->toBeInstanceOf(ConnectionRefused::class)
         ->and($e->field)->toBe('config.account_slug')
         ->and($other->status())->toBe('error')
         ->and($this->s['manager']->lastCheck($other->id())['message'])->toContain('account key');
 });
+
+it('takes the account key from the slug and refuses another one', function () {
+    $input = ['account_slug' => 'free-shop', 'contact_email' => FAKTUROID_TEST_CONTACT];
+    $e = fakturoidCatch(fn () => $this->s['manager']->create('fakturoid', '', 'live', 'shop-two', $input, fakturoidSecrets()));
+
+    expect($e)->toBeInstanceOf(ConnectionRefused::class)
+        ->and($e->field)->toBe('account')
+        ->and($this->s['manager']->create('fakturoid', '', 'live', '', $input, fakturoidSecrets())->connection->accountKey())->toBe('free-shop');
+})->skip(!property_exists(\Elcreator\aFina\Connections\ConnectionSchema::class, 'accountField'), 'Needs aFina 0.1.72.');
 
 it('reports a wrong slug as an error that points to fakturoid:accounts', function () {
     $connection = fakturoidConnection($this->s, ['account_slug' => 'no-such-shop']);
