@@ -766,8 +766,10 @@ it('lists in skipped_closed the reviews the operator closed while the pass waite
         });
     }
 
+    // Job ids are random UUIDs and the frozen clock gives every job the same timestamp: no row order says which is newest.
+    $before = DB::table('afina_jobs')->pluck('id')->all();
     ($this->sync)();
-    $results = DB::table('afina_jobs')->orderByDesc('id')->limit(5)->pluck('result')->filter()->map(fn ($r) => (string) $r)->all();
+    $results = DB::table('afina_jobs')->whereNotIn('id', $before)->pluck('result')->filter()->map(fn ($r) => (string) $r)->all();
     $skipped = array_filter($results, static fn (string $r) => str_contains($r, 'skipped_closed'));
     $statuses = array_map(fn ($r) => $this->s['reviews']->find($r->id)?->status, $removed);
 
