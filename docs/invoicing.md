@@ -397,13 +397,16 @@ A tax document cannot be taken back, so the package asks aFina what the event di
   list, per connection. A status removed and added again starts anew.
 - **The review** is raised only while the order's invoice or proforma is still open in Fakturoid, and once per
   cancellation: later edits do not repeat it, also after a person closed it, and it is not raised next to another
-  review of the same cancellation. It names the documents and, when known, the day of the cancellation.
+  review of the same cancellation. It names the documents and, when known, the day of the cancellation. An open proforma
+  gets no second review (`PROFORMA_ORDER_CHANGED`) then; a payment that arrives for it raises that one and waits.
 - **What the person does.** The package has no button that carries out an old cancellation. After checking the order, act in
   Fakturoid: a VAT payer issues a correction of the whole invoice (in the Czech Republic with the day of the
   cancellation as its taxable supply date, LB-CZ-VAT-42-3; it is due within 15 days of that day, LB-CZ-VAT-42), a
   non-payer cancels the invoice, and a proforma is cancelled. Then resolve the review. If the event that cancelled the
-  order is dead in aFina's Deliveries, redelivering it lets the package do the same by itself.
-- **Dates of a correction.** Its taxable supply date is the day the order's status changed, in `fakturoid.timezone`; a
+  order is dead in aFina's Deliveries, redelivering it lets the package do the same by itself. `fakturoid:refund` is not for this: it records money sent back.
+- **Dates of a correction.** Its taxable supply date is the day the order's status changed, in `fakturoid.timezone`, as
+  aFina recorded it: for a change only its scan sees, a minute or so later, and several changes between two scans are one. A
   Slovak one keeps the invoice's (LB-SK-VAT-74-3C). Its date of issue is the day it is issued.
 - **aFina's version.** The record is read through aFina's `OrderStatusHistoryInterface`. An aFina without it knows no
-  cancellation to be fresh, so every cancelled order with an open document gets the review.
+  cancellation to be fresh, so every cancelled order with an open document gets the review. The same holds for an order
+  source other than sCommerce that neither keeps aFina's source journal nor binds that interface.

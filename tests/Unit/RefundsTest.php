@@ -2148,6 +2148,16 @@ it('asks a person about an order first seen cancelled, and waits for no open pay
         ->and(DB::table('fakturoid_cancellation_waits')->count())->toBe(0);
 });
 
+it('records no payment on the proforma of an order cancelled earlier, left to a person', function () {
+    $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    ($this->edited)(null);
+
+    $paid = $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['amount' => 12100]));
+
+    expect([$paid->kind, $paid->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_REVIEW'])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/payments.json'))->toBe([]);
+});
+
 it('asks nobody about an old cancelled order without a live document, or with a review of its cancellation', function (string $case) {
     $case === 'paid' ? ($this->paid)() : ($this->unpaid)();
     fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-11-20T10:00:00Z');
