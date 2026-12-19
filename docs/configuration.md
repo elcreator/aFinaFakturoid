@@ -97,9 +97,10 @@ See [Routing](routing-and-mappings.md#routing) and [Customers](routing-and-mappi
 | Key | Type, default | Per connection | Meaning |
 |---|---|---|---|
 | `routing.rules` | list, `[]` | no | Which connection takes an order when several are active. First match wins |
-| `orders.cancelled_statuses` | list of status codes, `[]` | yes | The shop's statuses that mean a cancelled order. See [Refunds and cancellations](invoicing.md#refunds-and-cancellations) |
+| `orders.cancelled_statuses` | list of status codes, `[9]` | yes | The shop's statuses that mean a cancelled order; 9 is sCommerce's. A list you set replaces the default, and an explicit `[]` means no status cancels an order. An order that had the status before it was listed is left to a person. See [Fresh and old cancellations](invoicing.md#fresh-and-old-cancellations) |
 | `orders.commerce_source` | text or `null` | yes | The order source id of the shop |
 | `orders.cancel_reason` | map language to text, `['en' => 'Order cancelled']` | yes | Reason on the full correction of a cancelled order, per invoice language |
+| `orders.cancel_payment_wait_days` | whole number from 1, `10` | yes | Days a cancelled order waits for a payment that is still open before the review `CANCEL_PAYMENT_UNSETTLED` asks a person. Any other value counts as `10`. It only shortens the wait: aFina's parking deadline (`delivery.park.max_days`) ends it when that is earlier. See [Refunds and cancellations](invoicing.md#refunds-and-cancellations) |
 | `subjects.mode` | `per_customer` (default), `catch_all` | yes | One Fakturoid contact per buyer, or one for all private buyers |
 | `subjects.catch_all_subject_id` | int or `null` | yes | The contact used in `catch_all` mode |
 | `subjects.update` | text, `never` | yes | `never` never changes a contact that exists; `on_change` patches the linked or newly adopted contact when the buyer's data of an order differs from what was sent before (not when the data is what the contact was last sent; data that goes back to an earlier version, A then B then A, is sent again). One order at a time patches a contact; an order that finds another one's update in flight leaves the contact as it is. A failed or skipped update never stops an invoice |

@@ -587,3 +587,20 @@ it('reads the enabled flag from AFINAFAKTUROID_ENABLED, on by default', function
 
     expect($off)->toBeFalse()->and($on)->toBeTrue();
 });
+
+it('gives the cancellations aFina\'s order status history, and none on an aFina that does not bind it', function (bool $bound) {
+    fakturoidBoot();
+    $s = fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid::seeded());
+    $app = Container::getInstance();
+    $app['config']->set('cms.settings', []);
+
+    if ($bound) {
+        $app->bind(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class, static fn () => new \Elcreator\aFina\Commerce\JournalOrderStatusHistory());
+    }
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+    $origin = $app->make(\Elcreator\aFinaFakturoid\Refunds\CancellationOrigins::class)
+        ->judge($s['connection'], fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9), fakturoidOrder(['status' => 9]));
+
+    expect($origin->verdict)->toBe($bound ? 'run' : 'ask');
+})->with(['bound' => [true], 'not bound' => [false]]);

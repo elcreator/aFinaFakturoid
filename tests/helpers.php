@@ -726,7 +726,8 @@ function fakturoidFinancePayment(int $captured, string $id, string $provider = '
  * fakturoidExport() plus the inbound side: targets, queue, states, sync, jobs (registered), poller, webhooks and the
  * kernel's webhook intake (synchronous handoff) with the package's verifier and processor, and a job worker.
  */
-function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], string $slug = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT): array
+function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, array $package = [], string $slug = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::ACCOUNT,
+    ?\Elcreator\aFina\Delivery\Parking $parking = null): array
 {
     $s = fakturoidExport($fake, $package, $slug);
     $s['targets'] = new \Elcreator\aFinaFakturoid\Inbound\InboundTargets($s['references']);
@@ -767,13 +768,17 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['corrections'] = new \Elcreator\aFinaFakturoid\Refunds\Corrections($s['issuer'], $s['issueIntents'], $s['orderRefs'], $s['recorder'], $s['queries'], $s['registry'],
         $s['runner'], $s['reviews'], $s['settings'], $s['clock']);
     $s['cancellations'] = new \Elcreator\aFinaFakturoid\Refunds\Cancellations($s['runner'], $s['orderRefs'], $s['corrections'], $s['queries'], $s['registry'], $s['reviews'],
-        $s['settings'], $s['clock'], $s['issueIntents']);
+        $s['settings'], $s['clock'], $s['issueIntents'], $s['financePayments']);
     $s['refundLog'] = new \Elcreator\aFinaFakturoid\Refunds\RefundLog();
     $s['refundDeadlines'] = new \Elcreator\aFinaFakturoid\Refunds\RefundDeadlines($s['refundLog'], $s['repo'], $s['reviews'], $s['settings'], $s['clock']);
     $s['refunds'] = new \Elcreator\aFinaFakturoid\Refunds\Refunds($s['reader'], $s['orderRefs'], $s['corrections'], $s['cancellations'], $s['issueIntents'], $s['router'],
         $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations']);
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations'],
+        new \Elcreator\aFina\Delivery\DeliveryQueries(), $parking ?? new \Elcreator\aFina\Delivery\Parking(),
+        $waits = new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($s['settings']),
+        new \Elcreator\aFinaFakturoid\Refunds\CancellationOrigins($s['reader'], $waits, new \Elcreator\aFina\Checkpoints\CheckpointRepository(),
+            new \Elcreator\aFina\Delivery\DeliveryQueries(), interface_exists(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class) ? new \Elcreator\aFina\Commerce\JournalOrderStatusHistory() : null));
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
         new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
@@ -817,4 +822,24 @@ function fakturoidWork(array $s, int $rounds = 5): void
 {
     for ($i = 0; $i < $rounds && $s['worker']->run(50)->claimed > 0; $i++) {
     }
+}
+
+/** Records in aFina's journal what an event did to the status of order 1001; `$before` null: not known. */
+function fakturoidStatusChange(\Elcreator\aFina\Events\IntegrationEvent $event, ?int $before, ?int $after, ?string $at = null): \Elcreator\aFina\Events\IntegrationEvent
+{
+    $journal = \Illuminate\Support\Facades\DB::table('afina_source_journal');
+    $revision = 1 + (int) $journal->clone()->where('source', $event->source)->where('aggregate_key', 'order:1001')->max('revision');
+    $journal->insert(['source' => $event->source, 'environment' => 'live', 'aggregate_key' => 'order:1001', 'revision' => $revision,
+        'mutation_key' => "{$event->source}:live:order:1001:{$revision}", 'event_id' => $event->event_id,
+        'before' => $before === null ? null : json_encode(['status' => $before]), 'after' => $after === null ? null : json_encode(['status' => $after]),
+        'fingerprint' => 'sha256:' . str_repeat('0', 64), 'created_at' => $at === null ? Carbon::now() : Carbon::parse($at)]);
+
+    return $event;
+}
+
+/** The shop's OrderUpdated of order 1001. */
+function fakturoidOrder1001Updated(string $at = '2026-12-08T11:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, FAKTUROID_TEST_SOURCE, 'order', '1001', null,
+        $at, $at, \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
 }

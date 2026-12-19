@@ -59,15 +59,52 @@ final class OrderReader
         return $order;
     }
 
+    /**
+     * Whether the order, read afresh, is still the cancelled order the delivery was about: of the event's source, ours
+     * (ours()), cancelled and not deleted. Asked right before a cancellation writes.
+     */
+    public function stillCancelled(Connection $connection, string $localId, string $source): bool
+    {
+        try {
+            $order = $this->snapshot($localId);
+        } catch (OrderRefused) {
+            return false;
+        }
+
+        return $order->source === $source && $this->ours($connection, $order) && !$order->deleted && $this->cancelled($connection, $order);
+    }
+
+    /** Whether the connection may act on the order: of its environment and of the shop `orders.commerce_source` names. */
+    public function ours(Connection $connection, OrderSnapshot $order): bool
+    {
+        return $order->environment === $connection->environment() && $this->ourSource($connection, $order->source);
+    }
+
+    /** Whether `orders.commerce_source` allows the order source; unset allows every one. */
+    public function ourSource(Connection $connection, string $source): bool
+    {
+        $configured = trim((string) $this->settings->get($connection, 'orders.commerce_source', ''));
+
+        return $configured === '' || $configured === $source;
+    }
+
     /** Whether the order's status is one of the connection's `invoice.supply_statuses`, compared as text. */
     public function supplied(Connection $connection, OrderSnapshot $order): bool
     {
         return self::listed((array) $this->settings->get($connection, 'invoice.supply_statuses', []), $order->status);
     }
 
+    /** @return list<int> `orders.cancelled_statuses` as the order's own status codes; what cannot be one is left out */
+    public function cancelledStatuses(Connection $connection): array
+    {
+        $codes = array_map(static fn ($c) => is_scalar($c) ? trim((string) $c) : '', (array) $this->settings->get($connection, 'orders.cancelled_statuses', []));
+
+        return array_values(array_unique(array_map('intval', array_filter($codes, static fn (string $c) => (string) (int) $c === $c))));
+    }
+
     private function cancelled(Connection $connection, OrderSnapshot $order): bool
     {
-        return self::listed((array) $this->settings->get($connection, 'orders.cancelled_statuses', []), $order->status);
+        return in_array($order->status, $this->cancelledStatuses($connection), true);
     }
 
     /** @param array<array-key, mixed> $codes */

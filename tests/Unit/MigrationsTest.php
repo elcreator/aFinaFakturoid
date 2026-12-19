@@ -59,6 +59,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_11_100001_add_fakturoid_refunds_decision.php',
         '2026_12_11_100002_create_fakturoid_subject_updates.php',
         '2026_12_14_100001_add_fakturoid_subject_updates_claim.php',
+        '2026_12_19_100001_create_fakturoid_cancellation_waits.php',
     ]);
 
     ($this->migration)()->up();
@@ -89,6 +90,18 @@ it('creates the named lock table, harmlessly twice and reversibly', function () 
 
     expect($columns)->toEqualCanonicalizing(['name', 'created_at'])
         ->and(Schema::hasTable('fakturoid_locks'))->toBeFalse();
+});
+
+it('creates the table of begun cancellations, harmlessly twice and reversibly', function () {
+    $waits = fn () => require fakturoidPath('database/migrations/2026_12_19_100001_create_fakturoid_cancellation_waits.php');
+
+    $waits()->up();
+    $waits()->up();
+    $columns = Schema::getColumnListing('fakturoid_cancellation_waits');
+    $waits()->down();
+
+    expect($columns)->toEqualCanonicalizing(['id', 'connection_id', 'order_source', 'order_local_id', 'cancelled_at', 'waiting_since'])
+        ->and(Schema::hasTable('fakturoid_cancellation_waits'))->toBeFalse();
 });
 
 it('creates the document sync table without buyer data, harmlessly twice and reversibly', function () {

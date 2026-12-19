@@ -32,9 +32,13 @@ return [
     // Which connection takes an order when several are active in one environment.
     'routing' => ['rules' => []],
 
-    // The shop's own status codes (values set per site) and the order source id of the shop.
+    // cancelled_statuses: the shop's own status codes of a cancelled order. 9 is sCommerce's; a list set here replaces the
+    // default, and an explicit [] means no status cancels an order. Orders that had a status before it was listed go to a person.
+    // commerce_source: the order source id of the shop, e.g. 'scommerce'; null takes orders of every source.
     // cancel_reason: the reason the full correction of a cancelled order states (LB-CZ-VAT-45-1), per invoice language.
-    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled']],
+    // cancel_payment_wait_days: how many days a cancelled order waits for a payment still open before a person decides;
+    // a whole number from 1 up, anything else counts as 10. A Czech VAT payer has 15 days for the correction (LB-CZ-VAT-42).
+    'orders' => ['cancelled_statuses' => [9], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled'], 'cancel_payment_wait_days' => 10],
 
     'subjects' => [
         'mode' => 'per_customer',           // per_customer|catch_all
