@@ -127,6 +127,24 @@ it('holds a bank payment beyond what the order still lacks as POSSIBLE_DUPLICATE
         ->and(($this->rows)()[0]->capture_status)->toBe($captured === 1 ? 'captured' : 'not_captured');
 })->with([['resolve', 1], ['dismiss', 0]]);
 
+it('captures a held duplicate payment decided as real_payment, and never one decided as duplicate', function (string $action, int $captured) {
+    ($this->issue)();
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, '0192a4f0-7c1e-7d3a-9b1e-00000000c0de')];
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $row = ($this->rows)()[0];
+    $source = new \Elcreator\aFinaFakturoid\Review\FakturoidReviewSource(fn () => $this->s['reviews'],
+        fn () => new \Elcreator\aFinaFakturoid\Review\ReviewActions($this->s['reviews'], new \Elcreator\aFinaFakturoid\Refunds\RefundLog()));
+    $offered = array_column($source->find((string) $row->hold_review_id)->toArray()['actions'], 'key');
+    $source->resolveWith((string) $row->hold_review_id, $action, 'manager:3', 'checked the bank statement');
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($offered)->toBe(['real_payment', 'duplicate'])
+        ->and(($this->captures)())->toHaveCount($captured)
+        ->and(($this->rows)()[0]->capture_status)->toBe($captured === 1 ? 'captured' : 'not_captured');
+})->with([['real_payment', 1], ['duplicate', 0]]);
+
 it('holds the capture without Finance as FINANCE_MISSING and captures once Finance is there', function () {
     ($this->issue)();
     $this->s['financeOn']['on'] = false;
@@ -740,6 +758,43 @@ it('closes every review of a pass before its first wake signal, so a concurrent 
         ->and(array_keys($locks, 'review', true))->toHaveCount(2)
         ->and(max(array_keys($locks, 'review', true)))->toBeLessThan(array_search('signal', $locks, true));
 });
+
+it('lists in skipped_closed the reviews the operator closed while the pass waited, and nothing without such a race', function (bool $race) {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $first = ($this->bank)(50.00, '2026-12-07');
+    $second = ($this->bank)(71.00, '2026-12-08');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $saved = $this->fake->record('invoices', $this->proformaId)['payments'];
+    $this->fake->merchant()->removePayment($this->proformaId, $first);
+    $this->fake->merchant()->removePayment($this->proformaId, $second);
+    ($this->sync)();
+    $removed = ($this->reviews)(ReviewRequired::PAYMENT_REMOVED);
+    $this->fake->merchant()->edit($this->proformaId, ['payments' => $saved]);
+
+    if ($race) {
+        // The operator closes one review just before the pass locks them.
+        $done = false;
+        DB::beforeExecuting(function (string $sql) use (&$done, $removed) {
+            if (!$done && str_contains($sql, 'fakturoid_reviews') && str_starts_with(strtolower(ltrim($sql)), 'select') && str_contains($sql, ' in (')) {
+                $done = true;
+                DB::table('fakturoid_reviews')->where('id', $removed[1]->id)->update(['status' => 'dismissed']);
+            }
+        });
+    }
+
+    // Job ids are random UUIDs and the frozen clock gives every job the same timestamp: no row order says which is newest.
+    $before = DB::table('afina_jobs')->pluck('id')->all();
+    ($this->sync)();
+    $results = DB::table('afina_jobs')->whereNotIn('id', $before)->pluck('result')->filter()->map(fn ($r) => (string) $r)->all();
+    $skipped = array_filter($results, static fn (string $r) => str_contains($r, 'skipped_closed'));
+    $statuses = array_map(fn ($r) => $this->s['reviews']->find($r->id)?->status, $removed);
+
+    expect($statuses)->toBe($race ? ['resolved', 'dismissed'] : ['resolved', 'resolved'])
+        ->and($skipped)->toHaveCount($race ? 1 : 0)
+        ->and($race ? str_contains(reset($skipped), (string) $removed[1]->id) : true)->toBeTrue();
+})->with([true, false]);
 
 it('keeps a final invoice parked on an open review for longer than its retries, and issues it once the review is closed', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);

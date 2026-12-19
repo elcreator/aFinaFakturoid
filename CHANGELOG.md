@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- The capture pass receipt lists `skipped_closed`: the reviews it meant to close that the operator had already closed while the pass waited for the lock.
 - MCP tools for AI agents on aFina's server, when eMCP (evolution-cms/emcp) is installed: `fakturoid.status` (read, `afina_view`), `fakturoid.invoice.issue`, `fakturoid.proforma.issue` and `fakturoid.poll` (`afina_manage`). Issuing needs `confirm=true`; a reason is optional (a missing one is logged as null, never filled in) and the actor `mcp:<id>` is always recorded. They use the same services as `fakturoid:invoice`, `fakturoid:proforma` and `fakturoid:poll`, so the idempotency keys are the same. The settings `mcp.enabled` and `mcp.server` return. See [docs/connection.md](docs/connection.md#mcp-tools-for-ai-agents).
 - The connection form asks for the account once: the account key is taken from the account slug (with aFina 0.1.72).
 - Manager icon constants `MODULE_ICON` (Tabler, for 3.6) and `MODULE_ICON_FALLBACK` (Font Awesome 5, for 3.5).
@@ -30,6 +31,15 @@ All notable changes to this package are recorded here. The format follows
   and **Both refunds are real** (with a warning that the refund is corrected) replace Resolve and Dismiss, which
   aFina refuses for it. `fakturoid:reviews --decide=<id> --action=duplicate|both_real` does the same in the console;
   `--resolve --both-real` still works, a plain `--resolve` or `--dismiss` of such an item is answered with a hint.
+- Three more reviews name their decisions as aFina review actions, in place of Resolve and Dismiss:
+  `POSSIBLE_DUPLICATE_PAYMENT` of a held bank payment offers **Real payment** (`real_payment`: recorded in
+  Finance) and **Duplicate** (`duplicate`: never recorded); `CORRECTION_TOTAL_MISMATCH` offers **Accept the total**
+  (`accept_total`: the refund payment is recorded on the correction) and **No refund payment**
+  (`no_refund_payment`: none is recorded); `PROFORMA_ORDER_CHANGED` offers only **Accept the change**
+  (`accept_change`), since any close lets payments through (not accepting means cancelling the order). Each is the
+  same close as before; `fakturoid:reviews --decide=<id> --action=…` takes them, and a plain `--resolve` or
+  `--dismiss` of such an item is answered with its decisions. Duplicate-payment reviews of other sources keep
+  Resolve and Dismiss.
 
 ### Removed
 
@@ -39,6 +49,17 @@ All notable changes to this package are recorded here. The format follows
 
 - `ProformaActions::issue()` and the new `InvoiceActions::issue()` take an optional reason (blank is logged as null); the console commands still require `--reason`. `fakturoid:invoice` and `fakturoid:poll` now run through `InvoiceActions` and `PollRequests`.
 - README shortened; the manuals moved to docs pages (connection, routing and mappings, invoicing, webhooks).
+
+### Fixed
+
+- `subjects.update = on_change`: after an update whose answer was lost, the contact's data counts as unknown, so the
+  next order sends its data even when it equals what was confirmed before (A, then B lost, then A left the contact on B).
+- `subjects.update = on_change`: one order at a time patches a contact. A send claims the contact under its named lock
+  (`fakturoid_subject_updates.pending_hash`, `claimed_until` and `claim_token`, new migration); an order that finds it claimed sends
+  nothing, and the contact is free again when the send settles or, after a crash, once the HTTP timeout plus
+  `operations.absent_margin_seconds` has passed. Two orders at once no longer leave a recorded hash the contact does
+  not hold. A retry that finds the same send still running keeps the contact claimed, and each claim is settled only
+  by its own token. A refused send keeps the data known before it and is retried under its own key.
 
 ### Added
 

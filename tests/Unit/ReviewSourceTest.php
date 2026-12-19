@@ -93,3 +93,86 @@ it('finds an open item as open() lists it, with no decisions for an ordinary cod
         ->and(fn () => $this->source->resolveWith('01', 'duplicate', 'manager:3', 'x'))->toThrow(ReviewException::class)
         ->and($this->queue->find($a->id)->isOpen())->toBeTrue();
 });
+
+it('offers each code\'s decisions as actions only, with labels and the warnings of lang/en', function (string $code, string $subject, array $details, array $actions, array $confirmed) {
+    $item = $this->queue->raise($this->conn, 'live', $code, $subject, $details);
+    $found = $this->source->find((string) $item->id)->toArray();
+
+    expect(array_column($found['actions'], 'key'))->toBe($actions)
+        ->and($found['closable_by'])->toBe('actions_only')
+        ->and($this->source->open(1)[0]->toArray()['actions'])->toBe($found['actions'])
+        ->and(array_filter(array_column($found['actions'], 'label'), fn ($l) => str_starts_with($l, 'review_action_')))->toBe([])
+        ->and(array_column(array_filter($found['actions'], fn ($a) => $a['confirm'] !== ''), 'key'))->toBe($confirmed)
+        ->and($found['remedy'])->toContain('"' . explode(':', $found['actions'][0]['label'])[0] . '"');
+})->with([
+    'capture hold' => ['POSSIBLE_DUPLICATE_PAYMENT', 'fakturoid_payment:7001', ['reason' => 'duplicate', 'payment_id' => 7001], ['real_payment', 'duplicate'], ['real_payment']],
+    'correction total' => ['CORRECTION_TOTAL_MISMATCH', 'order:shop:1001', ['correction_id' => 5, 'total_minor' => -1000], ['accept_total', 'no_refund_payment'], ['accept_total']],
+    'proforma change' => ['PROFORMA_ORDER_CHANGED', 'order:shop:1001', ['fields' => ['payload']], ['accept_change'], ['accept_change']],
+]);
+
+it('labels a duplicate payment apart from a duplicate refund', function () {
+    $item = $this->queue->raise($this->conn, 'live', 'POSSIBLE_DUPLICATE_PAYMENT', 'fakturoid_payment:7001', ['reason' => 'duplicate']);
+    $duplicate = $this->source->find((string) $item->id)->toArray()['actions'][1];
+
+    expect($duplicate['key'])->toBe('duplicate')
+        ->and($duplicate['label'])->toContain('never record')
+        ->and($duplicate['label'])->not->toBe(\Elcreator\aFinaFakturoid\Support\Lang::get('review_action_duplicate'));
+});
+
+it('offers no actions on a POSSIBLE_DUPLICATE_PAYMENT the capture did not hold', function (string $subject, array $details) {
+    $item = $this->queue->raise($this->conn, 'live', 'POSSIBLE_DUPLICATE_PAYMENT', $subject, $details);
+
+    expect($this->source->find((string) $item->id)->toArray())->toMatchArray(['actions' => [], 'closable_by' => 'any'])
+        ->and(fn () => $this->source->resolveWith((string) $item->id, 'real_payment', 'manager:3', 'x'))->toThrow(ReviewException::class)
+        ->and($this->queue->find($item->id)->isOpen())->toBeTrue();
+})->with([
+    'inbound document' => ['fakturoid_invoice:12', ['invoice_id' => 12, 'payment_ids' => [1, 2]]],
+    'payment poster' => ['order:shop:1001', ['invoice_id' => 12, 'legacy_ref' => 'x']],
+    'other capture hold' => ['fakturoid_payment:7001', ['reason' => 'over_total']],
+]);
+
+it('closes by each action as the resolve or dismiss it stands for, with the actor and a NULL reason when none is given', function (string $code, string $subject, array $details, string $action, string $status) {
+    $item = $this->queue->raise($this->conn, 'live', $code, $subject, $details);
+    $this->source->resolveWith((string) $item->id, $action, 'mcp:agent', '');
+    $closed = $this->queue->find($item->id);
+
+    expect([$closed->status, $closed->resolvedBy, $closed->reason])->toBe([$status, 'mcp:agent', null])
+        ->and(fn () => $this->source->resolveWith((string) $item->id, $action, 'mcp:agent', ''))->toThrow(ReviewException::class);
+})->with([
+    ['POSSIBLE_DUPLICATE_PAYMENT', 'fakturoid_payment:7001', ['reason' => 'duplicate'], 'real_payment', 'resolved'],
+    ['POSSIBLE_DUPLICATE_PAYMENT', 'fakturoid_payment:7001', ['reason' => 'duplicate'], 'duplicate', 'dismissed'],
+    ['CORRECTION_TOTAL_MISMATCH', 'order:shop:1001', ['correction_id' => 5], 'accept_total', 'resolved'],
+    ['CORRECTION_TOTAL_MISMATCH', 'order:shop:1001', ['correction_id' => 5], 'no_refund_payment', 'dismissed'],
+    ['PROFORMA_ORDER_CHANGED', 'order:shop:1001', ['fields' => ['payload']], 'accept_change', 'resolved'],
+]);
+
+it('refuses another code\'s action and an unknown one, leaving the item open', function () {
+    $total = $this->queue->raise($this->conn, 'live', 'CORRECTION_TOTAL_MISMATCH', 'order:shop:1001', ['correction_id' => 5]);
+    $change = $this->queue->raise($this->conn, 'live', 'PROFORMA_ORDER_CHANGED', 'order:shop:1001', ['fields' => ['payload']]);
+
+    foreach ([[$total, 'accept_change'], [$total, 'duplicate'], [$total, 'resolve'], [$change, 'accept_total'], [$change, 'dismiss']] as [$item, $action]) {
+        expect(fn () => $this->source->resolveWith((string) $item->id, $action, 'manager:3', 'x'))->toThrow(ReviewException::class);
+    }
+
+    expect($this->queue->find($total->id)->isOpen())->toBeTrue()->and($this->queue->find($change->id)->isOpen())->toBeTrue();
+});
+
+it('decides the new codes in the console and answers plain resolve and dismiss with their decisions', function () {
+    $actions = new ReviewActions($this->queue, new RefundLog());
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), $input, $this->queue, $actions);
+    $change = (string) $this->queue->raise($this->conn, 'live', 'PROFORMA_ORDER_CHANGED', 'order:shop:1001', ['fields' => ['payload']])->id;
+    $payment = (string) $this->queue->raise($this->conn, 'live', 'POSSIBLE_DUPLICATE_PAYMENT', 'fakturoid_payment:7001', ['reason' => 'duplicate'])->id;
+
+    [$dismiss, $dismissOut] = $run(['--dismiss' => $change, '--reason' => 'x']);
+    [$resolve, $resolveOut] = $run(['--resolve' => $payment, '--reason' => 'x']);
+    [$bothReal] = $run(['--resolve' => $payment, '--both-real' => true, '--reason' => 'x']);
+    [$done, $doneOut] = $run(['--decide' => $change, '--action' => 'accept_change', '--reason' => 'checked']);
+    [$dup] = $run(['--decide' => $payment, '--action' => 'duplicate', '--reason' => 'bank sent it twice']);
+
+    expect([$dismiss, $resolve, $bothReal, $done, $dup])->toBe([1, 1, 1, 0, 0])
+        ->and($dismissOut)->toContain('--action=<decision>')->toContain('accept_change (Accept the change)')
+        ->and($resolveOut)->toContain('real_payment (')->toContain('duplicate (Duplicate: never record it)')
+        ->and($doneOut)->toContain('resolved')
+        ->and($this->queue->find((int) $change)->status)->toBe('resolved')
+        ->and($this->queue->find((int) $payment)->status)->toBe('dismissed');
+});

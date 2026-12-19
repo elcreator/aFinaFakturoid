@@ -1118,6 +1118,23 @@ it('keeps a hold whose review is open even when the order goes back to a differe
         ->and($parked->code)->toBe(WaitingFor::AWAITING_REVIEW);
 });
 
+it('lets the hold of a proforma pass once its change is decided as accept_change', function () {
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
+    fakturoidCatch(fn () => ($this->issue)());
+    fakturoidTravel($this->fake, 400);
+    $one = ['lines' => [fakturoidLine(['name' => 'Water filter, large'])]];
+    $held = ($this->issue)($one);
+    $item = ($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED)[0];
+    $actions = new \Elcreator\aFinaFakturoid\Review\ReviewActions($this->s['reviews'], new \Elcreator\aFinaFakturoid\Refunds\RefundLog());
+    $offered = $actions->decisions($item);
+    $actions->decide($item->id, 'accept_change', 'manager:7', 'Checked: same goods');
+
+    expect($held['held'])->toBe(['payload'])
+        ->and($offered)->toBe(['accept_change'])
+        ->and(($this->issue)($one))->not->toHaveKey('held')
+        ->and(($this->reviews)(ReviewRequired::PROFORMA_ORDER_CHANGED))->toBe([]);
+});
+
 it('records the PDF of a proforma in K44 with the role of the buyer it was issued to, not the buyer the order names later', function () {
     fakturoidBoot();
     fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');

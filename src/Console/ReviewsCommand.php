@@ -5,6 +5,8 @@
 namespace Elcreator\aFinaFakturoid\Console;
 
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Lang;
@@ -12,15 +14,15 @@ use Illuminate\Console\Command;
 
 /**
  * The review queue from the console: lists the open items, or closes one as aFina's Reviews tab does (ReviewActions,
- * actor `console`). A duplicate refund the package can correct itself is closed only by a decision:
- * `--decide=<id> --action=duplicate|both_real` (`--resolve --both-real` stays the latter's older spelling).
+ * actor `console`). An item with decisions (ReviewActions::decisions()) is closed only by one:
+ * `--decide=<id> --action=<decision>` (`--resolve --both-real` stays the older spelling of `--action=both_real`).
  */
 class ReviewsCommand extends Command
 {
     protected $signature = 'fakturoid:reviews {--code= : Only open items of this code} {--page=1 : The page of the list, 50 items each}'
         . ' {--resolve= : Review item id to resolve} {--dismiss= : Review item id to dismiss} {--reason= : Why it is closed (kept with the item)}'
         . ' {--decide= : Review item id to close with a decision (--action)}'
-        . ' {--action= : With --decide on POSSIBLE_DUPLICATE_REFUND: duplicate (nothing is corrected) or both_real (the refund is corrected)}'
+        . ' {--action= : With --decide: one of the item\'s decisions, e.g. duplicate|both_real (POSSIBLE_DUPLICATE_REFUND), real_payment|duplicate (POSSIBLE_DUPLICATE_PAYMENT), accept_total|no_refund_payment (CORRECTION_TOTAL_MISMATCH), accept_change (PROFORMA_ORDER_CHANGED)}'
         . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: the same as --decide=<id> --action=both_real}';
 
     protected $description = 'List the open Fakturoid review items, or resolve, dismiss or decide one.';
@@ -55,7 +57,12 @@ class ReviewsCommand extends Command
 
         // --both-real and --action mean nothing on an item without decisions; one with decisions takes nothing else.
         if ($item !== null && $item->isOpen() && ($decisions === [] ? ($bothReal || $decide !== '' || $action !== '') : ($decide === '' && !($resolve !== '' && $bothReal)))) {
-            $this->error(Lang::get($decisions === [] ? 'console_reviews_action_misplaced' : 'console_reviews_action_needed', ['id' => $id]));
+            $this->error(match (true) {
+                $decisions === [] => Lang::get('console_reviews_action_misplaced', ['id' => $id]),
+                $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND => Lang::get('console_reviews_action_needed', ['id' => $id]),
+                default => Lang::get('console_reviews_action_choose', ['id' => $id, 'actions' => implode('; ', array_map(static fn (string $key) => $key . ' ('
+                    . Lang::get(FakturoidReviewSource::actionKey(strtolower($item->code), $key)) . ')', $decisions))]),
+            });
 
             return self::FAILURE;
         }
