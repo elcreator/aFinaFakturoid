@@ -10,6 +10,8 @@ use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFina\Finance\Payments\PaymentRecord;
+use Elcreator\aFina\Finance\Payments\PaymentStatus;
 use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
@@ -67,6 +69,8 @@ final class Cancellations
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly ?IssueIntents $intents = null,
+        /** @var (\Closure(OrderSnapshot): ?list<PaymentRecord>)|null the order's Finance payments; null: not checked */
+        private readonly ?\Closure $financePayments = null,
     ) {
     }
 
@@ -93,10 +97,11 @@ final class Cancellations
     }
 
     /**
+     * @param (\Closure(): bool)|null $stillCancelled reads the order afresh: false when it was restored or deleted since; asked right before every write
      * @return array<string, mixed> per document: `invoice`, `proforma` receipts
      * @throws FakturoidException
      */
-    public function order(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $day): array
+    public function order(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $day, ?\Closure $stillCancelled = null): array
     {
         $receipt = [];
         $invoicePaid = false;
@@ -105,14 +110,14 @@ final class Cancellations
 
         // Not arrow functions: the invoice step tells the proforma step by reference whether the invoice is paid.
         if ($invoice !== null) {
-            $receipt['invoice'] = $this->settle($connection, $order, function () use ($connection, $order, $invoice, $client, $day, &$invoicePaid): array {
-                return $this->invoice($connection, $order, $invoice, $client, $day, $invoicePaid);
+            $receipt['invoice'] = $this->settle($connection, $order, function () use ($connection, $order, $invoice, $client, $day, $stillCancelled, &$invoicePaid): array {
+                return $this->invoice($connection, $order, $invoice, $client, $day, $invoicePaid, $stillCancelled);
             });
         }
 
         if ($proforma !== null) {
-            $receipt['proforma'] = $this->settle($connection, $order, function () use ($connection, $order, $proforma, $client, &$invoicePaid): array {
-                return $this->proforma($connection, $order, $proforma, $client, $invoicePaid);
+            $receipt['proforma'] = $this->settle($connection, $order, function () use ($connection, $order, $proforma, $client, $stillCancelled, &$invoicePaid): array {
+                return $this->proforma($connection, $order, $proforma, $client, $invoicePaid, $stillCancelled);
             });
         }
 
@@ -191,7 +196,7 @@ final class Cancellations
     }
 
     /** @param bool $paid set when the invoice is paid in full */
-    private function invoice(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, string $day, bool &$paid): array
+    private function invoice(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, string $day, bool &$paid, ?\Closure $stillCancelled = null): array
     {
         $invoice = (array) $client->get("invoices/{$issued->id}.json")->data;
 
@@ -224,17 +229,27 @@ final class Cancellations
             throw self::withPayments($order, $issued);
         }
 
+        $this->moneyInFlight($order, $issued);
+
         $vatPayer = AccountSnapshots::vatPayer($connection)
             ?? throw new OrderRefused(OrderRefused::VAT_STATUS_UNKNOWN, 'The VAT status of the Fakturoid account is not known, so whether the invoice is cancelled or corrected is not known either.');
 
         // LB-CZ-VAT-NON-PAYER: a non-payer's invoice is no tax document; it is cancelled, not corrected.
         if (!$vatPayer) {
+            if (!self::current($stillCancelled)) {
+                return ['skipped' => 'order_not_cancelled', 'invoice_id' => $issued->id];
+            }
+
             return ['invoice_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client);
         }
 
         if ((string) $this->settings->get($connection, 'invoice.cancel_mode', 'correction') !== 'correction') {
             throw new ReviewRequired(ReviewRequired::CANCEL_NEEDS_DECISION, "Order {$order->localId} is cancelled and its unpaid Fakturoid invoice {$issued->number} is a VAT payer's: a person decides how it is corrected.",
                 SubjectResolver::orderKey($order), ['invoice_id' => $issued->id]);
+        }
+
+        if (!self::current($stillCancelled)) {
+            return ['skipped' => 'order_not_cancelled', 'invoice_id' => $issued->id];
         }
 
         // LB-CZ-VAT-42: a VAT payer's invoice is corrected in full, never cancelled.
@@ -255,7 +270,7 @@ final class Cancellations
         return $total !== null && $correction->totalMinor !== null && abs($correction->totalMinor) >= abs($total) - $tolerance;
     }
 
-    private function proforma(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, bool $invoicePaid): array
+    private function proforma(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, FakturoidClient $client, bool $invoicePaid, ?\Closure $stillCancelled = null): array
     {
         $proforma = (array) $client->get("invoices/{$issued->id}.json")->data;
 
@@ -274,6 +289,12 @@ final class Cancellations
             }
 
             throw self::withPayments($order, $issued);
+        }
+
+        $this->moneyInFlight($order, $issued);
+
+        if (!self::current($stillCancelled)) {
+            return ['skipped' => 'order_not_cancelled', 'proforma_id' => $issued->id];
         }
 
         return $this->closeHold($connection, $order, ['proforma_id' => $issued->id] + $this->cancel($connection, $order, $issued->id, $issued->number, $client));
@@ -311,6 +332,38 @@ final class Cancellations
         if ($document !== null && $document->status(DocumentStatus::LIFECYCLE) === DocumentStatus::ISSUED) {
             $this->registry->transition($document->id, new StatusReport(DocumentStatus::LIFECYCLE, DocumentStatus::CANCELLED, $this->clock->now(), source: 'fakturoid'));
         }
+    }
+
+    /** A restored or deleted order (read afresh right before the write) is no cancellation any more. */
+    private static function current(?\Closure $stillCancelled): bool
+    {
+        return $stillCancelled === null || $stillCancelled();
+    }
+
+    /**
+     * Money the shop holds for the order that Fakturoid does not show yet (a payment pending, partly captured, unknown, or
+     * captured and not posted yet): cancelling now would race it, so a person decides once it is posted or refunded.
+     *
+     * @throws ReviewRequired CANCEL_WITH_PAYMENTS
+     */
+    private function moneyInFlight(OrderSnapshot $order, IssuedInvoice $document): void
+    {
+        if ($this->financePayments === null) {
+            return;
+        }
+
+        $payments = ($this->financePayments)($order);
+
+        // Too many payments to read: whether money is in flight is not known, and nothing is guessed.
+        if ($payments !== null && array_filter($payments, static fn (PaymentRecord $p) => match ($p->status) {
+            PaymentStatus::PENDING, PaymentStatus::UNKNOWN, PaymentStatus::PARTIALLY_CAPTURED => true,
+            PaymentStatus::FAILED, PaymentStatus::CREATED => false,
+            default => $p->capturedMinor > $p->refundedMinor,
+        }) === []) {
+            return;
+        }
+
+        throw self::withPayments($order, $document);
     }
 
     private static function withPayments(OrderSnapshot $order, IssuedInvoice $document): ReviewRequired

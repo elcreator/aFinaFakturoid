@@ -15,7 +15,7 @@ it('ships the §21 defaults', function () {
         ->and($config['site'])->toBe('default')
         ->and($config['fakturoid'])->toBe(['timezone' => 'Europe/Prague'])
         ->and($config['http'])->toBe(['timeout' => 30, 'connect_timeout' => 10, 'reserve' => 5, 'base_url' => null, 'allow_custom_base_url' => false, 'app_name' => 'aFinaFakturoid'])
-        ->and($config['orders'])->toBe(['cancelled_statuses' => [], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled']])
+        ->and($config['orders'])->toBe(['cancelled_statuses' => [9], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled']])
         ->and($config['subjects'])->toBe(['mode' => 'per_customer', 'catch_all_subject_id' => null, 'update' => 'never', 'ares' => 'inherit', 'country_map' => []])
         ->and($config['items'])->toBe(['mode' => 'adhoc', 'require_inventory' => false, 'unit_name' => 'ks', 'discount_line_name' => ['en' => 'Discount']])
         // LB-CZ-VAT-RATES, LB-SK-VAT-RATES

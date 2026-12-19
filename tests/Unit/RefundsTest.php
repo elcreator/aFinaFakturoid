@@ -1704,3 +1704,92 @@ it('still requires a reason on the console and manager close paths', function ()
         ->and(fn () => fakturoidSource($this)->resolve((string) $id, 'manager:7', ' '))->toThrow(\Elcreator\aFina\Review\ReviewException::class)
         ->and($this->s['reviews']->find($id)->isOpen())->toBeTrue();
 });
+
+// ---- Cancelled orders by default (FK20) -----------------------------------------------------------------------
+
+it('treats status 9 as cancelled without any setting, and a site\'s empty list as none', function () {
+    ($this->unpaid)();
+    $receipt = ($this->cancelled)()->receipt;
+    $site = \Elcreator\aFinaFakturoid\aFinaFakturoidServiceProvider::mergeConfig(require fakturoidPath('config/aFinaFakturoid.php'), ['orders' => ['cancelled_statuses' => []]]);
+    $listed = \Elcreator\aFinaFakturoid\aFinaFakturoidServiceProvider::mergeConfig(require fakturoidPath('config/aFinaFakturoid.php'), ['orders' => ['cancelled_statuses' => [5]]]);
+
+    expect($receipt['cancellation']['invoice'])->toHaveKey('correction_id')
+        ->and($site['orders']['cancelled_statuses'])->toBe([])
+        ->and($listed['orders']['cancelled_statuses'])->toBe([5]);
+});
+
+it('cancels nothing for a deleted order', function () {
+    ($this->unpaid)();
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9, 'deleted' => true]));
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1,
+        'shop', 'order', '1001', null, '2026-12-08T11:00:00.000Z', '2026-12-08T11:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']));
+
+    expect($outcome->receipt)->toBe(['skipped' => 'order_deleted'])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('writes nothing when the order is restored between the read and the write', function (bool $vatPayer) {
+    ($this->setUp)([], $vatPayer);
+    ($this->unpaid)($vatPayer ? [] : ['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+
+    $receipt = $this->s['cancellations']->order($this->s['connection'], ($this->order)(['status' => 9]), $this->s['client'], '2026-12-08', static fn () => false);
+
+    expect($receipt['invoice'])->toMatchArray(['skipped' => 'order_not_cancelled'])
+        ->and(($this->corrections)())->toBe([])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([])
+        ->and(($this->invoice)()['status'])->not->toBe('cancelled');
+})->with([true, false]);
+
+it('leaves an unpaid proforma alone when the order is restored before the cancel', function () {
+    $issued = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+
+    $receipt = $this->s['cancellations']->order($this->s['connection'], ($this->order)(['status' => 9]), $this->s['client'], '2026-12-08', static fn () => false);
+
+    expect($receipt['proforma'])->toMatchArray(['skipped' => 'order_not_cancelled'])
+        ->and($this->fake->record('invoices', (int) $issued['proforma_id'])['status'])->not->toBe('cancelled');
+});
+
+it('reads the order afresh right before it writes: a restored order is left alone', function () {
+    ($this->unpaid)();
+    $reader = $this->s['reader'];
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+    $stale = $reader->snapshot('1001');
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 1]));
+
+    $receipt = $this->s['cancellations']->order($this->s['connection'], $stale, $this->s['client'], '2026-12-08', fn () => $reader->stillCancelled($this->s['connection'], '1001'));
+
+    expect($receipt['invoice'])->toMatchArray(['skipped' => 'order_not_cancelled'])
+        ->and(($this->corrections)())->toBe([]);
+});
+
+it('stops with CANCEL_WITH_PAYMENTS for a pending, partial or unposted payment of the order', function (string $status, int $captured) {
+    ($this->unpaid)();
+    $payment = fakturoidFinancePayment($captured, '0192a4f0-7c1e-7d3a-9b1e-00000000card', 'card');
+    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord($payment->id, '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', $status, $captured, 0, null)];
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['invoice'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS])
+        ->and(($this->corrections)())->toBe([]);
+})->with([['pending', 0], ['partially_captured', 5000], ['captured', 12100], ['unknown', 0]]);
+
+it('does not stop for a failed payment or one refunded in full', function () {
+    ($this->unpaid)();
+    $this->s['financeHolder']['finance'] = [
+        new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'failed', 0, 0, null),
+        fakturoidFinancePayment(12100, 'b', 'card', 'CZK', '1001', 12100),
+    ];
+
+    expect(($this->cancelled)()->receipt['cancellation']['invoice'])->toHaveKey('correction_id');
+});
+
+it('stops a pending payment before it cancels an unpaid proforma', function () {
+    $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console');
+    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'pending', 0, 0, null)];
+
+    $outcome = ($this->cancelled)();
+
+    expect($outcome->receipt['cancellation']['proforma'])->toMatchArray(['review' => ReviewRequired::CANCEL_WITH_PAYMENTS])
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toBe([]);
+});

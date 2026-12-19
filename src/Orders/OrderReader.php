@@ -59,6 +59,18 @@ final class OrderReader
         return $order;
     }
 
+    /** Whether the order, read afresh, is still cancelled in the shop and not deleted (asked right before a cancellation writes). */
+    public function stillCancelled(Connection $connection, string $localId): bool
+    {
+        try {
+            $order = $this->snapshot($localId);
+        } catch (OrderRefused) {
+            return false;
+        }
+
+        return !$order->deleted && $this->cancelled($connection, $order);
+    }
+
     /** Whether the order's status is one of the connection's `invoice.supply_statuses`, compared as text. */
     public function supplied(Connection $connection, OrderSnapshot $order): bool
     {

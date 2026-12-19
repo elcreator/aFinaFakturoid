@@ -322,7 +322,8 @@ final class InvoiceDelivery
         $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
             ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
-        return $receipt + ['cancellation' => $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day)];
+        return $receipt + ['cancellation' => $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
+            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id))];
     }
 
     /** The day of the event in `fakturoid.timezone`; null when its time is not readable (never today instead). */

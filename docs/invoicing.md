@@ -331,10 +331,12 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
   correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
   invoice is skipped.
-- **Cancelled orders.** An order reaching `orders.cancelled_statuses` cancels its unpaid proforma, corrects in full
+- **Cancelled orders.** An order reaching `orders.cancelled_statuses` (default `[9]`, sCommerce's cancelled status; `[]` switches it off) cancels its unpaid proforma, corrects in full
   the unpaid invoice of a VAT payer (`invoice.cancel_mode = correction`, the reason `orders.cancel_reason`; `review`
   raises `CANCEL_NEEDS_DECISION`) and cancels a non-payer's. A paid document is left to its refund, one with
-  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. A proforma hold
+  payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. Money the shop holds that Fakturoid does not show yet (a payment pending, partly captured, unknown or
+  captured and not posted) is `CANCEL_WITH_PAYMENTS` too. The order is read afresh right before each write: one
+  restored or deleted since is left alone (`order_not_cancelled`); a deleted order is never cancelled. A proforma hold
   (`PROFORMA_ORDER_CHANGED`) closes when the package cancels the proforma. Documents are never deleted
   (LB-CZ-ACC-NO-DELETE).
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>

@@ -32,9 +32,9 @@ return [
     // Which connection takes an order when several are active in one environment.
     'routing' => ['rules' => []],
 
-    // The shop's own status codes (values set per site) and the order source id of the shop.
+    // The shop's own status codes (values set per site). 9 is sCommerce's cancelled order; an explicit [] means none. and the order source id of the shop.
     // cancel_reason: the reason the full correction of a cancelled order states (LB-CZ-VAT-45-1), per invoice language.
-    'orders' => ['cancelled_statuses' => [], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled']],
+    'orders' => ['cancelled_statuses' => [9], 'commerce_source' => null, 'cancel_reason' => ['en' => 'Order cancelled']],
 
     'subjects' => [
         'mode' => 'per_customer',           // per_customer|catch_all

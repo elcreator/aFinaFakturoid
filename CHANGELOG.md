@@ -5,6 +5,11 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `orders.cancelled_statuses` defaults to `[9]` (sCommerce's cancelled order), so an order that is cancelled cancels or corrects its unpaid invoice and proforma without any setting. A list you set wins, and an explicit `[]` still means none. Upgrade: a site whose published config holds `'cancelled_statuses' => []` keeps cancellations off until it removes that line or lists `9`.
+- A cancellation reads the order afresh right before each write and leaves a restored or deleted order alone (receipt `order_not_cancelled`), and a payment of the order that is pending, partly captured, unknown or captured but not yet on the document stops it with `CANCEL_WITH_PAYMENTS`.
+
 ### Added
 
 - The capture pass receipt lists `skipped_closed`: the reviews it meant to close that the operator had already closed while the pass waited for the lock.
