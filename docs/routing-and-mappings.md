@@ -30,7 +30,7 @@ What Fakturoid tells aFina about an order, from local data only:
 |---|---|
 | yes | A connection takes the order, also one that is paused or needs a new connect (the order then waits for it), and when several connections fit |
 | no | `routing.rules` leave no connection for it, or `orders.commerce_source` names another shop on every connection that fits |
-| unclear | A malformed `routing.rules`, a rule or an earlier pin that names a missing or disabled connection, or a rule on a field the order does not have (a billing country, for example) |
+| unclear | A malformed `routing.rules`, a rule or an earlier pin that names a missing or disabled connection, or a rule on a field the order does not have (a billing country, for example) when that rule would change the answer, also when a later rule or the connection no rule names fits |
 
 Fakturoid has no legal duty of its own to issue, so it never claims an order ahead of the rules. It counts as having
 documents of an order while there is an invoice, proforma or tax document that is not cancelled or deleted, or a creation
@@ -55,7 +55,8 @@ to a `live` connection and the other way round.
 - A rule with an empty `match` takes every order. A malformed rule (an unknown match field such as `curency`, no
   `connection`, a value that is not text) holds every order back (`ROUTING_RULES_INVALID`) until it is fixed; it is
   never skipped, as that could send orders to another account.
-- Orders no rule matches go to the one connection no rule names.
+- Orders no rule matches go to the one connection no rule names. A rule on a field the order does not have does not
+  match it.
 - A connection that cannot take orders right now (not connected yet, needs a new connect, paused) keeps its orders
   waiting (`ROUTING_NO_CONNECTION`); they are never sent to another account. Disabled connections do not count.
 - An order no connection takes waits with the same code only when it is Fakturoid's; another service's is skipped. After a

@@ -24,13 +24,15 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Routing\RouteFit;
 use Elcreator\aFinaFakturoid\Routing\Router;
 
 /**
  * Fakturoid among the shop's invoicing services. Local data only: aFina asks it inside other packages' claims too.
  *
  * - accepts(): `no` when the package's own settings keep such an order out of every connection (`routing.rules`,
- *   `orders.commerce_source`); `unclear` when a setting, a missing connection or a gap in the order leaves that open;
+ *   `orders.commerce_source`); `unclear` when a setting, a missing connection or a gap in the order leaves that open
+ *   (a rule the order may match counts only when it would change the answer);
  *   else `yes`, also for an order whose connection is not usable now or that fits several (its delivery says so).
  *   Fakturoid has no legal duty to issue, so it never answers `required` or `mayBeRequired`.
  * - holds(): an invoice, proforma or tax document of the order that is not cancelled or deleted, or a creation that
@@ -69,7 +71,19 @@ final class FakturoidIssuer implements DocumentIssuer
     public function accepts(OrderSnapshot $order): IssuerAnswer
     {
         $fit = $this->router->fit($order);
+        $answer = $this->answer($fit, $order);
 
+        foreach ($fit->open as $open) {
+            if ($this->answer($open, $order)->answer !== $answer->answer) {
+                return IssuerAnswer::unclear($open->reason);
+            }
+        }
+
+        return $answer;
+    }
+
+    private function answer(RouteFit $fit, OrderSnapshot $order): IssuerAnswer
+    {
         return match (true) {
             $fit->unclear => IssuerAnswer::unclear($fit->reason),
             $fit->connections === [] => IssuerAnswer::no($fit->reason),

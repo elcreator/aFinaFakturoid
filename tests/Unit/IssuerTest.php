@@ -56,6 +56,12 @@ beforeEach(function () {
     $this->types = fn (string $type) => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === $type));
     $this->identity = fn (string $id = '1001') => new OrderIdentity('live', 'shop', $id);
     $this->owner = fn (string $id = '1001') => $this->s['issuers']->assignment(($this->identity)($id))?->provider;
+    // The connection serves another shop than the orders' one.
+    $this->elsewhere = function (string $id): void {
+        $c = $this->s['repo']->get($id);
+        $this->s['repo']->upsert(new \Elcreator\aFina\Connections\ConnectionChange('fakturoid', 'invoicing', $c->environment(), $c->accountKey(), $c->status(),
+            $c->config() + ['overrides' => ['orders' => ['commerce_source' => 'shop-b']]], $c->configRevision()));
+    };
     // The order is the other service's: it asked first.
     $this->foreign = function (array $o = []) {
         ($this->rules)('zoho', 'fakturoid');
@@ -153,6 +159,49 @@ it('answers yes, no or unclear from its routing alone, and never claims a legal 
     'a malformed rule' => [['routing' => ['rules' => [['match' => ['contry' => 'CZ'], 'connection' => FakeFakturoid::ACCOUNT]]]], [], IssuerAnswer::UNCLEAR, 'contry'],
     'an order of another shop' => [['orders' => ['commerce_source' => 'shop-b']], [], IssuerAnswer::NO, 'commerce_source'],
 ]);
+
+it('is unclear when an earlier rule on something the order does not say would change the answer', function (array $rules, string $elsewhere, string $answer, string $reason) {
+    ($this->setUp)(['routing' => ['rules' => array_map(static fn (array $rule) => ['match' => $rule[0], 'connection' => $rule[1]], $rules)]]);
+    $accounts = [FakeFakturoid::ACCOUNT => $this->s['connection'], FakeFakturoid::SK_ACCOUNT => fakturoidConnection($this->s, ['account_slug' => FakeFakturoid::SK_ACCOUNT])];
+
+    if ($elsewhere !== '') {
+        ($this->elsewhere)($accounts[$elsewhere]->id());
+    }
+
+    $got = $this->s['fakturoidIssuer']->accepts(($this->order)(['billing' => null, 'lang' => null]));
+
+    expect($got->answer)->toBe($answer)->and($got->reason)->toContain($reason);
+})->with([
+    'the fallback is for another shop' => [[[['country' => 'SK'], FakeFakturoid::SK_ACCOUNT]], FakeFakturoid::ACCOUNT, IssuerAnswer::UNCLEAR, 'routing rule 0 depends'],
+    'a later rule is for another shop' => [[[['country' => 'SK'], FakeFakturoid::SK_ACCOUNT], [['currency' => 'CZK'], FakeFakturoid::ACCOUNT]], FakeFakturoid::ACCOUNT, IssuerAnswer::UNCLEAR, 'routing rule 0 depends'],
+    'the earlier rule is for another shop' => [[[['lang' => 'sk'], FakeFakturoid::SK_ACCOUNT]], FakeFakturoid::SK_ACCOUNT, IssuerAnswer::UNCLEAR, 'routing rule 0 depends'],
+    'the earlier rule names a missing connection' => [[[['lang' => 'sk'], 'gone-shop']], '', IssuerAnswer::UNCLEAR, 'routing rule 0 depends'],
+    'Fakturoid takes it either way' => [[[['country' => 'SK'], FakeFakturoid::SK_ACCOUNT]], '', IssuerAnswer::YES, ''],
+    'the rule that may take it is for another shop and no other does' => [[[['country' => 'SK'], FakeFakturoid::SK_ACCOUNT], [['currency' => 'EUR'], FakeFakturoid::ACCOUNT]], FakeFakturoid::SK_ACCOUNT, IssuerAnswer::NO, 'no routing rule'],
+    'only a later rule depends on it' => [[[['currency' => 'CZK'], FakeFakturoid::ACCOUNT], [['country' => 'SK'], FakeFakturoid::SK_ACCOUNT]], FakeFakturoid::ACCOUNT, IssuerAnswer::NO, 'commerce_source'],
+    'another field rules the earlier rule out' => [[[['country' => 'SK', 'currency' => 'EUR'], FakeFakturoid::SK_ACCOUNT]], FakeFakturoid::ACCOUNT, IssuerAnswer::NO, 'commerce_source'],
+]);
+
+it('still issues through the fallback for an order without the field of an earlier rule when it is the only service', function () {
+    ($this->setUp)(['routing' => ['rules' => [['match' => ['lang' => 'sk'], 'connection' => 'gone-shop']]]], second: false);
+    ($this->order)(['lang' => null]);
+
+    expect($this->s['fakturoidIssuer']->accepts(($this->order)(['lang' => null]))->answer)->toBe(IssuerAnswer::UNCLEAR)
+        ->and(($this->pay)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->types)('invoice'))->toHaveCount(1);
+});
+
+it('asks a person instead of giving the order to the next service while an earlier rule may take it', function () {
+    ($this->setUp)(['routing' => ['rules' => [['match' => ['lang' => 'sk'], 'connection' => FakeFakturoid::SK_ACCOUNT]]]]);
+    fakturoidConnection($this->s, ['account_slug' => FakeFakturoid::SK_ACCOUNT]);
+    ($this->elsewhere)($this->id);
+
+    $undecided = $this->s['issuers']->preview(($this->order)(['lang' => null]), 'fakturoid');
+    $czech = $this->s['issuers']->preview(($this->order)(['lang' => 'cs']), 'fakturoid');
+
+    expect([$undecided->isMine(), $undecided->code])->toBe([false, 'ISSUER_UNCLEAR'])
+        ->and([$czech->isMine(), $czech->owner])->toBe([false, 'zoho']);
+});
 
 it('answers yes for several connections without a rule, and unclear for an order given to a disabled one', function () {
     $order = ($this->order)();

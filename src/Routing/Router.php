@@ -31,6 +31,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   it: falling through to the next rule would invoice it from another legal entity.
  * - Without a matching rule, the connections no rule targets are the candidates: one takes it, none parks it
  *   (ROUTING_NO_CONNECTION), several are ROUTING_AMBIGUOUS.
+ * - A rule on something the order does not say does not match it here. fit() reports such a rule, because aFina must not
+ *   give the order to another service on that ground.
  * - pin() stores the decision once a document is issued; from then on route() answers it whatever the rules say.
  *
  * route() reads only: no Fakturoid request, no write.
@@ -82,7 +84,8 @@ final class Router
 
     /**
      * The connections the pin or the rules leave for the order, whatever state they are in: what aFina asks before it
-     * gives the order to a service. Unlike route() it tells "never" from "not now" and throws nothing for an order.
+     * gives the order to a service. Unlike route() it tells "never" from "not now", names the rules a gap in the order
+     * leaves open, and throws nothing for an order.
      */
     public function fit(OrderSnapshot $order): RouteFit
     {
@@ -96,34 +99,25 @@ final class Router
         }
 
         try {
-            [$index, $target, $candidates, , $name] = $this->pick($order);
-
-            if ($index !== null) {
-                return $target === null ? new RouteFit([], true, "routing rule {$index} names the connection {$name}, which is missing or disabled") : new RouteFit([$target]);
-            }
-
-            if ($candidates !== []) {
-                return new RouteFit($candidates);
-            }
-
-            foreach ($this->rules() as $index => $rule) {
-                if (self::matches($rule['match'], $order, true)) {
-                    return new RouteFit([], true, "routing rule {$index} depends on something the order does not say (" . implode(', ', array_keys($rule['match'])) . ')');
-                }
-            }
+            [$index, $target, $candidates, , $name, $open] = $this->pick($order);
         } catch (WaitingFor $e) {
             return new RouteFit([], true, $e->getMessage());
         }
 
-        return new RouteFit([], false, 'no routing rule of Fakturoid takes such orders');
+        return match (true) {
+            $index !== null && $target === null => new RouteFit([], true, "routing rule {$index} names the connection {$name}, which is missing or disabled", $open),
+            $index !== null => new RouteFit([$target], open: $open),
+            $candidates !== [] => new RouteFit($candidates, open: $open),
+            default => new RouteFit([], false, 'no routing rule of Fakturoid takes such orders', $open),
+        };
     }
 
     /**
      * What the rules say of an order without a pin.
      *
-     * @return array{0: ?int, 1: ?Connection, 2: list<Connection>, 3: bool, 4: string} the matching rule and its connection
+     * @return array{0: ?int, 1: ?Connection, 2: list<Connection>, 3: bool, 4: string, 5: list<RouteFit>} the matching rule and its connection
      *     (null: not in the environment, or disabled), else the connections no rule targets; whether there are rules;
-     *     the name the matching rule gives
+     *     the name the matching rule gives; the earlier rules that may match, as the order does not say (RouteFit::$open)
      * @throws WaitingFor ROUTING_RULES_INVALID
      */
     private function pick(OrderSnapshot $order): array
@@ -134,6 +128,7 @@ final class Router
         ));
         $rules = $this->rules();
         $targeted = [];
+        $open = [];
 
         foreach ($rules as $index => $rule) {
             $target = self::target($universe, $rule['connection']);
@@ -143,11 +138,16 @@ final class Router
             }
 
             if (self::matches($rule['match'], $order)) {
-                return [$index, $target, [], true, $rule['connection']];
+                return [$index, $target, [], true, $rule['connection'], $open];
+            }
+
+            if (self::matches($rule['match'], $order, true)) {
+                $open[] = new RouteFit($target === null ? [] : [$target], $target === null,
+                    "routing rule {$index} depends on something the order does not say (" . implode(', ', array_keys($rule['match'])) . ')');
             }
         }
 
-        return [null, null, array_values(array_filter($universe, static fn (Connection $c) => !isset($targeted[$c->id()]))), $rules !== [], ''];
+        return [null, null, array_values(array_filter($universe, static fn (Connection $c) => !isset($targeted[$c->id()]))), $rules !== [], '', $open];
     }
 
     /**
