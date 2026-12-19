@@ -633,7 +633,7 @@ it('lets a payment that would make Fakturoid issue the final invoice wait for th
 // ---- Two packages in one shop -----------------------------------------------------------------------------------
 
 it('gives one shop with two packages one invoice per order, and issues an order given to it later', function () {
-    $this->s['issuerRules']['rules'] = ['live' => [['match' => ['country' => 'CZ'], 'provider' => 'fakturoid'], ['provider' => 'zoho']]];
+    $this->s['issuerRules']['rules'] = ['live' => [['match' => ['country' => 'CZ'], 'provider' => 'fakturoid'], ['match' => ['country' => 'DE'], 'provider' => 'zoho']]];
     $config = Container::getInstance()['config'];
     (new Consumers($this->s['settings'], fn () => $this->s['delivery']))->register($this->s['subscriptions'], $config, $this->s['connections']->all());
     $this->s['subscriptions']->register(new FakturoidOtherSubscriber($this->s, $this->zoho), '', 'live');
@@ -645,7 +645,7 @@ it('gives one shop with two packages one invoice per order, and issues an order 
         'ch_' . $order, 'live', [new PaymentAllocation('shop', $order, 12100)], [], 'card', 'fact-' . $order, [], false, ['captured_at' => '2026-12-08T09:30:00.000Z']));
     ($this->order)();
     ($this->order)(['localId' => '1002', 'billing' => fakturoidAddress(['country' => 'DE'])]);
-    ($this->order)(['localId' => '1003', 'billing' => null]);
+    ($this->order)(['localId' => '1003', 'billing' => fakturoidAddress(['country' => 'AT'])]);
 
     $pay('1001', '0192a4f0-7c1e-7d3a-9b1e-0000000000a1');
     $pay('1002', '0192a4f0-7c1e-7d3a-9b1e-0000000000a2');
@@ -654,8 +654,8 @@ it('gives one shop with two packages one invoice per order, and issues an order 
     $custom = fn () => array_column(($this->types)('invoice'), 'custom_id');
     $first = [$custom(), $this->zoho->issued, DB::table('afina_deliveries')->orderBy('status')->pluck('status')->countBy()->all()];
 
-    // The operator gives the order without a country to Fakturoid, and takes 1002 over after the other service's draft is gone.
-    $this->s['issuers']->assign(($this->identity)('1003'), 'fakturoid', 'manager:1', 'a Czech buyer');
+    // The operator gives the order no rule matches to Fakturoid, and takes 1002 over after the other service's draft is gone.
+    $this->s['issuers']->assign(($this->identity)('1003'), 'fakturoid', 'manager:1', 'our buyer');
     $this->zoho->holdings = [];
     fakturoidTravel($this->fake, 1200);
     $this->s['issuers']->assign(($this->identity)('1002'), 'fakturoid', 'manager:1', 'moved');
