@@ -464,15 +464,20 @@ final class SubjectResolver
             $refused => ['data_hash' => $known],
             default => [],
         };
-        $release = $inFlight ? [] : ['claimed_until' => null, 'claim_token' => null];
+        $release = ['claimed_until' => null, 'claim_token' => null, 'updated_at' => Carbon::now()];
         $sent = fn () => DB::table(self::SENT)->where(self::sentKey($connection, $subjectId));
 
-        if ($sent()->where('claim_token', $token)->where('pending_hash', $hash)->update($values + $release + ['updated_at' => Carbon::now()]) > 0) {
+        // Read, not a touching update: MySQL counts changed rows, so one within the same second would report none.
+        if ($inFlight && $sent()->where('claim_token', $token)->exists()) {
+            return;
+        }
+
+        if ($sent()->where('claim_token', $token)->where('pending_hash', $hash)->update($values + $release) > 0) {
             return;
         }
 
         // This claim was voided (below) while it still holds the contact: its send confirms nothing.
-        if ($sent()->where('claim_token', $token)->update($release + ['updated_at' => Carbon::now()]) > 0) {
+        if ($sent()->where('claim_token', $token)->update($release) > 0) {
             return;
         }
 

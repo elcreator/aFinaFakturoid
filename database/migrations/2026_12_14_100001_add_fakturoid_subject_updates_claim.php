@@ -12,27 +12,33 @@ use Illuminate\Support\Facades\Schema;
  * a retry reuses the sequence and the hash. An empty `data_hash` means the contact's data is not known.
  */
 return new class () extends Migration {
+    private const COLUMNS = ['pending_hash', 'claimed_until', 'claim_token'];
+
     public function up(): void
     {
-        if (Schema::hasColumn('fakturoid_subject_updates', 'pending_hash')) {
+        $missing = array_diff(self::COLUMNS, Schema::getColumnListing('fakturoid_subject_updates'));
+
+        if ($missing === []) {
             return;
         }
 
-        Schema::table('fakturoid_subject_updates', function (Blueprint $table) {
-            $table->string('pending_hash', 32)->nullable();
-            $table->timestamp('claimed_until')->nullable();
-            $table->string('claim_token', 32)->nullable();
+        Schema::table('fakturoid_subject_updates', function (Blueprint $table) use ($missing) {
+            foreach ($missing as $column) {
+                ($column === 'claimed_until' ? $table->timestamp($column) : $table->string($column, 32))->nullable();
+            }
         });
     }
 
     public function down(): void
     {
-        if (!Schema::hasColumn('fakturoid_subject_updates', 'pending_hash')) {
+        $present = array_values(array_intersect(self::COLUMNS, Schema::getColumnListing('fakturoid_subject_updates')));
+
+        if ($present === []) {
             return;
         }
 
-        Schema::table('fakturoid_subject_updates', function (Blueprint $table) {
-            $table->dropColumn(['pending_hash', 'claimed_until', 'claim_token']);
+        Schema::table('fakturoid_subject_updates', function (Blueprint $table) use ($present) {
+            $table->dropColumn($present);
         });
     }
 };
