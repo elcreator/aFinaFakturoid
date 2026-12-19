@@ -247,7 +247,13 @@ final class CaptureRecorder
                 }
             }
 
-            $this->reviews->resolveAll($closes, 'afinafakturoid');
+            // Reviews the operator closed while the pass waited for the lock are not closed here: the pass reports them.
+            $skipped = array_values(array_diff(array_keys($closes), $this->reviews->resolveAll($closes, 'afinafakturoid')));
+            sort($skipped);
+
+            if ($skipped !== []) {
+                $receipt['skipped_closed'] = $skipped;
+            }
 
             if ($wake) {
                 Parking::wakeKey($db, Subject::of(self::orderSubject($target))->key(), Carbon::now());

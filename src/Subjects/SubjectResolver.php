@@ -11,6 +11,7 @@ use Elcreator\aFina\Operations\OperationClass;
 use Elcreator\aFina\Operations\OperationContext;
 use Elcreator\aFina\Operations\OperationNotSentException;
 use Elcreator\aFina\Operations\OperationRequest;
+use Elcreator\aFina\Operations\OperationResult;
 use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
@@ -29,7 +30,9 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Mappings\FakturoidMappings;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\CustomIds;
+use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -55,6 +58,7 @@ final class SubjectResolver
 
     private const MAX = CustomIds::MAX;
     private const SENT = 'fakturoid_subject_updates';
+    private const LOCK = 'afinafakturoid:subject-update:';
 
     /** Optional contact fields a patch clears with null; name, country and the technical settings always have a value. */
     private const CLEARABLE = ['full_name', 'email', 'phone', 'street', 'city', 'zip', 'registration_no', 'vat_no', 'local_vat_no'];
@@ -334,12 +338,18 @@ final class SubjectResolver
     }
 
     /**
-     * `subject.update` (spec �7.3, `subjects.update = on_change`): patches the linked contact with the buyer's data of
-     * this order when it differs from what was last sent to that contact (`fakturoid_subject_updates`), so data that
-     * goes back to an earlier version (A, B, A) is sent again. The operation key carries the next send's number and
-     * the data hash: a retry of one send reuses its key, a later send never does. The sent hash is recorded only
-     * once the update is known applied. Best effort: the document carries the buyer's data itself (`client_*`), so a
-     * refused or lost update never stops an invoice, and the next order sends it again.
+     * `subject.update` (spec §7.3, `subjects.update = on_change`): patches the linked contact with the buyer's data of
+     * this order when it differs from what the contact is known to hold (`fakturoid_subject_updates`), so data that
+     * goes back to an earlier version (A, B, A) is sent again. The operation key carries the send's number and the
+     * data hash: a retry of one send reuses its key, a later send never does.
+     *
+     * One order at a time patches a contact: the send is claimed under the contact's named lock (with its number) and
+     * holds the contact until it settles, or for the HTTP timeout plus the margin after a crash or while another
+     * order's call still runs the same operation. The runner works
+     * outside transactions, so an order that finds the contact claimed sends nothing. While a send is in flight, or
+     * when its answer was lost, the contact's data counts as unknown and the next order sends its own. Best effort:
+     * the document carries the buyer's data itself (`client_*`), so a skipped, refused or lost update never stops an
+     * invoice, and the next order sends it again.
      */
     private function update(Connection $connection, OrderSnapshot $order, FakturoidClient $client, int $subjectId, string $customId): void
     {
@@ -353,13 +363,13 @@ final class SubjectResolver
 
         ksort($body);
         $hash = substr(hash('sha256', json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: ''), 0, 32);
-        $sent = $this->sent($connection, $subjectId);
 
-        if ($sent !== null && $sent->data_hash === $hash) {
+        if (($claim = $this->claim($connection, $subjectId, $hash)) === null) {
             return;
         }
 
-        $sequence = ($sent === null ? 0 : (int) $sent->sequence) + 1;
+        [$sequence, $known, $token] = $claim;
+        $result = null;
 
         try {
             $result = $this->runner->run(
@@ -395,27 +405,93 @@ final class SubjectResolver
                 static fn (OperationContext $context): Recovery => Recovery::absent(),
             );
         } catch (FakturoidException) {
-            return; // Left for the next order; see above.
-        }
-
-        if ($result->succeeded()) {
-            $this->recordSent($connection, $subjectId, $hash, $sequence);
+            // Left for the next order; see above.
+        } finally {
+            $this->settle($connection, $subjectId, $hash, $token, $known, $result);
         }
     }
 
     private function sent(Connection $connection, int $subjectId): ?object
     {
-        return DB::table(self::SENT)->where(['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'subject_id' => $subjectId])->first();
+        return DB::table(self::SENT)->where(self::sentKey($connection, $subjectId))->first();
     }
 
-    /** Never moves the record back: a slower earlier send finishing late does not overwrite a later one. */
-    private function recordSent(Connection $connection, int $subjectId, string $hash, int $sequence): void
+    /**
+     * Claims the contact for one send, under its named lock: null when the contact already holds the data or another
+     * order's send holds the contact. The same data as a send not known applied reuses that send's number (its key),
+     * so only the token tells the two claims apart.
+     *
+     * @return array{int, string, string}|null the send's number, the data hash known before it ('' when unknown) and the claim's token
+     */
+    private function claim(Connection $connection, int $subjectId, string $hash): ?array
     {
-        $key = ['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'subject_id' => $subjectId];
-        $row = ['data_hash' => $hash, 'sequence' => $sequence, 'updated_at' => Carbon::now()];
+        $now = $this->clock->now()->setTimezone(new \DateTimeZone('UTC'));
+        $margin = (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+        $key = self::sentKey($connection, $subjectId);
 
-        DB::table(self::SENT)->insertOrIgnore($key + $row);
-        DB::table(self::SENT)->where($key)->where('sequence', '<', $sequence)->update($row);
+        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $subjectId, $hash, $now, $margin, $key): ?array {
+            Locks::hold($db, self::LOCK . $connection->id() . ':' . $connection->environment() . ':' . $subjectId);
+            $row = $db->table(self::SENT)->where($key)->first();
+
+            if ($row !== null && ($row->data_hash === $hash || ($row->claimed_until !== null && (string) $row->claimed_until > $now->format('Y-m-d H:i:s')))) {
+                return null;
+            }
+
+            $sequence = $row === null ? 1 : (int) $row->sequence + ($row->pending_hash === $hash ? 0 : 1);
+            $token = bin2hex(random_bytes(16));
+            $values = ['data_hash' => '', 'pending_hash' => $hash, 'claim_token' => $token, 'sequence' => $sequence,
+                'claimed_until' => $now->modify('+' . $margin . ' seconds')->format('Y-m-d H:i:s'), 'updated_at' => Carbon::now()];
+            $row === null ? $db->table(self::SENT)->insert($key + $values) : $db->table(self::SENT)->where($key)->update($values);
+
+            return [$sequence, $row === null ? '' : (string) $row->data_hash, $token];
+        });
+    }
+
+    /**
+     * Releases the claim: applied, the contact holds the data; not sent, it holds what it held before; otherwise
+     * (lost answer, crash) its data stays unknown. A send not known applied keeps its hash for key reuse.
+     *
+     * When another call may still be sending under the same operation key, the claim is not released but runs out:
+     * that patch is in flight and no other data may be sent beside it.
+     */
+    private function settle(Connection $connection, int $subjectId, string $hash, string $token, string $known, ?OperationResult $result): void
+    {
+        $state = $result?->state;
+        $refused = in_array($state, [OperationState::PENDING, OperationState::FAILED, OperationState::CANCELLED], true);
+        $inFlight = $result === null || $state === OperationState::RUNNING || ($state === OperationState::UNKNOWN && !$result->executed);
+        $values = match (true) {
+            $state === OperationState::SUCCEEDED => ['data_hash' => $hash, 'pending_hash' => null],
+            $refused => ['data_hash' => $known],
+            default => [],
+        };
+        $release = ['claimed_until' => null, 'claim_token' => null, 'updated_at' => Carbon::now()];
+        $sent = fn () => DB::table(self::SENT)->where(self::sentKey($connection, $subjectId));
+
+        // Read, not a touching update: MySQL counts changed rows, so one within the same second would report none.
+        if ($inFlight && $sent()->where('claim_token', $token)->exists()) {
+            return;
+        }
+
+        if ($sent()->where('claim_token', $token)->where('pending_hash', $hash)->update($values + $release) > 0) {
+            return;
+        }
+
+        // This claim was voided (below) while it still holds the contact: its send confirms nothing.
+        if ($sent()->where('claim_token', $token)->update($release) > 0) {
+            return;
+        }
+
+        // The claim ran out and another order took the contact. This patch may have landed after the other one: the
+        // data is unknown, and the other send must not confirm it. The other order's claim stays its own.
+        if (!$refused) {
+            $sent()->update(['data_hash' => '', 'pending_hash' => null, 'updated_at' => Carbon::now()]);
+        }
+    }
+
+    /** @return array{connection_id: string, environment: string, subject_id: int} */
+    private static function sentKey(Connection $connection, int $subjectId): array
+    {
+        return ['connection_id' => $connection->id(), 'environment' => $connection->environment(), 'subject_id' => $subjectId];
     }
 
     /** Absent only when the search is empty and the last send is older than the HTTP timeout plus the margin (§18.2). */
