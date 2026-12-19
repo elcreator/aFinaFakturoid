@@ -91,7 +91,7 @@ it('refuses plain http on a live connection and a missing site URL', function ()
 it('warns that localhost is not reachable but installs on a test connection', function () {
     expect(Webhooks::url($this->connection, 'https://shop.example/base/'))->toBe('https://shop.example/base/afina/webhooks/' . $this->connection->publicId());
 
-    $test = $this->s['manager']->create('fakturoid', '', 'test', 'demo-shop-test', ['account_slug' => 'demo-shop', 'contact_email' => FAKTUROID_TEST_CONTACT], fakturoidSecrets())->connection;
+    $test = $this->s['manager']->create('fakturoid', '', 'test', 'demo-shop', ['account_slug' => 'demo-shop', 'contact_email' => FAKTUROID_TEST_CONTACT], fakturoidSecrets())->connection;
 
     expect(Webhooks::url($test, 'http://localhost:8080'))->toBe('http://localhost:8080/afina/webhooks/' . $test->publicId());
 });
