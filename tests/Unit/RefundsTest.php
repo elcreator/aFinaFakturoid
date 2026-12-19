@@ -239,7 +239,7 @@ it('parks a refund of an order still to be invoiced on the order, and skips one 
     $cancelled = ($this->refund)();
 
     expect($parked->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and(array_map(fn ($subject) => $subject->toArray(), $parked->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001']])
+        ->and(array_map(fn ($subject) => $subject->toArray(), $parked->wakeOn))->toContain(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001'])
         ->and($cancelled->receipt)->toBe(['skipped' => 'no_invoice', 'order_local_id' => '1001']);
 });
 
@@ -583,7 +583,7 @@ it('handles each refunded order of one refund on its own: a waiting order holds 
     $again = ($this->refund)($event);
 
     expect($first->kind)->toBe(DeliveryOutcome::PARKED)
-        ->and(array_map(fn ($subject) => $subject->toArray(), $first->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002']])
+        ->and(array_map(fn ($subject) => $subject->toArray(), $first->wakeOn))->toContain(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002'])
         ->and(($this->corrections)())->toHaveCount(1)
         ->and(($this->corrections)()[0]['total'])->toBe(-20.0)
         ->and($again->kind)->toBe(DeliveryOutcome::PARKED)

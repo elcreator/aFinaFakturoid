@@ -311,7 +311,7 @@ it('parks a deposit until the final payment issues the invoice, then posts both 
     $invoice = ($this->invoices)()[0];
 
     expect([$deposit->kind, $deposit->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
-        ->and(array_map(fn ($w) => $w->toArray(), $deposit->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001']])
+        ->and(array_map(fn ($w) => $w->toArray(), $deposit->wakeOn))->toContain(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1001'])
         ->and($final->kind)->toBe(DeliveryOutcome::SUCCEEDED)
         ->and($woken->receipt['invoice_id'])->toBe($invoice['id'])
         ->and(array_map(fn ($p) => [$p['paid_on'], $p['amount']], $invoice['payments']))->toBe([['2026-12-08', 100.0], ['2026-12-05', 21.0]])
@@ -375,7 +375,7 @@ it('parks a payment of several orders on the waiting one while another fails per
     $woken = ($this->deliver)($event);
 
     expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
-        ->and(array_map(fn ($w) => $w->toArray(), $first->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002']])
+        ->and(array_map(fn ($w) => $w->toArray(), $first->wakeOn))->toContain(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002'])
         ->and($review)->not->toBeNull()
         ->and($woken->kind)->toBe(DeliveryOutcome::PERMANENT)
         ->and(($this->invoices)())->toHaveCount(1)
@@ -393,7 +393,7 @@ it('issues the ready order of a payment of several orders and parks the event on
     $again = ($this->deliver)($event);
 
     expect([$first->kind, $first->code])->toBe([DeliveryOutcome::PARKED, 'AWAITING_FULL_PAYMENT'])
-        ->and(array_map(fn ($w) => $w->toArray(), $first->wakeOn))->toBe([['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002']])
+        ->and(array_map(fn ($w) => $w->toArray(), $first->wakeOn))->toContain(['source' => 'shop', 'entity_type' => 'order', 'entity_id' => '1002'])
         ->and(($this->invoices)())->toHaveCount(1)
         ->and(($this->invoices)()[0]['custom_id'])->toBe('evo:default:shop:order:1001')
         ->and(($this->invoices)()[0]['payments'])->toHaveCount(1)

@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Advances;
 
+use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionException;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -23,6 +24,8 @@ use Elcreator\aFina\Operations\RecoveryStrategy;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\NotFound;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
+use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
 use Elcreator\aFinaFakturoid\Exceptions\ValidationFailed;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
@@ -30,8 +33,11 @@ use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Inbound\DocumentSync;
 use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
+use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
 use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
+use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
@@ -47,7 +53,8 @@ use Illuminate\Support\Facades\DB;
  * `POST invoices/{proforma}/payments/{payment}/create_tax_document.json`.
  *
  * Only for a row awaiting its document whose money is in the shop (the package's own payment, or a captured bank
- * payment), never while the proforma's hold is open. The operation `taxdoc.create` reads the proforma right before
+ * payment), never while the proforma's hold is open, and only for an order aFina gives to Fakturoid (OrderClaims): an
+ * undecided one is tried again by the hourly pass. The operation `taxdoc.create` reads the proforma right before
  * the POST: a payment that has its tax document already (Fakturoid may issue it itself) is taken as it is, a payment
  * gone is nothing. Fakturoid has no custom_id for it, so recovery reads `payments[].tax_document_id` again (absent only
  * after the send window). 422 is read back too; still without a document it is the review ADVANCE_DOCUMENT_REFUSED.
@@ -76,6 +83,8 @@ final class TaxDocumentJob implements JobHandlerInterface
         private readonly InboundQueue $inbound,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly OrderClaims $claims = new OrderClaims(),
+        private readonly ?OrderReader $orders = null,
     ) {
     }
 
@@ -89,7 +98,12 @@ final class TaxDocumentJob implements JobHandlerInterface
 
     public static function operationKey(Connection $connection, int $proformaId, int $paymentId): string
     {
-        return InvoiceIssuer::key("afinafakturoid/{$connection->id()}/taxdoc.create/{$proformaId}/{$paymentId}");
+        return self::operationKeyOf($connection->id(), $proformaId, $paymentId);
+    }
+
+    public static function operationKeyOf(string $connectionId, int $proformaId, int $paymentId): string
+    {
+        return InvoiceIssuer::key("afinafakturoid/{$connectionId}/taxdoc.create/{$proformaId}/{$paymentId}");
     }
 
     public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
@@ -138,6 +152,7 @@ final class TaxDocumentJob implements JobHandlerInterface
         }
 
         try {
+            $this->claims->claim($this->order($connection, $target, (string) $row->currency), $connection);
             $client = $this->clients->forConnection($connection);
             $documentId = $this->create($connection, $client, $proformaId, $paymentId);
 
@@ -147,6 +162,9 @@ final class TaxDocumentJob implements JobHandlerInterface
 
                 return $skip('deadline_passed');
             }
+        } catch (NotOurOrder $e) {
+            return $e->undecided() ? JobOutcome::succeeded(['payment_id' => $paymentId, 'waiting' => $e->errorCode])
+                : JobOutcome::succeeded((array) $e->decision->outcome()?->receipt + ['payment_id' => $paymentId]);
         } catch (NotFound) {
             return $skip('gone');
         } catch (RateLimited $e) {
@@ -175,6 +193,19 @@ final class TaxDocumentJob implements JobHandlerInterface
         $this->inbound->enqueue($connection, $proformaId);
 
         return JobOutcome::succeeded(['payment_id' => $paymentId, 'tax_document_id' => $documentId]);
+    }
+
+    /** The order as the shop has it, or only its identity when the shop no longer gives it. */
+    private function order(Connection $connection, InboundTarget $target, string $currency): OrderSnapshot
+    {
+        try {
+            $order = $this->orders?->snapshot($target->orderLocalId);
+        } catch (OrderRefused) {
+            $order = null;
+        }
+
+        return $order !== null && $order->source === $target->orderSource && $order->environment === $connection->environment() ? $order
+            : OrderClaims::standIn($connection, $target->orderSource, $target->orderLocalId, $currency);
     }
 
     /**

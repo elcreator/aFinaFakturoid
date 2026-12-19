@@ -10,6 +10,7 @@ use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\NotConnected;
+use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\RateLimited;
@@ -27,6 +28,7 @@ use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
  *   ServiceUnavailableException. One bad answer never pauses the consumer;
  * - InDoubt: a retry; the next attempt goes through the OperationRunner, which looks the document up first;
  * - WaitingFor: a park until one of its subjects has news (or the kernel's recheck, or `wakeParked`), with its remedy;
+ * - NotOurOrder: aFina's own outcome, skipped for another service's order and a park for an undecided one;
  * - everything else (validation, policy, not found, client and configuration errors): permanent with a remedy.
  */
 final class OutcomeMapper
@@ -38,6 +40,10 @@ final class OutcomeMapper
     {
         if (!$error instanceof FakturoidException) {
             return DeliveryOutcome::retry(SecretMask::redact($error->getMessage()));
+        }
+
+        if ($error instanceof NotOurOrder && ($outcome = $error->decision->outcome()) !== null) {
+            return $outcome;
         }
 
         $reason = $error->deliveryReason();

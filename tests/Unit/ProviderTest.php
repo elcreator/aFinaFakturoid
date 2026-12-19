@@ -604,3 +604,32 @@ it('gives the cancellations aFina\'s order status history, and none on an aFina 
 
     expect($origin->verdict)->toBe($bound ? 'run' : 'ask');
 })->with(['bound' => [true], 'not bound' => [false]]);
+
+it('registers Fakturoid with aFina\'s document issuers while it is enabled, and works on an aFina without them', function (bool $enabled, bool $bound) {
+    fakturoidBoot();
+    $s = fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid::seeded());
+    $app = Container::getInstance();
+    $app['config']->set('cms.settings', ['aFinaFakturoid' => ['enabled' => $enabled]]);
+    $app->instance(\Elcreator\aFina\Documents\DocumentQueries::class, $s['queries']);
+    $registry = new \Elcreator\aFina\Documents\Issuers\IssuerRegistry();
+
+    if ($bound) {
+        $app->singleton(\Elcreator\aFina\Documents\Issuers\IssuerRegistry::class, static fn () => $registry);
+        $app->singleton(\Elcreator\aFina\Documents\Issuers\DocumentIssuers::class, static fn ($app) => new \Elcreator\aFina\Documents\Issuers\DocumentIssuers(
+            $app->make(\Elcreator\aFina\Documents\Issuers\IssuerRegistry::class), static fn () => [], $s['queries'], new \Elcreator\aFina\Delivery\DeliveryOperations(), new \Elcreator\aFina\Checkpoints\CheckpointRepository()));
+    }
+
+    (new aFinaFakturoidServiceProvider($app))->register();
+
+    if ($bound) {
+        $app->make(\Elcreator\aFina\Documents\Issuers\IssuerRegistry::class);
+    }
+
+    expect($registry->get('fakturoid') !== null)->toBe($enabled && $bound);
+
+    if ($enabled) {
+        $claims = $app->make(\Elcreator\aFinaFakturoid\Issuers\OrderClaims::class);
+        expect($claims->refusal(fakturoidOrder(), $s['connection']))->toBeNull()
+            ->and($claims->wakeOn(fakturoidOrder()))->toHaveCount($bound ? 1 : 0);
+    }
+})->with(['enabled' => [true, true], 'switched off' => [false, true], 'an older aFina' => [true, false]]);

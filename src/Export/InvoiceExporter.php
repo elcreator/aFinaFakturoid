@@ -19,6 +19,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceContext;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
+use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Items\LineItems;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
 use Elcreator\aFina\References\ReferenceException;
@@ -40,9 +41,11 @@ use Illuminate\Database\ConnectionInterface;
  * 4. a capture issues the invoice only under `on_payment`, when it is no deposit and the captures of other providers
  *    cover the order total; otherwise it parks on the order subject (AWAITING_INVOICE, AWAITING_FULL_PAYMENT) and is
  *    woken when the invoice's K44 document is recorded, then posted as its own payment;
- * 5. subject, line links, payload (InvoiceBuilder), `invoice.create` with adoption (InvoiceIssuer), the reference and
+ * 5. the order is claimed for Fakturoid in aFina (OrderClaims) once its trigger has fired, before anything is written:
+ *    another service's order ends with NotOurOrder, and an invoice sent earlier is then only looked up;
+ * 6. subject, line links, payload (InvoiceBuilder), `invoice.create` with adoption (InvoiceIssuer), the reference and
  *    the route pin;
- * 6. the K44 document and the PDF as issued, then the payment.
+ * 7. the K44 document and the PDF as issued, then the payment.
  */
 final class InvoiceExporter
 {
@@ -64,6 +67,7 @@ final class InvoiceExporter
         private readonly Clock $clock,
         private readonly \Closure $financePayments,
         ?IssueIntents $intents = null,
+        private readonly OrderClaims $claims = new OrderClaims(),
     ) {
         $this->intents = $intents ?? new IssueIntents();
     }
@@ -76,30 +80,46 @@ final class InvoiceExporter
      */
     public function export(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null, ?string $actor = null): array
     {
-        $route = $this->router->route($order);
         $invoice = $this->references->invoice($connection, $order);
-
-        if ($invoice !== null) {
-            $this->router->ensurePinned($connection, $order, $route, 'invoice');
-        } elseif (!$route->isFor($connection)) {
-            return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
-        }
-
-        if ($invoice === null && $this->proformaMayExist($connection, $order)) {
-            throw self::proformaOpen($order);
-        }
-
         $receipt = [];
 
-        if ($invoice === null) {
+        if ($invoice !== null) {
+            $this->router->pinDocument($connection, $order, 'invoice');
+        } else {
+            try {
+                $route = $this->router->route($order);
+            } catch (WaitingFor|OrderRefused $e) {
+                throw $this->unrouted($connection, $order, $capture, $actor, $e);
+            }
+
+            if (!$route->isFor($connection)) {
+                return ['skipped' => 'other_connection', 'connection_id' => $route->connectionId];
+            }
+
+            if ($this->proformaMayExist($connection, $order)) {
+                throw self::proformaOpen($order);
+            }
+
             if ($capture !== null) {
+                // An invoice sent earlier is looked up below, whoever issues for the order now.
+                if (!$this->intents->mayExist($connection->id(), $order->source, $order->localId, InvoiceIssuer::INVOICE)) {
+                    $this->claims->refuseForeign($order);
+                }
+
                 $this->mayIssue($connection, $order, $capture);
             }
 
-            // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
-            $this->router->ensurePinned($connection, $order, $route, 'invoice');
-            [$invoice, $drift] = $this->issue($connection, $order, $client, $trigger, $capture, $triggerAt, $actor);
-            $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
+            $refusal = $this->claims->refusal($order, $connection, $actor);
+
+            if ($refusal !== null) {
+                $invoice = $this->sentBefore($connection, $order, $client) ?? throw $refusal;
+                $this->router->pinDocument($connection, $order, 'invoice');
+            } else {
+                // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
+                $this->router->ensurePinned($connection, $order, $route, 'invoice');
+                [$invoice, $drift] = $this->issue($connection, $order, $client, $trigger, $capture, $triggerAt, $actor);
+                $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
+            }
         }
 
         $documentId = $this->references->documentId($connection, $order);
@@ -138,6 +158,38 @@ final class InvoiceExporter
         return $receipt;
     }
 
+    /**
+     * No connection of the package takes the order now. Whether that matters depends on whose order it is: another
+     * service's ends here, Fakturoid's waits for its connection, as it does when Fakturoid is the only service.
+     */
+    private function unrouted(Connection $connection, OrderSnapshot $order, ?Capture $capture, ?string $actor, FakturoidException $unrouted): FakturoidException
+    {
+        if ($capture !== null) {
+            $this->claims->refuseForeign($order);
+
+            try {
+                $this->mayIssue($connection, $order, $capture);
+            } catch (FakturoidException $e) {
+                return $this->claims->expected($order) === null ? $unrouted : $e;
+            }
+        }
+
+        return $this->claims->refusal($order, null, $actor) ?? $unrouted;
+    }
+
+    /** The invoice of a create whose answer was lost, looked up and never sent again; null when there is none. */
+    private function sentBefore(Connection $connection, OrderSnapshot $order, FakturoidClient $client): ?IssuedInvoice
+    {
+        $intent = $this->intents->find($connection->id(), InvoiceIssuer::invoiceKey($connection, $order));
+        $invoice = $intent?->mayExist() ? $this->issuer->find($connection, $order, $client, $intent) : null;
+
+        if ($invoice !== null) {
+            $this->references->attachInvoice($connection, $order, $invoice);
+        }
+
+        return $invoice;
+    }
+
     /** A proforma of the order is referenced, or one was sent and may exist. */
     private function proformaMayExist(Connection $connection, OrderSnapshot $order, ?ConnectionInterface $db = null): bool
     {
@@ -157,7 +209,7 @@ final class InvoiceExporter
      */
     private function mayIssue(Connection $connection, OrderSnapshot $order, Capture $capture): void
     {
-        $wakeOn = [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]];
+        $wakeOn = [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId], ...$this->claims->wakeOn($order)];
         $trigger = (string) $this->settings->get($connection, 'invoice.trigger', self::ON_PAYMENT);
 
         if ($trigger !== self::ON_PAYMENT) {

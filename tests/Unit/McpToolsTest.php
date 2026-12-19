@@ -69,9 +69,9 @@ beforeEach(function () {
 
     // The invoice action logs through the container's logger, as on a site.
     $app->instance(InvoiceActions::class, new InvoiceActions($this->s['reader'], $this->s['router'], $this->s['repo'], $this->s['clients'], $this->s['exporter'],
-        $this->s['reviews'], $this->s['clock'], $this->log));
+        $this->s['reviews'], $this->s['clock'], $this->log, $this->s['claims']));
     $app->instance(ProformaActions::class, new ProformaActions($this->s['reader'], $this->s['router'], $this->s['repo'], $this->s['clients'], $this->s['proformas'],
-        $this->s['reviews'], $this->s['issueIntents'], $this->log));
+        $this->s['reviews'], $this->s['issueIntents'], $this->log, $this->s['claims']));
 
     Compat::$missing = [];
     fakturoidMcpAs(FAKTUROID_MCP_MANAGER, [Permissions::VIEW, Permissions::MANAGE]);
@@ -352,6 +352,27 @@ it('answers a refusal with its code and remedy, without the exception text', fun
         ->and($result['data']['error'])->toBe('refused')
         ->and($result['data']['code'])->toBe('PROFORMA_DISABLED')
         ->and($result['data']['message'])->toContain('PROFORMA_DISABLED')->toContain('Set proforma.trigger to manual or on_order');
+});
+
+it('refuses to issue an order another invoicing service has, in the tool and in the console, with the remedy', function () {
+    require_once __DIR__ . '/../issuers.php';
+    fakturoidSecondIssuer($this->s);
+    $this->s['issuerRules']['rules'] = ['live' => [['provider' => 'zoho']]];
+    ($this->order)();
+
+    $tools = [fakturoidMcpCall(Tools\InvoiceIssueTool::class, ['order' => '1001', 'confirm' => true]), fakturoidMcpCall(Tools\ProformaIssueTool::class, ['order' => '1001', 'confirm' => true])];
+    $console = [fakturoidRun(new \Elcreator\aFinaFakturoid\Console\InvoiceCommand(), ['order' => '1001', '--reason' => 'by hand'], $this->s['invoiceActions']),
+        fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ProformaCommand(), ['order' => '1001', '--reason' => 'by hand'], $this->s['proformaActions'])];
+
+    foreach ($tools as $tool) {
+        expect($tool['ok'])->toBeFalse()->and($tool['json'])->toContain('OTHER_ISSUER');
+    }
+
+    foreach ($console as [$code, $out]) {
+        expect($code)->not->toBe(0)->and($out)->toContain('OTHER_ISSUER');
+    }
+
+    expect(($this->posts)())->toBe(0);
 });
 
 it('answers a review the order raises as a conflict with its code, and an unknown order as a refusal', function () {

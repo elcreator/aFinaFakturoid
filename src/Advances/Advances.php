@@ -75,6 +75,13 @@ final class Advances
         return ($db ?? $this->db())->table(self::TABLE)->where('connection_id', $connectionId)->where('proforma_id', $proformaId)->orderBy('payment_id')->get()->all();
     }
 
+    /** @return list<object> the rows of an order, in any connection */
+    public function forOrder(string $environment, string $orderSource, string $orderLocalId): array
+    {
+        return $this->db()->table(self::TABLE)->where('order_local_id', $orderLocalId)->where('commerce_source', $orderSource)
+            ->where('environment', $environment)->orderBy('id')->get()->all();
+    }
+
     /** The row of the connection that holds a Finance payment (the capture of a bank payment, or the gateway payment posted on a proforma). */
     public function byCapture(string $connectionId, string $financePaymentId): ?object
     {

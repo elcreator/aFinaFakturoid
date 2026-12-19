@@ -61,6 +61,73 @@ final class Router
             return new RouteDecision($pinned->externalId, (string) ($pinned->metadata['rule'] ?? 'pinned'), true);
         }
 
+        [$index, $target, $candidates, $ruled, $name] = $this->pick($order);
+
+        if ($index !== null) {
+            if ($target === null) {
+                throw new WaitingFor(WaitingFor::ROUTING_NO_CONNECTION, "Routing rule {$index} names the connection {$name}, which is no Fakturoid connection of the environment {$order->environment}; the order waits.");
+            }
+
+            return self::usable($target, "rule:{$index}", "Routing rule {$index} sends the order to the Fakturoid connection {$target->accountKey()}");
+        }
+
+        return match (count($candidates)) {
+            0 => throw new WaitingFor(WaitingFor::ROUTING_NO_CONNECTION, "No Fakturoid connection of the environment {$order->environment} can take the order"
+                . ($ruled ? ' (no routing rule matches it)' : '') . '; it waits for a connection or a rule.'),
+            1 => self::usable($candidates[0], $ruled ? 'fallback' : 'single', "The only Fakturoid connection for the order, {$candidates[0]->accountKey()},"),
+            default => throw new OrderRefused(OrderRefused::ROUTING_AMBIGUOUS, count($candidates) . " Fakturoid connections of the environment {$order->environment} can take the order ("
+                . implode(', ', array_map(static fn (Connection $c) => $c->accountKey(), $candidates)) . ') and no routing rule picks one.'),
+        };
+    }
+
+    /**
+     * The connections the pin or the rules leave for the order, whatever state they are in: what aFina asks before it
+     * gives the order to a service. Unlike route() it tells "never" from "not now" and throws nothing for an order.
+     */
+    public function fit(OrderSnapshot $order): RouteFit
+    {
+        $pinned = $this->references->find($this->pinQuery($order));
+
+        if ($pinned !== null) {
+            $connection = $this->connections->get($pinned->externalId);
+
+            return $connection === null || $connection->status() === 'disabled'
+                ? new RouteFit([], true, 'the Fakturoid connection the order was given to is missing or disabled') : new RouteFit([$connection]);
+        }
+
+        try {
+            [$index, $target, $candidates, , $name] = $this->pick($order);
+
+            if ($index !== null) {
+                return $target === null ? new RouteFit([], true, "routing rule {$index} names the connection {$name}, which is missing or disabled") : new RouteFit([$target]);
+            }
+
+            if ($candidates !== []) {
+                return new RouteFit($candidates);
+            }
+
+            foreach ($this->rules() as $index => $rule) {
+                if (self::matches($rule['match'], $order, true)) {
+                    return new RouteFit([], true, "routing rule {$index} depends on something the order does not say (" . implode(', ', array_keys($rule['match'])) . ')');
+                }
+            }
+        } catch (WaitingFor $e) {
+            return new RouteFit([], true, $e->getMessage());
+        }
+
+        return new RouteFit([], false, 'no routing rule of Fakturoid takes such orders');
+    }
+
+    /**
+     * What the rules say of an order without a pin.
+     *
+     * @return array{0: ?int, 1: ?Connection, 2: list<Connection>, 3: bool, 4: string} the matching rule and its connection
+     *     (null: not in the environment, or disabled), else the connections no rule targets; whether there are rules;
+     *     the name the matching rule gives
+     * @throws WaitingFor ROUTING_RULES_INVALID
+     */
+    private function pick(OrderSnapshot $order): array
+    {
         $universe = array_values(array_filter(
             $this->connections->all(),
             static fn (Connection $c) => $c->environment() === $order->environment && $c->status() !== 'disabled',
@@ -75,26 +142,12 @@ final class Router
                 $targeted[$target->id()] = true;
             }
 
-            if (!self::matches($rule['match'], $order)) {
-                continue;
+            if (self::matches($rule['match'], $order)) {
+                return [$index, $target, [], true, $rule['connection']];
             }
-
-            if ($target === null) {
-                throw new WaitingFor(WaitingFor::ROUTING_NO_CONNECTION, "Routing rule {$index} names the connection {$rule['connection']}, which is no Fakturoid connection of the environment {$order->environment}; the order waits.");
-            }
-
-            return self::usable($target, "rule:{$index}", "Routing rule {$index} sends the order to the Fakturoid connection {$target->accountKey()}");
         }
 
-        $candidates = array_values(array_filter($universe, static fn (Connection $c) => !isset($targeted[$c->id()])));
-
-        return match (count($candidates)) {
-            0 => throw new WaitingFor(WaitingFor::ROUTING_NO_CONNECTION, "No Fakturoid connection of the environment {$order->environment} can take the order"
-                . ($rules === [] ? '' : ' (no routing rule matches it)') . '; it waits for a connection or a rule.'),
-            1 => self::usable($candidates[0], $rules === [] ? 'single' : 'fallback', "The only Fakturoid connection for the order, {$candidates[0]->accountKey()},"),
-            default => throw new OrderRefused(OrderRefused::ROUTING_AMBIGUOUS, count($candidates) . " Fakturoid connections of the environment {$order->environment} can take the order ("
-                . implode(', ', array_map(static fn (Connection $c) => $c->accountKey(), $candidates)) . ') and no routing rule picks one.'),
-        };
+        return [null, null, array_values(array_filter($universe, static fn (Connection $c) => !isset($targeted[$c->id()]))), $rules !== [], ''];
     }
 
     /**
@@ -130,6 +183,22 @@ final class Router
             throw new ReviewRequired(ReviewRequired::ROUTE_PIN_CONFLICT, "Order {$order->localId} is pinned to Fakturoid connection {$route->connectionId}, not this one; nothing was issued here and the pin was not moved.",
                 SubjectResolver::orderKey($order), ['order_local_id' => $order->localId, 'connection_id' => $connection->id(), 'pinned_connection_id' => $route->connectionId]);
         }
+    }
+
+    /**
+     * Pins an order that has a document in the connection to it, whatever the rules say of the order now.
+     *
+     * @throws ReviewRequired ROUTE_PIN_CONFLICT
+     */
+    public function pinDocument(Connection $connection, OrderSnapshot $order, string $rule): void
+    {
+        try {
+            $route = $this->route($order);
+        } catch (WaitingFor|OrderRefused) {
+            $route = new RouteDecision($connection->id(), $rule);
+        }
+
+        $this->ensurePinned($connection, $order, $route, $rule);
     }
 
     /**
@@ -195,8 +264,11 @@ final class Router
         return new WaitingFor(WaitingFor::ROUTING_RULES_INVALID, "routing.rules: {$why}. No order is routed until it is fixed.");
     }
 
-    /** @param array<string, list<string>> $match */
-    private static function matches(array $match, OrderSnapshot $order): bool
+    /**
+     * @param array<string, list<string>> $match
+     * @param bool $possibly a field the order does not say counts as a match (a country is said by a two-letter code)
+     */
+    private static function matches(array $match, OrderSnapshot $order, bool $possibly = false): bool
     {
         $values = [
             'currency' => $order->currency,
@@ -207,6 +279,10 @@ final class Router
 
         foreach ($match as $field => $allowed) {
             $value = $values[$field] === null ? null : strtolower(trim($values[$field]));
+
+            if ($possibly && ($value === null || $value === '' || ($field === 'country' && preg_match('~^[a-z]{2}$~', $value) !== 1))) {
+                continue;
+            }
 
             if ($value === null || $value === '' || !in_array($value, $allowed, true)) {
                 return false;

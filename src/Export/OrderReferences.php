@@ -60,7 +60,15 @@ final class OrderReferences
     /** Whether the order has a document of `$role` referenced in the connection. */
     public function has(Connection $connection, string $orderSource, string $orderLocalId, string $role): bool
     {
-        return $this->references->find(new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $orderLocalId, $connection->id(), $connection->environment(), $orderSource, $role)) !== null;
+        return $this->externalId($connection, $orderSource, $orderLocalId, $role) !== null;
+    }
+
+    /** The Fakturoid id of the order's document of `$role` in the connection; null when none is referenced. */
+    public function externalId(Connection $connection, string $orderSource, string $orderLocalId, string $role): ?int
+    {
+        $id = $this->references->find(new ReferenceQuery(self::PROVIDER, self::ENTITY, 'order', $orderLocalId, $connection->id(), $connection->environment(), $orderSource, $role))?->externalId;
+
+        return $id === null ? null : (int) $id;
     }
 
     private function issued(Connection $connection, OrderSnapshot $order, string $role): ?IssuedInvoice

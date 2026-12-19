@@ -191,13 +191,45 @@ final class InvoiceIssuer
         throw new InDoubt("Whether Fakturoid issued the {$type} is not known yet; it is looked up by custom_id before anything is sent again.");
     }
 
-    /** Lowercase ASCII up to 191 bytes; a longer key keeps its readable start and a hash (spec §18.1). */
+    /**
+     * Only looks up the document of an intent that may exist, as a create would recover it; never sends. Null when
+     * Fakturoid has none after the send window: the intent is then forgotten.
+     *
+     * @throws FakturoidException ReviewRequired, or InDoubt while a lost create may still land
+     */
+    public function find(Connection $connection, OrderSnapshot $order, FakturoidClient $client, IssueIntent $intent): ?IssuedInvoice
+    {
+        $absent = false;
+
+        try {
+            return $this->create($connection, $order, [], $client, $intent, [], static function () use (&$absent): void {
+                $absent = true;
+
+                throw new Transient(Transient::UNKNOWN, 'The document is only looked up, not created.', null, false);
+            });
+        } catch (FakturoidException $e) {
+            if (!$absent) {
+                throw $e;
+            }
+
+            $this->intents->forget($intent);
+
+            return null;
+        }
+    }
+
     /** The operation key of the order's invoice (the same since FK05, so creates recorded before the intents match). */
     public static function invoiceKey(Connection $connection, OrderSnapshot $order): string
     {
-        return self::key('afinafakturoid/' . $connection->id() . '/invoice.create/order-' . $order->source . '-' . $order->localId);
+        return self::invoiceKeyOf($connection->id(), $order->source, $order->localId);
     }
 
+    public static function invoiceKeyOf(string $connectionId, string $orderSource, string $orderLocalId): string
+    {
+        return self::key('afinafakturoid/' . $connectionId . '/invoice.create/order-' . $orderSource . '-' . $orderLocalId);
+    }
+
+    /** Lowercase ASCII up to 191 bytes; a longer key keeps its readable start and a hash (spec §18.1). */
     public static function key(string $key): string
     {
         return strlen($key) <= 191 ? $key : substr($key, 0, 191 - 35) . '/h-' . substr(hash('sha256', $key), 0, 32);

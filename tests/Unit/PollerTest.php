@@ -181,7 +181,7 @@ it('does not poll a connection the hosted service polls', function () {
 
 it('queues a poll from the tick only when next_at has come, and always with --now', function () {
     $command = new PollCommand();
-    $run = fn (array $input = []) => fakturoidRun($command, $input, $this->s['pollRequests']);
+    $run = fn (array $input = []) => fakturoidRun($command, $input, $this->s['pollRequests'], $this->s['routingChanges']);
     $polls = fn () => DB::table('afina_jobs')->where('job_type', PollJob::TYPE)->count();
 
     [$code, $out] = $run();
@@ -246,7 +246,7 @@ it('backs off after a failed run instead of asking Fakturoid every minute', func
     $command = new PollCommand();
 
     for ($minute = 0; $minute < 10; $minute++) {
-        fakturoidRun($command, [], $this->s['pollRequests']);
+        fakturoidRun($command, [], $this->s['pollRequests'], $this->s['routingChanges']);
         fakturoidWork($this->s);
         fakturoidTravel($this->fake, 60);
     }

@@ -95,6 +95,23 @@ final class IssueIntents
             ->where(static fn ($q) => $q->where('status', self::ISSUED)->orWhereNotNull('sent_at'))->exists();
     }
 
+    public function installed(): bool
+    {
+        return $this->db()->getSchemaBuilder()->hasTable(self::TABLE);
+    }
+
+    /**
+     * The order's intents to create an invoice, proforma or final invoice, in any connection, whatever became of them.
+     *
+     * @return list<IssueIntent>
+     */
+    public function createdFor(string $environment, string $orderSource, string $orderLocalId): array
+    {
+        return $this->db()->table(self::TABLE)->where('order_local_id', $orderLocalId)->where('order_source', $orderSource)->where('environment', $environment)
+            ->whereIn('document_type', [InvoiceIssuer::INVOICE, InvoiceIssuer::PROFORMA, InvoiceIssuer::FINAL])
+            ->orderBy('id')->get()->map(static fn (object $row) => IssueIntent::fromRow($row))->all();
+    }
+
     /** Whether another intent of the order and type than `$intent` may exist (sent or issued): one correction per invoice. */
     public function othersMayExist(IssueIntent $intent, ?ConnectionInterface $db = null): bool
     {

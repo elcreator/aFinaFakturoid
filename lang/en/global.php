@@ -109,6 +109,8 @@ return [
     'error_routing_rules_invalid' => 'A routing rule is malformed, so no order is routed.',
     'remedy_routing_rules_invalid' => 'Fix routing.rules as the message says: each rule is a connection and a match on currency, lang, domain or country. Orders continue by themselves once the rules are valid.',
     'remedy_routing_no_connection' =>'Connect or enable the Fakturoid connection the order belongs to, or fix routing.rules. The order continues by itself once a connection can take it.',
+    'error_other_issuer' => 'Another invoicing service issues the documents of this order.',
+    'remedy_other_issuer' => 'Nothing to do in Fakturoid. To let Fakturoid issue for this order, give it the order in aFina first: php artisan afina:documents:issuer <order> --to=fakturoid.',
     'error_routing_ambiguous' => 'Several Fakturoid connections can take the order and no routing rule picks one.',
     'remedy_routing_ambiguous' => 'Add a rule to routing.rules (match on currency, lang, domain or country) that names the connection, or disable the connection that should not invoice, then redeliver.',
 
