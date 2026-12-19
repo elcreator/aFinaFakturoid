@@ -33,7 +33,7 @@ return [
     'routing' => ['rules' => []],
 
     // cancelled_statuses: the shop's own status codes of a cancelled order. 9 is sCommerce's; a list set here replaces the
-    // default, and an explicit [] means no status cancels an order.
+    // default, and an explicit [] means no status cancels an order. Orders that had a status before it was listed go to a person.
     // commerce_source: the order source id of the shop, e.g. 'scommerce'; null takes orders of every source.
     // cancel_reason: the reason the full correction of a cancelled order states (LB-CZ-VAT-45-1), per invoice language.
     // cancel_payment_wait_days: how many days a cancelled order waits for a payment still open before a person decides;

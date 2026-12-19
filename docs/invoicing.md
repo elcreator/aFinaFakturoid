@@ -331,7 +331,7 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
   correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
   invoice is skipped.
-- **Cancelled orders.** An order reaching `orders.cancelled_statuses` (default `[9]`, sCommerce's cancelled status; `[]` switches it off) cancels its unpaid proforma, corrects in full
+- **Cancelled orders.** An order reaching `orders.cancelled_statuses` now (default `[9]`, sCommerce's cancelled status; `[]` switches it off; see [Fresh and old cancellations](#fresh-and-old-cancellations)) cancels its unpaid proforma, corrects in full
   the unpaid invoice of a VAT payer (`invoice.cancel_mode = correction`, the reason `orders.cancel_reason`; `review`
   raises `CANCEL_NEEDS_DECISION`) and cancels a non-payer's. A paid document is left to its refund, one with
   payments is `CANCEL_WITH_PAYMENTS`, Fakturoid's refusal is `CANCEL_REFUSED`. Money aFina Finance captured that Fakturoid does not show yet
@@ -360,9 +360,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   - *When nothing ends it.* A provider that does neither, or an `unknown` payment, can stay open for ever. An operator
     can end a pending one with **Cancel payment** on aFina's Payments tab, where the provider supports it. After
     `orders.cancel_payment_wait_days` (10 days) the review `CANCEL_PAYMENT_UNSETTLED` names the payment and the
-    document for a person. If the payment ends later, the next event of the order finishes the cancellation and closes the review.
+    document for a person. If the payment ends later, the next event of the order finishes the cancellation, under its own day, and closes the review.
   - *How the limit counts.* From the first time the package saw the cancelled order wait (table
-    `fakturoid_cancellation_waits`, one row per connection and order). Further order events, rechecks and retries do
+    `fakturoid_cancellation_waits`, one row per connection and order, with the time of the cancellation). Further order events, rechecks and retries do
     not restart it, and after it a new event of the order asks again at once. An order restored and cancelled again starts a
     new count. The delivery runs at the limit itself, without any event; a limit changed during the wait
     applies from the next recheck. The setting only shortens the wait: aFina's parking deadline
@@ -379,3 +379,31 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   characters): another ref is another refund, with its own row in `fakturoid_refunds` and its own correction
   deadline. An invoice takes one correction, so a second refund of a corrected invoice ends in `CORRECTION_EXISTS`
   for a person. A refund under review stays watched for its deadline until a person closes its review item.
+
+### Fresh and old cancellations
+
+An order event says only that the order changed: an order cancelled a month ago sends one too when its note is edited.
+A tax document cannot be taken back, so the package asks aFina what the event did to the order's status.
+
+| aFina's record of the order | What happens |
+|---|---|
+| This event took the order from another status into one of `orders.cancelled_statuses` | The cancellation runs by itself |
+| An earlier event did, it was sent to this connection, and the package already handled that status then | It runs by itself: that event's delivery was lost or ignored |
+| An earlier event did, and its delivery is still queued, retried or parked | Nothing (`later_event`): that delivery does it |
+| The package began this cancellation already: it waits for a payment, failed half-way, or its correction was sent | It is finished |
+| Anything else: cancelled before the update or before the status was listed, first seen cancelled, earlier status unknown or erased | The review `CANCEL_UNCONFIRMED`; nothing is written |
+
+- **Since when a status is handled.** From the first order event after the update, or after the status was added to the
+  list, per connection. A status removed and added again starts anew.
+- **The review** is raised only while the order's invoice or proforma is still open in Fakturoid, and once per
+  cancellation: later edits do not repeat it, also after a person closed it, and it is not raised next to another
+  review of the same cancellation. It names the documents and, when known, the day of the cancellation.
+- **What the person does.** The package has no button that carries out an old cancellation. After checking the order, act in
+  Fakturoid: a VAT payer issues a correction of the whole invoice (in the Czech Republic with the day of the
+  cancellation as its taxable supply date, LB-CZ-VAT-42-3; it is due within 15 days of that day, LB-CZ-VAT-42), a
+  non-payer cancels the invoice, and a proforma is cancelled. Then resolve the review. If the event that cancelled the
+  order is dead in aFina's Deliveries, redelivering it lets the package do the same by itself.
+- **Dates of a correction.** Its taxable supply date is the day the order's status changed, in `fakturoid.timezone`; a
+  Slovak one keeps the invoice's (LB-SK-VAT-74-3C). Its date of issue is the day it is issued.
+- **aFina's version.** The record is read through aFina's `OrderStatusHistoryInterface`. An aFina without it knows no
+  cancellation to be fresh, so every cancelled order with an open document gets the review.

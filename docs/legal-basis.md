@@ -155,14 +155,15 @@ package that are not listed here will be covered by a later backfill.
 - **Quote:** the correction is treated as a taxable supply made „dnem, kdy nastaly skutečnosti rozhodné pro provedení
   opravy základu daně,“
 - **Effect in the package:** a correction's `taxable_fulfillment_due` is the day of the refund (`refunded_at` in
-  `fakturoid.timezone`, or `--refunded-on`), or the day of the order's cancellation event; never the invoice's day.
-  Today is used only when the cancellation event's time is not readable. A Slovak correction keeps the original
+  `fakturoid.timezone`, or `--refunded-on`), or the day the order's status changed to a cancelled one, also when a later
+  event carries it out; never the invoice's day. A cancellation whose day is not known is left to a person
+  (`CANCEL_UNCONFIRMED`); one already sent to Fakturoid is finished under the day it was sent. A Slovak correction keeps the original
   supply date instead (LB-SK-VAT-74-3C).
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
 - **Source:** official text https://e-sbirka.gov.cz/sb/2004/235; the wording was read on the mirror
   https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
-- **Used in:** `Corrections::issue()`, `Refund::day()`, `InvoiceDelivery::cancelled()`, `fakturoid:refund --refunded-on`
+- **Used in:** `Corrections::issue()`, `Refund::day()`, `CancellationOrigins`, `InvoiceDelivery::cancelled()`, `fakturoid:refund --refunded-on`
 
 ### LB-CZ-VAT-45-1: particulars of a corrective tax document
 
