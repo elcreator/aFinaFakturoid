@@ -59,11 +59,20 @@ beforeEach(function () {
     };
     $this->command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), $input, $this->s['reader'], $this->s['connections'],
         $this->s['orderRefs'], $this->s['clients'], $this->s['refunds'], $this->s['reviews'], $this->s['settings']);
-    $this->cancelled = function (string $status = '9') {
-        $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => (int) $status]));
+    // The event that cancels the order; called again, the same event delivered once more.
+    $this->cancelling = null;
+    $this->cancelled = function () {
+        $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+        $this->cancelling ??= fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9);
 
-        return $this->s['delivery']->order($this->s['connection']->id(), new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1,
-            'shop', 'order', '1001', null, '2026-12-08T11:00:00.000Z', '2026-12-08T11:00:00.000Z', \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']));
+        return $this->s['delivery']->order($this->s['connection']->id(), $this->cancelling);
+    };
+    // An edit of the cancelled order, now.
+    $this->edited = function (?int $before = 9) {
+        $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+
+        return $this->s['delivery']->order($this->s['connection']->id(),
+            fakturoidStatusChange(fakturoidOrder1001Updated(\Elcreator\aFina\Events\Timestamp::format(\Carbon\Carbon::now())), $before, 9));
     };
 });
 
@@ -1842,7 +1851,7 @@ function fakturoidCancelledWithOpenPayment(object $test, string $status = 'pendi
         'context' => json_encode((new \Elcreator\aFina\Finance\Data\ExecutionContext('live', $s['connection']->id(), $s['connection']->accountKey(), \Illuminate\Support\Str::uuid()->toString()))->toArray()),
         'created_at' => \Carbon\Carbon::now(), 'updated_at' => \Carbon\Carbon::now()]);
     $s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
-    $s['publisher']->publish(fakturoidOrder1001Updated());
+    $s['publisher']->publish(fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9));
 
     return function (?\Elcreator\aFina\Delivery\Parking $parking = null) use ($test, $minimiser): object {
         $s = $test->s;
@@ -1923,10 +1932,11 @@ it('raises CANCEL_PAYMENT_UNSETTLED at a parking deadline earlier than the limit
         ->and(($this->corrections)())->toBe([]);
 
     DB::table('afina_payments')->update(['status' => 'failed']);
-    $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrder1001Updated());
+    ($this->edited)();
 
+    // Begun on 8 December: a later event finishes it under that day.
     expect(($this->reviews)())->toBe([])
-        ->and(($this->corrections)())->toHaveCount(1);
+        ->and(array_column(($this->corrections)(), 'taxable_fulfillment_due'))->toBe(['2026-12-08']);
 });
 
 /** The services again with other settings, on the same database and worker. */
@@ -1992,7 +2002,7 @@ it('counts the wait from its start across order events and retries, and asks aga
 
     foreach ([3, 6] as $day) {
         fakturoidTravel($this->fake, 3 * 86400);
-        $this->s['publisher']->publish(fakturoidOrder1001Updated("2026-12-1{$day}T11:00:00.000Z"));
+        $this->s['publisher']->publish(fakturoidStatusChange(fakturoidOrder1001Updated("2026-12-1{$day}T11:00:00.000Z"), 9, 9));
         $run();
     }
 
@@ -2080,4 +2090,220 @@ it('finishes the record of a proforma before it cancels it, and holds nothing', 
 
     expect(($this->cancelled)()->receipt)->toHaveKeys(['proforma_id', 'document_id', 'cancellation'])->not->toHaveKey('held')
         ->and(($this->reviews)())->toBe([]);
+});
+
+// ---- Only a fresh cancellation runs by itself (FK20) ------------------------------------------------------------
+
+/** An event that cancelled order 1001 at `$at`, published to this connection, its delivery left in `$status`. */
+function fakturoidCancelledBy(object $test, string $at, string $status, int $to = 9): \Elcreator\aFina\Events\IntegrationEvent
+{
+    (new \Elcreator\aFinaFakturoid\Delivery\Consumers($test->s['settings'], fn () => $test->s['delivery']))
+        ->register($test->s['subscriptions'], \Illuminate\Container\Container::getInstance()['config'], $test->s['connections']->all());
+    $event = fakturoidStatusChange(fakturoidOrder1001Updated($at), 1, $to, $at);
+    $test->s['publisher']->publish($event);
+
+    if (DB::table('afina_deliveries')->where('event_id', $event->event_id)->update(['status' => $status]) === 0) {
+        throw new \RuntimeException('The event has no delivery.');
+    }
+
+    return $event;
+}
+
+it('leaves an order cancelled long before the update to a person, once, when it is edited', function (string $document) {
+    ($this->setUp)([], $document !== 'invoice of a non-payer');
+    $document === 'proforma'
+        ? $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], ProformaExporter::MANUAL, 'console')
+        : ($this->unpaid)($document === 'invoice' ? [] : ['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+    fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-11-20T23:30:00Z');
+    $writes = count($this->fake->writes());
+
+    $first = ($this->edited)();
+    $second = ($this->edited)();
+    $review = ($this->reviews)()[0];
+    $this->s['reviews']->resolve($review->id, 'admin', 'corrected by hand');
+    $closed = ($this->edited)();
+
+    expect($first->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($first->receipt['cancellation'])->toBe(['review' => ReviewRequired::CANCEL_UNCONFIRMED, 'review_id' => $review->id])
+        ->and($review->details)->toMatchArray(['reason' => 'cancelled_earlier', 'cancelled_on' => '2026-11-21', 'document_ids' => [$this->fake->records('invoices')[0]['id']]])
+        ->and($review->count)->toBe(1)
+        ->and($second->receipt['cancellation'])->toBe(['skipped' => 'asked', 'review_id' => $review->id])
+        ->and($closed->receipt['cancellation'])->toBe(['skipped' => 'asked', 'review_id' => $review->id])
+        ->and(($this->reviews)())->toBe([])
+        ->and(count($this->fake->writes()))->toBe($writes)
+        ->and(DB::table('fakturoid_cancellation_waits')->count())->toBe(0);
+})->with(['invoice', 'invoice of a non-payer', 'proforma']);
+
+it('asks a person about an order first seen cancelled, and waits for no open payment of it', function () {
+    ($this->unpaid)();
+    $this->s['financeHolder']['finance'] = [new \Elcreator\aFina\Finance\Payments\PaymentRecord('a', '', 'card', 'live', FAKTUROID_TEST_SOURCE, 'order', '1001', 12100, 'CZK', 'pending', 0, 0, null)];
+
+    $outcome = ($this->edited)(null);
+    ($this->edited)();
+
+    expect($outcome->receipt['cancellation'])->toHaveKey('review', ReviewRequired::CANCEL_UNCONFIRMED)
+        ->and(array_map(fn ($r) => [$r->code, $r->count, $r->details['reason'], $r->details['cancelled_on']], ($this->reviews)()))
+        ->toBe([[ReviewRequired::CANCEL_UNCONFIRMED, 1, 'earlier_status_unknown', null]])
+        ->and(($this->corrections)())->toBe([])
+        ->and(DB::table('fakturoid_cancellation_waits')->count())->toBe(0);
+});
+
+it('asks nobody about an old cancelled order without a live document, or with a review of its cancellation', function (string $case) {
+    $case === 'paid' ? ($this->paid)() : ($this->unpaid)();
+    fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-11-20T10:00:00Z');
+
+    if ($case === 'cancelled') {
+        $this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][(string) ($this->invoice)()['id']]['status'] = 'cancelled';
+    } elseif ($case === 'asked') {
+        $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::CANCEL_REFUSED, 'order:shop:1001', []);
+    }
+
+    expect(($this->edited)()->receipt['cancellation'])->toHaveKey('skipped', $case === 'asked' ? 'asked' : 'no_live_document')
+        ->and(($this->reviews)(ReviewRequired::CANCEL_UNCONFIRMED))->toBe([])
+        ->and(($this->corrections)())->toBe([]);
+})->with(['paid', 'cancelled', 'asked']);
+
+it('finishes a cancellation whose own delivery was lost, under its own day, only when it is proven to be later than the start', function (string $case, bool $runs) {
+    ($this->unpaid)();
+
+    if ($case === 'status listed later') {
+        ($this->setUp)(['orders' => ['cancelled_statuses' => [5]]]);
+    }
+
+    // The first order event after the update: the package handles the statuses from 10:00 on 8 December.
+    if ($case !== 'no start') {
+        $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 1));
+    }
+
+    $case === 'not ours' ? fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-12-09T10:00:00Z')
+        : fakturoidCancelledBy($this, $case === 'at the start' ? '2026-12-08T10:00:00.000Z' : '2026-12-09T10:00:00.000Z', $case === 'ignored' ? 'ignored' : 'dead');
+    fakturoidTravel($this->fake, 5 * 86400);
+
+    if ($case === 'status listed later') {
+        ($this->setUp)();
+    }
+
+    ($this->edited)();
+
+    expect(array_column(($this->corrections)(), 'taxable_fulfillment_due'))->toBe($runs ? ['2026-12-09'] : [])
+        ->and(array_column(($this->corrections)(), 'issued_on'))->toBe($runs ? ['2026-12-13'] : [])
+        ->and(array_column(($this->reviews)(), 'code'))->toBe($runs ? [] : [ReviewRequired::CANCEL_UNCONFIRMED]);
+})->with([
+    'dead' => ['dead', true],
+    'ignored' => ['ignored', true],
+    'cancelled in the second of the start' => ['at the start', false],
+    'no event handled before' => ['no start', false],
+    'the event was not meant for the connection' => ['not ours', false],
+    'the status was listed after the cancellation' => ['status listed later', false],
+]);
+
+it('leaves the cancellation to its own event when that is still to be handled', function (string $status) {
+    ($this->unpaid)();
+    fakturoidCancelledBy($this, '2026-12-01T10:00:00.000Z', $status);
+
+    expect(($this->edited)()->receipt['cancellation'])->toBe(['skipped' => 'later_event'])
+        ->and(($this->reviews)())->toBe([]);
+})->with(['queued', 'retry', 'parked']);
+
+it('does nothing for an event older than the cancellation', function () {
+    ($this->unpaid)();
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+
+    // The shop's order is cancelled already; aFina has not recorded that change yet.
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), null, 1));
+
+    expect($outcome->receipt['cancellation'])->toBe(['skipped' => 'later_event'])
+        ->and(($this->reviews)())->toBe([])
+        ->and(($this->cancelled)()->receipt['cancellation']['invoice'])->toHaveKey('correction_id');
+});
+
+it('runs a cancellation that waited in the queue across the update, dated by the change of status', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['5']]]);
+    ($this->unpaid)();
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 5]));
+    // 23:30 UTC is the next day in Prague.
+    $event = fakturoidStatusChange(fakturoidOrder1001Updated('2026-12-07T09:00:00.000Z'), 1, 5, '2026-12-04T23:30:00Z');
+
+    $this->s['delivery']->order($this->s['connection']->id(), $event);
+
+    expect(($this->corrections)()[0])->toMatchArray(['taxable_fulfillment_due' => '2026-12-05', 'issued_on' => '2026-12-08'])
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('finishes on a later event what it began, under the day of the cancellation', function (string $case) {
+    ($this->unpaid)();
+    $this->fake->inject($case === 'sent before the update' ? Fault::timeoutAfterWrite() : Fault::serverError(), $case === 'sent before the update' ? 'POST' : 'GET',
+        $case === 'sent before the update' ? 'accounts/*/invoices.json' : 'accounts/*/invoices/*.json', $case === 'sent before the update' ? 1 : 10);
+    $begun = ($this->cancelled)();
+    $this->fake->clearFaults();
+
+    if ($case === 'sent before the update') {
+        DB::table('fakturoid_cancellation_waits')->delete();
+    } elseif ($case === 'the record was erased') {
+        DB::table('afina_source_journal')->update(['before' => null, 'after' => null]);
+    }
+
+    fakturoidTravel($this->fake, 3 * 86400);
+    $done = ($this->edited)();
+
+    expect($begun->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($done->receipt['cancellation']['invoice'])->toHaveKey('correction_id')
+        ->and(array_column(($this->corrections)(), 'taxable_fulfillment_due'))->toBe(['2026-12-08'])
+        ->and(($this->reviews)())->toBe([])
+        ->and(DB::table('fakturoid_cancellation_waits')->count())->toBe(0);
+})->with(['begun', 'the record was erased', 'sent before the update']);
+
+it('cancels an order restored and cancelled afresh by itself, and closes the review of the old cancellation', function () {
+    ($this->unpaid)();
+    fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-11-20T10:00:00Z');
+    ($this->edited)();
+    $asked = ($this->reviews)(ReviewRequired::CANCEL_UNCONFIRMED);
+    fakturoidStatusChange(fakturoidOrder1001Updated(), 9, 1);
+
+    expect($asked)->toHaveCount(1)
+        ->and(($this->cancelled)()->receipt['cancellation']['invoice'])->toHaveKey('correction_id')
+        ->and(($this->corrections)()[0]['taxable_fulfillment_due'])->toBe('2026-12-08')
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('dates a late event by the cancellation in force, not by an earlier one it made itself', function () {
+    ($this->unpaid)();
+    $first = fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-12-01T10:00:00Z');
+    fakturoidStatusChange(fakturoidOrder1001Updated(), 9, 1, '2026-12-02T10:00:00Z');
+    fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-12-03T10:00:00Z');
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+
+    $this->s['delivery']->order($this->s['connection']->id(), $first);
+
+    expect(($this->corrections)())->toBe([])
+        ->and(($this->reviews)()[0]->details['cancelled_on'])->toBe('2026-12-03');
+});
+
+it('knows no cancellation to be fresh on an aFina without the record of the statuses', function () {
+    $s = $this->s;
+    $origins = new \Elcreator\aFinaFakturoid\Refunds\CancellationOrigins($s['reader'], new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($s['settings']),
+        new \Elcreator\aFina\Checkpoints\CheckpointRepository(), new \Elcreator\aFina\Delivery\DeliveryQueries());
+
+    $origin = $origins->judge($s['connection'], fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9), fakturoidOrder(['status' => 9]));
+
+    expect([$origin->verdict, $origin->at])->toBe([\Elcreator\aFinaFakturoid\Refunds\CancellationOrigin::ASK, null]);
+});
+
+it('reads the cancelled statuses as the order\'s own codes, and starts a status removed and listed again anew', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => ['9', ' 5 ', 9, 'x', '', null, 0]]]);
+    $statuses = $this->s['reader']->cancelledStatuses($this->s['connection']);
+    $since = function (array $listed): array {
+        ($this->setUp)(['orders' => ['cancelled_statuses' => $listed]]);
+        $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrder1001Updated());
+        $cursor = json_decode((string) DB::table('afina_checkpoints')->where('cursor_type', 'cancelled_statuses')->value('cursor'), true);
+        fakturoidTravel($this->fake, 3600);
+
+        return $cursor['since'];
+    };
+
+    expect($statuses)->toBe([9, 5, 0])
+        ->and($since([0, 9]))->toBe(['2026-12-08T10:00:00Z', 9 => '2026-12-08T10:00:00Z'])
+        ->and($since([9]))->toBe([9 => '2026-12-08T10:00:00Z'])
+        ->and($since([5]))->toBe([5 => '2026-12-08T12:00:00Z'])
+        ->and($since([9]))->toBe([9 => '2026-12-08T13:00:00Z']);
 });

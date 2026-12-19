@@ -24,6 +24,8 @@ use Elcreator\aFinaFakturoid\Http\OutcomeMapper;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
+use Elcreator\aFinaFakturoid\Refunds\CancellationOrigin;
+use Elcreator\aFinaFakturoid\Refunds\CancellationOrigins;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
 use Elcreator\aFinaFakturoid\Refunds\CancellationWaits;
 use Elcreator\aFinaFakturoid\Refunds\Refund;
@@ -41,7 +43,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   `orders.commerce_source` (when set) is handled;
  * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper;
  * - `refunds.v1` hands each refunded order to Refunds (spec §13.1); a cancelled order with documents in the
- *   connection goes to Cancellations (§13.3), whatever the triggers say. One that waits for an open payment gets its
+ *   connection goes to Cancellations (§13.3), whatever the triggers say; only a fresh cancellation runs by itself
+ *   (CancellationOrigins), any other is left to a person. One that waits for an open payment gets its
  *   review once `orders.cancel_payment_wait_days` have passed since the first such wait of the order
  *   (CancellationWaits), or on the run at the park's deadline when that is earlier.
  */
@@ -65,6 +68,7 @@ final class InvoiceDelivery
         private readonly ?DeliveryQueries $deliveries = null,
         private readonly ?Parking $parking = null,
         private readonly ?CancellationWaits $waits = null,
+        private readonly ?CancellationOrigins $origins = null,
     ) {
     }
 
@@ -208,6 +212,7 @@ final class InvoiceDelivery
         }
 
         $connection = $this->connections->get($connectionId);
+        $this->origins?->watch($connection);
         $onStatus = (string) $this->settings->get($connection, 'invoice.trigger', InvoiceExporter::ON_PAYMENT) === InvoiceExporter::ON_STATUS;
         $onOrder = $this->proformas !== null && ProformaTrigger::automatic($connection, $this->settings);
         // A proforma that may exist is looked up whatever the triggers, the payment method or the order say now.
@@ -317,8 +322,9 @@ final class InvoiceDelivery
     /**
      * A cancelled order (§13.3): a proforma that may exist without a reference is recovered and held first; then each
      * document of the order in the connection is cancelled or corrected, or raises its review, or waits for an open
-     * payment. A referenced proforma is held only when it stays uncancelled, so a wait asks nobody. The day of a correction is the day of
-     * the cancellation (LB-CZ-VAT-42-3), else today.
+     * payment. A referenced proforma is held only when it stays uncancelled, so a wait asks nobody. A cancellation not known
+     * to be fresh writes nothing and is left to a person. The day of a correction is the day the order was cancelled
+     * (LB-CZ-VAT-42-3), not the day of a later event.
      *
      * @return array<string, mixed>
      */
@@ -338,8 +344,18 @@ final class InvoiceDelivery
             return $hold() + ['cancellation' => ['skipped' => 'other_environment']];
         }
 
-        $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
-            ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
+        $origin = $this->origins?->judge($connection, $event, $order, $this->cancellations->correctionSentAt($connection, $order)) ?? new CancellationOrigin(CancellationOrigin::ASK);
+
+        if ($origin->verdict === CancellationOrigin::LATER) {
+            return $receipt + ['cancellation' => ['skipped' => 'later_event']];
+        }
+
+        if ($origin->verdict === CancellationOrigin::ASK) {
+            return $receipt + ['cancellation' => $this->cancellations->ask($connection, $order, $this->clients->forConnection($connection), $origin->at)];
+        }
+
+        $this->waits?->begin($connection, $event->source, $event->source_entity_id, $origin->at);
+        $day = $origin->at->copy()->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
         try {
             $cancellation = $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
@@ -386,7 +402,7 @@ final class InvoiceDelivery
             return $wait;
         }
 
-        $this->waits->begin($connection, $event->source, $event->source_entity_id);
+        $this->waits->wait($connection, $event->source, $event->source_entity_id);
         $end = $this->waitEnd($connection, $event);
         $now = Carbon::now();
         $recheck = $this->parking === null ? null : $now->copy()->addSeconds($this->parking->recheckSeconds($this->park($connection, $event)?->rechecks ?? 0));

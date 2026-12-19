@@ -206,7 +206,7 @@ it('has an English message and remedy for every code of issuing invoices and pay
         'PAYMENT_ALLOCATION_UNKNOWN', 'CURRENCY_MISMATCH', 'IN_DOUBT_AMBIGUOUS', 'ALREADY_PAID', 'PROFORMA_OPEN', 'PDF_NOT_READY',
         'DOCUMENT_CHANGED_AFTER_ISSUE', 'AWAITING_FULL_PAYMENT', 'AWAITING_INVOICE', 'ROUTE_PIN_CONFLICT', 'AWAITING_PDF',
         'PROFORMA_ORDER_CHANGED', 'LEGAL_DOCUMENT_MISSING', 'AWAITING_REVIEW', 'VS_CHECK_UNAVAILABLE', 'PROFORMA_AMBIGUOUS',
-        'AWAITING_PAYMENT_OUTCOME', 'CANCEL_PAYMENT_UNSETTLED'];
+        'AWAITING_PAYMENT_OUTCOME', 'CANCEL_PAYMENT_UNSETTLED', 'CANCEL_UNCONFIRMED'];
     $constants = [
         ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::class))->getConstants(),
         ...(new ReflectionClass(\Elcreator\aFinaFakturoid\Exceptions\ReviewRequired::class))->getConstants(),

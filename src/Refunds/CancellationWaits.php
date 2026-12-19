@@ -12,7 +12,8 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Since when a cancelled order waits for an open payment (table `fakturoid_cancellation_waits`), and how long it may
+ * The cancellations this package began and has not finished (table `fakturoid_cancellation_waits`): when the order was
+ * cancelled, which dates its correction, since when it waits for an open payment, and how long it may
  * (`orders.cancel_payment_wait_days`). The kernel's own park start does not serve: it is kept per delivery, so each
  * order event has another one, and a retry clears it.
  */
@@ -41,14 +42,27 @@ final class CancellationWaits
         return $since === null ? null : Carbon::parse($since);
     }
 
-    /** Starts the count unless it runs already, and answers its start. */
-    public function begin(Connection $connection, string $orderSource, string $orderLocalId): Carbon
+    /** When the order was cancelled whose cancellation the package began; null when it began none. */
+    public function cancelledAt(Connection $connection, string $orderSource, string $orderLocalId): ?Carbon
     {
-        $now = Carbon::now();
-        $this->db()->table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'order_source' => $orderSource,
-            'order_local_id' => $orderLocalId, 'waiting_since' => $now]);
+        $at = $this->row($connection, $orderSource, $orderLocalId)->value('cancelled_at');
 
-        return $this->since($connection, $orderSource, $orderLocalId) ?? $now;
+        return $at === null ? null : Carbon::parse($at);
+    }
+
+    /** Notes that the cancellation of `$at` is begun; another one of the same order starts the wait anew. */
+    public function begin(Connection $connection, string $orderSource, string $orderLocalId, Carbon $at): void
+    {
+        $at = $at->copy()->setTimezone(Carbon::now()->getTimezone());
+        $this->db()->table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'order_source' => $orderSource,
+            'order_local_id' => $orderLocalId, 'cancelled_at' => $at]);
+        $this->row($connection, $orderSource, $orderLocalId)->where('cancelled_at', '!=', $at)->update(['cancelled_at' => $at, 'waiting_since' => null]);
+    }
+
+    /** Starts the count of a begun cancellation's wait unless it runs already. */
+    public function wait(Connection $connection, string $orderSource, string $orderLocalId): void
+    {
+        $this->row($connection, $orderSource, $orderLocalId)->whereNull('waiting_since')->update(['waiting_since' => Carbon::now()]);
     }
 
     public function end(Connection $connection, string $orderSource, string $orderLocalId): void

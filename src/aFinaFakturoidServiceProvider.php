@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid;
 
 use Elcreator\aFina\Commerce\OrderProviderInterface;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\Commerce\OrderStatusHistoryInterface;
 use Elcreator\aFina\Checkpoints\CheckpointRepository;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionRepository;
@@ -50,6 +51,7 @@ use Elcreator\aFinaFakturoid\Console\WebhooksInstallCommand;
 use Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand;
 use Elcreator\aFinaFakturoid\Delivery\Consumers;
 use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
+use Elcreator\aFinaFakturoid\Refunds\CancellationOrigins;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
 use Elcreator\aFinaFakturoid\Refunds\CancellationWaits;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
@@ -411,6 +413,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(DeliveryQueries::class),
             $app->make(Parking::class),
             $app->make(CancellationWaits::class),
+            $app->make(CancellationOrigins::class),
         ));
         // Refunds and cancellations (FK09, spec §13).
         $this->app->singleton(Corrections::class, static fn ($app) => new Corrections(
@@ -426,6 +429,14 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Clock::class),
         ));
         $this->app->singleton(CancellationWaits::class, static fn ($app) => new CancellationWaits($app->make(Settings::class)));
+        $this->app->singleton(CancellationOrigins::class, static fn ($app) => new CancellationOrigins(
+            $app->make(OrderReader::class),
+            $app->make(CancellationWaits::class),
+            $app->make(CheckpointRepository::class),
+            $app->make(DeliveryQueries::class),
+            // Not bound by an older aFina: then no cancellation is known to be fresh, and a person is asked.
+            $app->bound(OrderStatusHistoryInterface::class) ? $app->make(OrderStatusHistoryInterface::class) : null,
+        ));
         $this->app->singleton(Cancellations::class, static fn ($app) => new Cancellations(
             $app->make(OperationRunner::class),
             $app->make(OrderReferences::class),

@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Refunds;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentQueries;
@@ -59,10 +60,15 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   - an unpaid document of an order with a Finance payment: money captured (also in part) is CANCEL_WITH_PAYMENTS; one
  *     only pending or unknown, such as an abandoned checkout, is waited for (AWAITING_PAYMENT_OUTCOME), and once the
  *     wait is over without an outcome a person decides (CANCEL_PAYMENT_UNSETTLED).
+ * - **ask()**: a cancellation not known to be fresh (CancellationOrigins) writes nothing; a person is asked once.
  */
 final class Cancellations
 {
     public const SCOPE = 'fakturoid.document.cancel';
+
+    /** The reviews that ask a person about the documents of a cancelled order. */
+    private const ASKED = [ReviewRequired::CANCEL_UNCONFIRMED, ReviewRequired::CANCEL_WITH_PAYMENTS, ReviewRequired::CANCEL_PAYMENT_UNSETTLED,
+        ReviewRequired::CANCEL_REFUSED, ReviewRequired::CANCEL_NEEDS_DECISION];
 
     public function __construct(
         private readonly OperationRunner $runner,
@@ -149,12 +155,85 @@ final class Cancellations
 
         $open = array_filter($receipt, static fn (array $r) => isset($r['review']) || ($r['skipped'] ?? null) === 'order_not_cancelled');
 
-        // The payment settled after the wait had ended: a later event of the order finished the job.
-        if ($open === [] && ($late = $this->reviews->findOpen($connection->id(), ReviewRequired::CANCEL_PAYMENT_UNSETTLED, SubjectResolver::orderKey($order))) !== null) {
-            $this->reviews->resolve($late->id, 'afinafakturoid', 'The payment settled and the order\'s documents followed its cancellation.');
+        // The payment settled after the wait had ended, or an old cancelled order was restored and cancelled afresh.
+        foreach ($open === [] ? [ReviewRequired::CANCEL_PAYMENT_UNSETTLED, ReviewRequired::CANCEL_UNCONFIRMED] : [] as $code) {
+            if (($late = $this->reviews->findOpen($connection->id(), $code, SubjectResolver::orderKey($order))) !== null) {
+                $this->reviews->resolve($late->id, 'afinafakturoid', 'The order\'s documents followed its cancellation.');
+            }
         }
 
         return $receipt;
+    }
+
+    /** When the correction of the cancelled order was sent, while it is not attached yet; null when none is in flight. */
+    public function correctionSentAt(Connection $connection, OrderSnapshot $order): ?Carbon
+    {
+        $intent = $this->references->correction($connection, $order) !== null ? null
+            : $this->intents?->find($connection->id(), Corrections::operationKey($connection, $order, Corrections::CANCEL));
+
+        return $intent?->sentAt === null ? null : Carbon::parse($intent->sentAt);
+    }
+
+    /**
+     * A cancellation not known to be fresh: the review CANCEL_UNCONFIRMED when a document of the order is still live,
+     * once per cancellation, also after a person closed it, and not next to another review of the same one.
+     *
+     * @param Carbon|null $at when the order was cancelled; null when not known
+     * @return array<string, mixed>
+     * @throws FakturoidException
+     */
+    public function ask(Connection $connection, OrderSnapshot $order, FakturoidClient $client, ?Carbon $at): array
+    {
+        $subject = SubjectResolver::orderKey($order);
+        $since = $at === null ? '1970-01-01 00:00:00' : $at->copy()->setTimezone(Carbon::now()->getTimezone())->format('Y-m-d H:i:s');
+
+        foreach (self::ASKED as $code) {
+            if (($ids = $this->reviews->idsSince($connection->id(), $code, $subject, $since)) !== []) {
+                return ['skipped' => 'asked', 'review_id' => end($ids)];
+            }
+        }
+
+        if (($live = $this->live($connection, $order, $client)) === []) {
+            return ['skipped' => 'no_live_document'];
+        }
+
+        $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CANCEL_UNCONFIRMED, $subject, [
+            'document_ids' => $live, 'reason' => $at === null ? 'earlier_status_unknown' : 'cancelled_earlier',
+            'cancelled_on' => $at?->copy()->setTimezone($this->settings->timeZone($connection))->format('Y-m-d'),
+        ]);
+
+        return ['review' => ReviewRequired::CANCEL_UNCONFIRMED, 'review_id' => $item->id];
+    }
+
+    /** @return list<int> the order's invoice and proforma a cancellation would still have to do something about */
+    private function live(Connection $connection, OrderSnapshot $order, FakturoidClient $client): array
+    {
+        $live = [];
+        $paid = false;
+
+        if (($issued = $this->references->invoice($connection, $order)) !== null) {
+            $invoice = (array) $client->get("invoices/{$issued->id}.json")->data;
+            $paid = ($invoice['status'] ?? null) === 'paid';
+            $correction = $this->references->correction($connection, $order);
+
+            if (self::cancelled($invoice)) {
+                $this->lifecycle($connection, $issued->id);
+            } elseif (!$paid && ($correction === null || !$this->correctsAll($connection, $order, $issued, $invoice, $correction))) {
+                $live[] = $issued->id;
+            }
+        }
+
+        if (($issued = $this->references->issuedProforma($connection, $order)) !== null) {
+            $proforma = (array) $client->get("invoices/{$issued->id}.json")->data;
+
+            if (self::cancelled($proforma)) {
+                $this->lifecycle($connection, $issued->id);
+            } elseif (!$paid || (($proforma['status'] ?? null) !== 'paid' && ($proforma['payments'] ?? []) === [])) {
+                $live[] = $issued->id;
+            }
+        }
+
+        return $live;
     }
 
     /**

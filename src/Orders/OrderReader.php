@@ -94,9 +94,17 @@ final class OrderReader
         return self::listed((array) $this->settings->get($connection, 'invoice.supply_statuses', []), $order->status);
     }
 
+    /** @return list<int> `orders.cancelled_statuses` as the order's own status codes; what cannot be one is left out */
+    public function cancelledStatuses(Connection $connection): array
+    {
+        $codes = array_map(static fn ($c) => is_scalar($c) ? trim((string) $c) : '', (array) $this->settings->get($connection, 'orders.cancelled_statuses', []));
+
+        return array_values(array_unique(array_map('intval', array_filter($codes, static fn (string $c) => (string) (int) $c === $c))));
+    }
+
     private function cancelled(Connection $connection, OrderSnapshot $order): bool
     {
-        return self::listed((array) $this->settings->get($connection, 'orders.cancelled_statuses', []), $order->status);
+        return in_array($order->status, $this->cancelledStatuses($connection), true);
     }
 
     /** @param array<array-key, mixed> $codes */

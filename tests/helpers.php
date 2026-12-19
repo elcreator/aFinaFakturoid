@@ -776,7 +776,9 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], $s['finals'], $s['refunds'], $s['cancellations'],
         new \Elcreator\aFina\Delivery\DeliveryQueries(), $parking ?? new \Elcreator\aFina\Delivery\Parking(),
-        new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($s['settings']));
+        $waits = new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($s['settings']),
+        new \Elcreator\aFinaFakturoid\Refunds\CancellationOrigins($s['reader'], $waits, new \Elcreator\aFina\Checkpoints\CheckpointRepository(),
+            new \Elcreator\aFina\Delivery\DeliveryQueries(), interface_exists(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class) ? new \Elcreator\aFina\Commerce\JournalOrderStatusHistory() : null));
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
         new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
@@ -820,6 +822,19 @@ function fakturoidWork(array $s, int $rounds = 5): void
 {
     for ($i = 0; $i < $rounds && $s['worker']->run(50)->claimed > 0; $i++) {
     }
+}
+
+/** Records in aFina's journal what an event did to the status of order 1001; `$before` null: not known. */
+function fakturoidStatusChange(\Elcreator\aFina\Events\IntegrationEvent $event, ?int $before, ?int $after, ?string $at = null): \Elcreator\aFina\Events\IntegrationEvent
+{
+    $journal = \Illuminate\Support\Facades\DB::table('afina_source_journal');
+    $revision = 1 + (int) $journal->clone()->where('source', $event->source)->where('aggregate_key', 'order:1001')->max('revision');
+    $journal->insert(['source' => $event->source, 'environment' => 'live', 'aggregate_key' => 'order:1001', 'revision' => $revision,
+        'mutation_key' => "{$event->source}:live:order:1001:{$revision}", 'event_id' => $event->event_id,
+        'before' => $before === null ? null : json_encode(['status' => $before]), 'after' => $after === null ? null : json_encode(['status' => $after]),
+        'fingerprint' => 'sha256:' . str_repeat('0', 64), 'created_at' => $at === null ? Carbon::now() : Carbon::parse($at)]);
+
+    return $event;
 }
 
 /** The shop's OrderUpdated of order 1001. */
