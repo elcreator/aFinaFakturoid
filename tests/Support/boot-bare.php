@@ -44,6 +44,7 @@ $optional = array_values(array_filter(
     static fn (string $class) => str_contains($class, 'aFina\\Finance\\')
         || str_contains($class, 'aFina\\Documents\\')
         || str_contains($class, 'aFina\\Commerce\\')
+        || str_contains($class, 'aFinaFakturoid\\Mcp\\')
         || str_contains($class, 'eMCP')
         || str_contains($class, 'Laravel\\Mcp')
         || str_contains($class, 'aFinaFakturoid\\Testing\\'),

@@ -76,6 +76,8 @@ All keys are in `config/aFinaFakturoid.php`. "Per connection" means `overrides` 
 | `site` | text, `default` | no | Part of every `custom_id`: `evo:<site>:<order source>:order:<id>`. Do not change it once documents exist. See [Customers](routing-and-mappings.md#customers-subjects) |
 | `fakturoid.timezone` | time zone, `Europe/Prague` | yes | The zone of Fakturoid dates and months. See [Plans and quotas](connection.md#plans-and-quotas) |
 | `operations.absent_margin_seconds` | int, `120` | yes | Added to `http.timeout` before a send of unknown outcome is decided. See [Fakturoid API notes](fakturoid-api-notes.md) |
+| `mcp.enabled` | bool, `true` | no | `false` registers no `fakturoid.*` MCP tool. They are also absent when eMCP (evolution-cms/emcp) is not installed. See [MCP tools](connection.md#mcp-tools-for-ai-agents) |
+| `mcp.server` | text or `null` | no | The eMCP server the tools join; `null` is aFina's server (`cms.settings.aFina.mcp.server`) |
 
 ### HTTP
 

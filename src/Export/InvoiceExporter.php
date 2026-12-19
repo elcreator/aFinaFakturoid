@@ -74,7 +74,7 @@ final class InvoiceExporter
      * @return array<string, mixed> the delivery receipt: `skipped`, or the invoice, its K44 document and the payment
      * @throws FakturoidException
      */
-    public function export(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null): array
+    public function export(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?Capture $capture = null, ?\DateTimeImmutable $triggerAt = null, ?string $actor = null): array
     {
         $route = $this->router->route($order);
         $invoice = $this->references->invoice($connection, $order);
@@ -98,7 +98,7 @@ final class InvoiceExporter
 
             // Pinned before the create: a route that changed meanwhile cannot let two connections issue.
             $this->router->ensurePinned($connection, $order, $route, 'invoice');
-            [$invoice, $drift] = $this->issue($connection, $order, $client, $trigger, $capture, $triggerAt);
+            [$invoice, $drift] = $this->issue($connection, $order, $client, $trigger, $capture, $triggerAt, $actor);
             $receipt += array_filter(['drift_minor' => $drift], static fn ($v) => $v !== null && $v !== 0);
         }
 
@@ -236,7 +236,7 @@ final class InvoiceExporter
      * @return array{IssuedInvoice, ?int} the invoice and the drift of Fakturoid's total from the order total (created only)
      * @throws FakturoidException
      */
-    private function issue(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt): array
+    private function issue(Connection $connection, OrderSnapshot $order, FakturoidClient $client, string $trigger, ?Capture $capture, ?\DateTimeImmutable $triggerAt, ?string $actor = null): array
     {
         $match = $this->subjects->resolve($connection, $order, $client);
         $links = [];
@@ -266,7 +266,7 @@ final class InvoiceExporter
                 if ($this->proformaMayExist($connection, $order, $db)) {
                     throw self::proformaOpen($order);
                 }
-            });
+            }, $actor);
         } catch (ValidationFailed $e) {
             if ($e->errorCode === 'VALIDATION_SUBJECT_ID' && $match->via === SubjectMatch::REFERENCE) {
                 throw $this->subjects->staleReference($order, $match->subjectId);

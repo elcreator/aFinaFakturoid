@@ -66,15 +66,15 @@ final class InvoiceIssuer
 
     /**
      * The invoice of the order. `$guard` runs right before the POST under the order's lock and throws to stop it
-     * (rule 4: no invoice next to a proforma that may exist).
+     * (rule 4: no invoice next to a proforma that may exist). `$actor` (`mcp:<id>`, `console`) is kept on the intent.
      *
      * @param \Closure(ConnectionInterface): void|null $guard
      * @throws FakturoidException ReviewRequired, InDoubt, Transient or Fakturoid's refusal
      */
-    public function issue(Connection $connection, OrderSnapshot $order, InvoiceDraft $draft, FakturoidClient $client, ?\Closure $guard = null): IssuedInvoice
+    public function issue(Connection $connection, OrderSnapshot $order, InvoiceDraft $draft, FakturoidClient $client, ?\Closure $guard = null, ?string $actor = null): IssuedInvoice
     {
         $key = self::invoiceKey($connection, $order);
-        $intent = $this->intents->open($connection, $order, self::INVOICE, $key, (string) $draft->payload['custom_id']);
+        $intent = $this->intents->open($connection, $order, self::INVOICE, $key, (string) $draft->payload['custom_id'], null, $actor);
 
         return $this->create($connection, $order, $draft->payload, $client, $intent, ['total_minor' => $draft->total->amount_minor, 'currency' => $draft->total->currency], $guard);
     }

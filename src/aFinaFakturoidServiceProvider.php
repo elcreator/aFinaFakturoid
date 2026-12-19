@@ -71,6 +71,8 @@ use Elcreator\aFinaFakturoid\Inbound\InboundTarget;
 use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
 use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
 use Elcreator\aFinaFakturoid\Inbound\Poller;
+use Elcreator\aFinaFakturoid\Inbound\PollRequests;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceActions;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Proforma\ProformaActions;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
@@ -298,6 +300,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             $app->make(Advances::class),
         ));
+        $this->app->singleton(PollRequests::class, static fn ($app) => new PollRequests($app->make(FakturoidConnections::class), $app->make(Poller::class), $app->make(TaskQueue::class)));
         $this->app->singleton(PollJob::class, static fn ($app) => new PollJob($app->make(ConnectionRepository::class), $app->make(Poller::class)));
         $this->app->singleton(Webhooks::class, static fn ($app) => new Webhooks($app->make(ConnectionRepository::class), $app->make(FakturoidClients::class), $app->make(Clock::class)));
     }
@@ -378,6 +381,16 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ProformaExporter::class),
             $app->make(ReviewQueue::class),
             $app->make(IssueIntents::class),
+            $app->bound('log') ? $app->make('log') : null,
+        ));
+        $this->app->singleton(InvoiceActions::class, static fn ($app) => new InvoiceActions(
+            $app->make(OrderReader::class),
+            $app->make(Router::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(InvoiceExporter::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Clock::class),
             $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(InvoiceDelivery::class, static fn ($app) => new InvoiceDelivery(
@@ -476,6 +489,26 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         )));
         Schedules::everyMinute($this->app, 'fakturoid:poll');
         Schedules::every($this->app, 'fakturoid:advances', 60);
+        $this->registerMcpTools();
+    }
+
+    /**
+     * Offers the `fakturoid.*` tools to AI agents when eMCP (evolution-cms/emcp) is installed, on aFina's shared admin
+     * and MCP layer. A soft dependency: the tool classes extend Laravel MCP's Tool, which exists only alongside eMCP, so
+     * without it nothing under Mcp is loaded. Switched off by `enabled` or `mcp.enabled`.
+     */
+    private function registerMcpTools(): void
+    {
+        $registry = 'EvolutionCMS\\eMCP\\Services\\ToolRegistry';
+
+        if (!(bool) $this->app['config']->get('cms.settings.' . self::NAME . '.mcp.enabled', true)
+            || !interface_exists('EvolutionCMS\\eMCP\\Contracts\\ToolProvider') || !class_exists($registry)
+            || !class_exists('Elcreator\\aFina\\Mcp\\CompatWriteGate')) {
+            return;
+        }
+
+        \Elcreator\aFina\Mcp\Compat::ensure();
+        $this->app->make($registry)->register(new Mcp\ToolProvider());
     }
 
     private static function enabled(Container $app): bool

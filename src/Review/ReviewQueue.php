@@ -213,6 +213,19 @@ final class ReviewQueue
     }
 
     /** Open items of all connections, only those raised at or after `$since` when given. */
+    /** Open items of one connection per code, counted in the database (no page limit). @return array<string, int> */
+    public function openCountsByCode(string $connectionId): array
+    {
+        $counts = [];
+
+        foreach ($this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('status', ReviewItem::OPEN)
+            ->selectRaw('code, COUNT(*) AS n')->groupBy('code')->orderBy('code')->get() as $row) {
+            $counts[(string) $row->code] = (int) $row->n;
+        }
+
+        return $counts;
+    }
+
     public function openCount(?\DateTimeInterface $since = null): int
     {
         return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)

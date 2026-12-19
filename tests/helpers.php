@@ -627,6 +627,7 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
         },
         $s['poster'],
     );
+    $s['invoiceActions'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['exporter'], $s['reviews'], $s['clock']);
     $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews'], $s['issueIntents']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas']);
@@ -781,6 +782,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['checkpoints'] = new \Elcreator\aFina\Checkpoints\CheckpointRepository();
     $s['poller'] = $poller['poller'] = new \Elcreator\aFinaFakturoid\Inbound\Poller($s['clients'], $s['checkpoints'], $s['targets'], $s['inboundQueue'], $s['sync'], $s['states'], $s['clock'], $s['advances']);
     $s['pollJob'] = new \Elcreator\aFinaFakturoid\Inbound\PollJob($s['repo'], $s['poller']);
+    $s['pollRequests'] = new \Elcreator\aFinaFakturoid\Inbound\PollRequests($s['connections'], $s['poller'], $s['queue']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\InboundJob::TYPE, $s['inboundJob']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\PollJob::TYPE, $s['pollJob']);
     $s['webhooks'] = new \Elcreator\aFinaFakturoid\Inbound\Webhooks($s['repo'], $s['clients'], $s['clock']);
