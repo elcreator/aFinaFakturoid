@@ -1,5 +1,7 @@
 <?php
 
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /** The manager icon pair: a Tabler name the installed set has (3.6) and a Font Awesome 5 fallback (3.5). */
 it('names a manager icon the Tabler set has, with a Font Awesome fallback', function () {
     $source = (string) file_get_contents(dirname(__DIR__, 2) . '/src/aFinaFakturoidServiceProvider.php');

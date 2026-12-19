@@ -84,10 +84,11 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             new ConnectionField('contact_email', required: true, label: $t('field_contact_email'), help: $t('field_contact_email_help')),
             new ConnectionField('client_id', required: true, secret: true, label: $t('field_client_id'), help: $t('field_client_id_help')),
             new ConnectionField('client_secret', required: true, secret: true, label: $t('field_client_secret'), help: $t('field_client_secret_help')),
-            new ConnectionField('webhook_token', secret: true, label: $t('field_webhook_token'), help: $t('field_webhook_token_help')),
+            new ConnectionField(...(property_exists(ConnectionField::class, 'afterCreate') ? ['afterCreate' => true] : []),
+                key: 'webhook_token', secret: true, label: $t('field_webhook_token'), help: $t('field_webhook_token_help')),
             new ConnectionField('vat_payer', 'enum', options: self::VAT_PAYER, label: $t('field_vat_payer'), help: $t('field_vat_payer_help')),
             new ConnectionField('plan', 'enum', options: Plans::OPTIONS, label: $t('field_plan'), help: $t('field_plan_help')),
-        ], $t('connection_fakturoid'))];
+        ], $t('connection_fakturoid'), ...(property_exists(ConnectionSchema::class, 'accountField') ? ['accountField' => 'account_slug'] : []))];
     }
 
     public function validate(array $fields, ConnectionSchema $schema, string $environment, ?Connection $current = null): array
