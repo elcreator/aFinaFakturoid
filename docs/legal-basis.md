@@ -134,8 +134,9 @@ package that are not listed here will be covered by a later backfill.
   payer's evidence in the cases it lists. A VAT payer's invoice is therefore never cancelled or deleted after a
   refund or a cancelled order: Fakturoid's correction (`document_type: correction`) takes back the refunded part,
   or the whole invoice. The 15 days run from the day of LB-CZ-VAT-42-3. The package issues the correction when aFina
-  reports the refund or the cancellation; a cancellation first waits for an open payment of the order to end, and no
-  deadline alert covers that wait. A refund still to be corrected (parked, or under a review) is alerted
+  reports the refund or the cancellation; a cancellation first waits for an open payment of the order to end, at
+  most `orders.cancel_payment_wait_days` (10 days by default, the package's choice inside the 15), then a person is
+  asked (`CANCEL_PAYMENT_UNSETTLED`). A refund still to be corrected (parked, or under a review) is alerted
   before and after the deadline (`RefundDeadlines`, business buyers by default; owner default 2026-12-08).
 - **Version relied on:** consolidated text in force from 2026-01-01 to 2026-12-31
 - **Checked:** 2026-12-08
@@ -143,7 +144,8 @@ package that are not listed here will be covered by a later backfill.
   https://www.zakonyprolidi.cz/cs/2004-235 (version in force 2026-01-01 to 2026-12-31)
 - **Used in:** `Corrections` (one correction per invoice), `Refunds::handle()` (a VAT payer's refund),
   `RefundDeadlines::DEADLINES['CZ']` (15 days from the refund),
-  `Cancellations` (an unpaid invoice of a cancelled order), `invoice.cancel_mode` (config), `fakturoid:refund`
+  `Cancellations` (an unpaid invoice of a cancelled order), `invoice.cancel_mode` (config),
+  `CancellationWaits` and `orders.cancel_payment_wait_days` (the wait before that correction), `fakturoid:refund`
 
 ### LB-CZ-VAT-42-3: the day of a correction
 

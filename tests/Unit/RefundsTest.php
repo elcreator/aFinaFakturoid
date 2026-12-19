@@ -1904,7 +1904,8 @@ it('asks a person when the awaited payment of a cancelled order brought money', 
         ->and(($this->corrections)())->toBe([]);
 });
 
-it('raises CANCEL_PAYMENT_UNSETTLED at the parking deadline, and closes it when the payment ends later', function () {
+it('raises CANCEL_PAYMENT_UNSETTLED at a parking deadline earlier than the limit, and closes it when the payment ends later', function () {
+    ($this->setUp)(['orders' => ['cancel_payment_wait_days' => 365]]);
     ($this->unpaid)();
     $run = fakturoidCancelledWithOpenPayment($this, 'unknown');
     $run();
@@ -1927,6 +1928,114 @@ it('raises CANCEL_PAYMENT_UNSETTLED at the parking deadline, and closes it when 
     expect(($this->reviews)())->toBe([])
         ->and(($this->corrections)())->toHaveCount(1);
 });
+
+/** The services again with other settings, on the same database and worker. */
+function fakturoidResettle(object $test, array $settings): void
+{
+    $subscriptions = $test->s['subscriptions'];
+    ($test->setUp)($settings);
+    $test->s['subscriptions'] = $subscriptions;
+    ($test->order)(['status' => 9]);
+}
+
+it('ends the wait at its own limit to the minute, without any event, also with rare rechecks', function (?\Elcreator\aFina\Delivery\Parking $parking) {
+    ($this->setUp)(parking: $parking);
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $start = \Carbon\Carbon::now();
+
+    // Only runs the kernel itself schedules: each at the delivery's next_at.
+    for ($delivery = $run($parking), $runs = 0; $delivery->status === 'parked' && $runs < 100; $runs++) {
+        $next = \Carbon\Carbon::parse($delivery->next_at);
+        fakturoidTravel($this->fake, max(1, (int) ceil(\Carbon\Carbon::now()->diffInSeconds($next))));
+        $delivery = $run($parking);
+    }
+
+    expect($delivery->status)->toBe('succeeded')
+        ->and((int) round($start->diffInSeconds(\Carbon\Carbon::now())))->toBeGreaterThanOrEqual(10 * 86400)->toBeLessThan(10 * 86400 + 60)
+        ->and(($this->reviews)(ReviewRequired::CANCEL_PAYMENT_UNSETTLED))->toHaveCount(1)
+        ->and(($this->corrections)())->toBe([]);
+})->with(['the default rechecks' => [null], 'rechecks up to 30 days apart' => [new \Elcreator\aFina\Delivery\Parking(recheckMaxSeconds: 30 * 86400)]]);
+
+it('still parks one minute before the limit, and an ended payment then needs no person', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    fakturoidTravel($this->fake, 10 * 86400 - 60);
+    $before = $run();
+    DB::table('afina_payments')->update(['status' => 'failed']);
+    fakturoidTravel($this->fake, 60);
+
+    expect($before->status)->toBe('parked')
+        ->and($run()->status)->toBe('succeeded')
+        ->and(($this->reviews)())->toBe([])
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(DB::table('fakturoid_cancellation_waits')->count())->toBe(0);
+});
+
+it('applies a limit lowered or raised during the wait', function (int $days, int $travelled, string $status, int $reviews) {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    fakturoidResettle($this, ['orders' => ['cancel_payment_wait_days' => $days]]);
+    fakturoidTravel($this->fake, $travelled * 86400);
+
+    expect($run()->status)->toBe($status)
+        ->and(($this->reviews)(ReviewRequired::CANCEL_PAYMENT_UNSETTLED))->toHaveCount($reviews);
+})->with(['lowered' => [3, 4, 'succeeded', 1], 'raised' => [20, 15, 'parked', 0]]);
+
+it('counts the wait from its start across order events and retries, and asks again at once after it', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    $since = DB::table('fakturoid_cancellation_waits')->value('waiting_since');
+
+    foreach ([3, 6] as $day) {
+        fakturoidTravel($this->fake, 3 * 86400);
+        $this->s['publisher']->publish(fakturoidOrder1001Updated("2026-12-1{$day}T11:00:00.000Z"));
+        $run();
+    }
+
+    // A failed read ends the kernel's park, and with it the kernel's own count.
+    fakturoidTravel($this->fake, 86400);
+    $this->fake->inject(\Elcreator\aFinaFakturoid\Testing\Fault::serverError(), 'GET', 'accounts/*/invoices/*.json', 10);
+    $retried = $run();
+    $this->fake->clearFaults();
+    fakturoidTravel($this->fake, 86400);
+    $parked = $run();
+    fakturoidTravel($this->fake, 2 * 86400);
+    $run();
+    $run();
+    $statuses = DB::table('afina_deliveries')->where('consumer_id', \Elcreator\aFinaFakturoid\Delivery\OrdersSubscriber::consumerId($this->s['connection']->id()))->pluck('status')->all();
+
+    expect([$retried->status, $retried->parked_at])->toBe(['retry', null])
+        ->and([$parked->status, $parked->parked_at > $since])->toBe(['parked', true])
+        ->and(DB::table('fakturoid_cancellation_waits')->value('waiting_since'))->toBe($since)
+        ->and($statuses)->toBe(['succeeded', 'succeeded', 'succeeded'])
+        ->and(($this->reviews)())->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::CANCEL_PAYMENT_UNSETTLED))->toHaveCount(1);
+});
+
+it('starts the count afresh when the order is cancelled again after it was restored', function () {
+    ($this->unpaid)();
+    $run = fakturoidCancelledWithOpenPayment($this);
+    $run();
+    fakturoidTravel($this->fake, 8 * 86400);
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 1]));
+    $run();
+    $restored = DB::table('fakturoid_cancellation_waits')->count();
+    fakturoidTravel($this->fake, 3 * 86400);
+
+    expect($restored)->toBe(0)
+        ->and(($this->cancelled)()->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('never waits for ever on an invalid limit', function (mixed $value, int $days) {
+    ($this->setUp)(['orders' => ['cancel_payment_wait_days' => $value]]);
+
+    expect((new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($this->s['settings']))->days($this->s['connection']))->toBe($days);
+})->with([[5, 5], ['7', 7], [0, 10], [-3, 10], [null, 10], ['', 10], ['never', 10], [2.5, 10], [true, 10], [false, 10], [['x' => 1], 10], ['99999999999999999999', 10]]);
 
 it('leaves an order restored during the wait to the restoring event', function () {
     ($this->setUp)(['invoice' => ['trigger' => 'on_status', 'supply_statuses' => [3]]]);

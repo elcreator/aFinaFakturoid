@@ -358,13 +358,17 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     it ends only when the provider reports it or a checkout tries the same payment again, which a cancelled order
     seldom does.
   - *When nothing ends it.* A provider that does neither, or an `unknown` payment, can stay open for ever. An operator
-    can end a pending one with **Cancel payment** on aFina's Payments tab, where the provider supports it. At the
-    parking deadline (aFina's `delivery.park.max_days`, 90 days; `max_days_by_consumer` with the key `afinafakturoid/*`
-    sets another one for every wait of this package) the review `CANCEL_PAYMENT_UNSETTLED` names the payment and the
+    can end a pending one with **Cancel payment** on aFina's Payments tab, where the provider supports it. After
+    `orders.cancel_payment_wait_days` (10 days) the review `CANCEL_PAYMENT_UNSETTLED` names the payment and the
     document for a person. If the payment ends later, the next event of the order finishes the cancellation and closes the review.
-    A Czech VAT payer's correction is due within 15 days (LB-CZ-VAT-42), and nothing alerts on a cancellation
-    that waits longer. A lower limit asks a person sooner, but it also ends every other wait of the package sooner,
-    as a dead delivery.
+  - *How the limit counts.* From the first time the package saw the cancelled order wait (table
+    `fakturoid_cancellation_waits`, one row per connection and order). Further order events, rechecks and retries do
+    not restart it, and after it a new event of the order asks again at once. An order restored and cancelled again starts a
+    new count. The delivery runs at the limit itself, without any event; a limit changed during the wait
+    applies from the next recheck. The setting only shortens the wait: aFina's parking deadline
+    (`delivery.park.max_days`, 90 days, or `max_days_by_consumer`) raises the same review when it is earlier.
+  - *Why 10 days.* A Czech VAT payer's correction is due within 15 days (LB-CZ-VAT-42), so the default leaves five
+    for the person. No other alert watches a cancellation that waits, so keep a higher limit inside your own deadline.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then

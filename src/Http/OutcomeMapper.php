@@ -49,7 +49,7 @@ final class OutcomeMapper
                 ? DeliveryOutcome::wait(DeliveryOutcome::INACTIVE, self::SERVICE_UNAVAILABLE . ': Fakturoid does not answer even a cheap read. ' . $reason)
                 : DeliveryOutcome::retry($reason),
             $error instanceof InDoubt => DeliveryOutcome::retry($reason),
-            $error instanceof WaitingFor => DeliveryOutcome::park($error->errorCode, $reason, $error->wakeOn, null, $error->remedy()),
+            $error instanceof WaitingFor => DeliveryOutcome::park($error->errorCode, $reason, $error->wakeOn, null, $error->remedy(), $error->wakeAt),
             default => DeliveryOutcome::permanent($reason, $error->remedy() ?? '', strtolower($error->errorCode)),
         };
     }

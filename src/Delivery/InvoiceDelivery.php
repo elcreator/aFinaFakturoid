@@ -25,6 +25,7 @@ use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
 use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
+use Elcreator\aFinaFakturoid\Refunds\CancellationWaits;
 use Elcreator\aFinaFakturoid\Refunds\Refund;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
@@ -41,7 +42,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * - a review is raised and the delivery acknowledged; every other error goes through OutcomeMapper;
  * - `refunds.v1` hands each refunded order to Refunds (spec §13.1); a cancelled order with documents in the
  *   connection goes to Cancellations (§13.3), whatever the triggers say. One that waits for an open payment gets its
- *   review on the run at the park's deadline.
+ *   review once `orders.cancel_payment_wait_days` have passed since the first such wait of the order
+ *   (CancellationWaits), or on the run at the park's deadline when that is earlier.
  */
 final class InvoiceDelivery
 {
@@ -62,6 +64,7 @@ final class InvoiceDelivery
         private readonly ?Cancellations $cancellations = null,
         private readonly ?DeliveryQueries $deliveries = null,
         private readonly ?Parking $parking = null,
+        private readonly ?CancellationWaits $waits = null,
     ) {
     }
 
@@ -248,6 +251,10 @@ final class InvoiceDelivery
                 throw $e;
             }
 
+            if ($documents) {
+                $this->waits?->end($connection, $event->source, $event->source_entity_id);
+            }
+
             // A cancellation that waited for a payment and whose order was restored meanwhile: the restoring event, delivered
             // next, acts on the live order. This one would date it by the cancellation.
             if ($documents && $this->park($connection, $event)?->code === WaitingFor::AWAITING_PAYMENT_OUTCOME) {
@@ -334,8 +341,17 @@ final class InvoiceDelivery
         $day = $this->eventDay($connection, $event) ?? \DateTimeImmutable::createFromInterface(Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable())
             ->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
-        $cancellation = $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
-            fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source), $this->waitOver($connection, $event));
+        try {
+            $cancellation = $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,
+                fn (): bool => $this->orders->stillCancelled($connection, $event->source_entity_id, $event->source), $this->waitOver($connection, $event));
+        } catch (WaitingFor $e) {
+            throw $this->limited($connection, $event, $e);
+        }
+
+        // An unsettled payment keeps its start: a later event of the order asks again instead of waiting anew.
+        if (!in_array(ReviewRequired::CANCEL_PAYMENT_UNSETTLED, array_column($cancellation, 'review'), true)) {
+            $this->waits?->end($connection, $event->source, $event->source_entity_id);
+        }
 
         $proforma = $cancellation['proforma'] ?? [];
         $settled = isset($proforma['cancelled']) || in_array($proforma['skipped'] ?? null, ['cancelled', 'order_not_cancelled'], true);
@@ -360,11 +376,49 @@ final class InvoiceDelivery
     }
 
     /**
-     * Whether the delivery's park is at its deadline, as the kernel counts it (a limit lowered meanwhile applies at
-     * once): its worker buries a delivery that parks again then (parked_expired). A little early, as this run takes time.
+     * The wait for an open payment, counted from the order's first one. The kernel's rechecks go on (a payment may end
+     * without an event); only the one that would come after the limit is moved to it, so the review is not late. Not the
+     * park's `until`: the kernel would keep it for every later wait of the delivery.
+     */
+    private function limited(Connection $connection, IntegrationEvent $event, WaitingFor $wait): WaitingFor
+    {
+        if ($this->waits === null) {
+            return $wait;
+        }
+
+        $this->waits->begin($connection, $event->source, $event->source_entity_id);
+        $end = $this->waitEnd($connection, $event);
+        $now = Carbon::now();
+        $recheck = $this->parking === null ? null : $now->copy()->addSeconds($this->parking->recheckSeconds($this->park($connection, $event)?->rechecks ?? 0));
+
+        if ($end === null || ($recheck !== null && $end->greaterThan($recheck))) {
+            return $wait;
+        }
+
+        // The kernel ignores a time already past, such as a limit reached during this run.
+        return new WaitingFor($wait->errorCode, $wait->getMessage(), $wait->wakeOn, $end->max($now->copy()->addSecond()));
+    }
+
+    /** When the order's wait for an open payment ends: after its own limit, or the kernel's for this consumer when that is shorter. */
+    private function waitEnd(Connection $connection, IntegrationEvent $event): ?Carbon
+    {
+        $days = $this->waits?->days($connection);
+
+        return $days === null ? null : $this->waits->since($connection, $event->source, $event->source_entity_id)
+            ?->addDays($this->parking === null ? $days : min($days, $this->parking->maxDays(OrdersSubscriber::consumerId($connection->id()))));
+    }
+
+    /**
+     * Whether the wait for an open payment has ended: its own limit (waitEnd()), or the delivery's park is at its
+     * deadline, as the kernel counts it (a limit lowered meanwhile applies at once): its worker buries a delivery that
+     * parks again then (parked_expired). The latter a little early, as this run takes time.
      */
     private function waitOver(Connection $connection, IntegrationEvent $event): bool
     {
+        if ($this->waitEnd($connection, $event)?->lessThanOrEqualTo(Carbon::now())) {
+            return true;
+        }
+
         $park = $this->park($connection, $event);
 
         if ($this->parking === null || $park?->since === null) {

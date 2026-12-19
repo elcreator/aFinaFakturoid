@@ -51,6 +51,7 @@ use Elcreator\aFinaFakturoid\Console\WebhooksRotateCommand;
 use Elcreator\aFinaFakturoid\Delivery\Consumers;
 use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
+use Elcreator\aFinaFakturoid\Refunds\CancellationWaits;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
@@ -409,6 +410,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Cancellations::class),
             $app->make(DeliveryQueries::class),
             $app->make(Parking::class),
+            $app->make(CancellationWaits::class),
         ));
         // Refunds and cancellations (FK09, spec §13).
         $this->app->singleton(Corrections::class, static fn ($app) => new Corrections(
@@ -423,6 +425,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
         ));
+        $this->app->singleton(CancellationWaits::class, static fn ($app) => new CancellationWaits($app->make(Settings::class)));
         $this->app->singleton(Cancellations::class, static fn ($app) => new Cancellations(
             $app->make(OperationRunner::class),
             $app->make(OrderReferences::class),
