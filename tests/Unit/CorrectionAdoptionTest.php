@@ -166,3 +166,51 @@ it('takes the Fakturoid document id as the input of the Reviews tab action', fun
 
     expect($this->s['reviews']->find($item->id)->isOpen())->toBeFalse();
 });
+
+it('lets a person record the correction by hand again when the item was not closed after the ledger took it', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $document = (string) ($this->byHand)('24.20');
+    $row = DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first();
+
+    // The ledger takes the correction, then closing the item fails (another review linked to the row meanwhile).
+    $blocked = $this->s['adoptions']->blocked($item);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
+    expect(fn () => $this->s['adoptions']->adopt($item, $blocked, $document, 'manager:7', 'issued by hand', false))->toThrow(ReviewException::class);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+
+    expect(($this->ours)()[1])->toMatchObject(['status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL])
+        ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue()
+        ->and($this->actions->decisions($item))->toBe([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE])
+        ->and(fn () => $this->actions->resolve($item->id, 'manager:7', 'done'))->toThrow(ReviewException::class, 'stays open')
+        // The ledger holds the correction issued: it is not released as not due.
+        ->and(fn () => $this->actions->decide($item->id, ReviewActions::NO_CORRECTION_DUE, 'manager:7', 'none', false))->toThrow(ReviewException::class, 'record_external');
+
+    expect(($this->record)($item->id, $document)->status)->toBe('resolved')
+        ->and(DB::table(RefundLog::TABLE)->where('id', $row->id)->first())->toMatchObject(['status' => RefundLog::CORRECTED, 'decision' => RefundLog::ADOPTED, 'correction_id' => $document])
+        ->and(($this->ours)())->toHaveCount(2)
+        ->and(($this->refund)('refund-fact-2')->receipt)->toMatchArray(['skipped' => 'correction_documented']);
+});
+
+it('lets a person release the correction as not due again when the item was not closed after the ledger released it', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $row = DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first();
+
+    $blocked = $this->s['adoptions']->blocked($item);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
+    expect(fn () => $this->s['adoptions']->abandon($item, $blocked, 'manager:7', 'the same money as refund 1'))->toThrow(ReviewException::class);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+
+    expect(($this->ours)()[1])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => CorrectionAdoptions::NOT_DUE])
+        ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue()
+        // Released already: no document is recorded for it now.
+        ->and(fn () => ($this->record)($item->id, (string) ($this->byHand)('24.20')))->toThrow(ReviewException::class, 'no_correction_due');
+
+    expect($this->actions->decide($item->id, ReviewActions::NO_CORRECTION_DUE, 'manager:7', 'the same money as refund 1', false)->status)->toBe('dismissed')
+        ->and(DB::table(RefundLog::TABLE)->where('id', $row->id)->first())->toMatchObject(['status' => RefundLog::RESOLVED, 'decision' => RefundLog::NOT_DUE])
+        ->and(($this->ours)())->toHaveCount(2)
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
+});

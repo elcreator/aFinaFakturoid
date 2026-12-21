@@ -146,6 +146,24 @@ final class LedgerCorrections
         return null;
     }
 
+    /**
+     * The outcome a person already documented under `$key` or one of its next keys: the correction issued by the
+     * external route (adopt()), or abandoned as not due (`$notDue`). Null when there is none.
+     */
+    public function documented(string $originalId, string $key, string $notDue): ?CorrectionRecord
+    {
+        $found = null;
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
+                && (($r->status === CorrectionRecord::ISSUED && $r->route === Correction::EXTERNAL) || ($r->status === CorrectionRecord::ABANDONED && $r->reasonCode === $notDue))) {
+                $found = $r;
+            }
+        }
+
+        return $found;
+    }
+
     /** The API cannot issue the reserved correction: it stays due with `$code` until it is issued outside the API. */
     public function block(string $id, string $code): void
     {

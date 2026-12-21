@@ -416,6 +416,8 @@ invoice has left. The ledger moves no money and the package changes nothing else
   reservation is abandoned as `issued_total_differs`). One document stands for one correction: the ledger refuses it
   for a second refund. The second releases the held amount (`no_correction_due`) and always needs a reason, kept on
   the refund's row. A refund documented either way is skipped when its delivery runs again (`correction_documented`).
+  When the ledger took the outcome but the item did not close (a stop or a failure in between), the item stays open:
+  give the same action again (the same document for `record_external`) to close it; the other action is refused.
   In the console:
   `fakturoid:reviews --decide=<id> --action=record_external --input=document=<id> --reason="…"`.
 - A correction issued before the update is recorded from its credit note the next time its delivery meets it. A

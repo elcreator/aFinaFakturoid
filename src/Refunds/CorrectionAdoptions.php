@@ -18,6 +18,7 @@ use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Decimal;
@@ -57,7 +58,9 @@ final class CorrectionAdoptions
 
     /**
      * The refund row of an open CORRECTION_EXISTS item and the correction the ledger holds blocked for it; null when
-     * there is none (no ledger, an item of a cancellation, or one recorded meanwhile).
+     * there is none (no ledger, an item of a cancellation, or one recorded meanwhile). When a person's outcome reached
+     * the ledger but the item was not closed (a stop or a failure in between), that record is returned instead, so the
+     * same action can be given again to close the item.
      *
      * @return array{row: object, record: CorrectionRecord, original: string, connection: Connection}|null
      */
@@ -78,7 +81,8 @@ final class CorrectionAdoptions
 
         $order = self::order($connection, $row);
         $original = $this->references->documentId($connection, $order);
-        $record = $original === null ? null : $ledger->pending($original, Corrections::operationKey($connection, $order, (string) $row->fact_ref, (bool) $row->split));
+        $key = Corrections::operationKey($connection, $order, (string) $row->fact_ref, (bool) $row->split);
+        $record = $original === null ? null : $ledger->pending($original, $key) ?? $ledger->documented($original, $key, self::NOT_DUE);
 
         return $record === null ? null : ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection];
     }
@@ -94,6 +98,7 @@ final class CorrectionAdoptions
         ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection] = $blocked;
         $order = self::order($connection, $row);
         $client = $this->clients->forConnection($connection);
+        self::refuseOther($item, $record, CorrectionRecord::ABANDONED, self::NOT_DUE);
 
         if (preg_match('~^\s*([1-9]\d{0,18})\s*$~', $document, $m) !== 1) {
             throw new ReviewException(Lang::get('review_adopt_document_id'));
@@ -155,9 +160,12 @@ final class CorrectionAdoptions
     {
         // A documented outcome: never without a reason, from any screen.
         self::check($actor, $reason, true);
+        self::refuseOther($item, $blocked['record'], CorrectionRecord::ISSUED, ReviewActions::RECORD_EXTERNAL);
 
         try {
-            $this->corrections->ledger()?->abandon($blocked['record']->id, self::NOT_DUE);
+            if ($blocked['record']->status === CorrectionRecord::PENDING) {
+                $this->corrections->ledger()?->abandon($blocked['record']->id, self::NOT_DUE);
+            }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
         }
@@ -183,6 +191,14 @@ final class CorrectionAdoptions
 
             return $close();
         });
+    }
+
+    /** The ledger already holds the other outcome (`$status`): only that action closes the item now. */
+    private static function refuseOther(ReviewItem $item, CorrectionRecord $record, string $status, string $action): void
+    {
+        if ($record->status === $status) {
+            throw new ReviewException(Lang::get('review_outcome_recorded', ['id' => $item->id, 'action' => $action]));
+        }
     }
 
     private static function check(string $actor, string $reason, bool $requireReason): void
