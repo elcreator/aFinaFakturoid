@@ -48,6 +48,15 @@ it('shows each line of the invoice with its rate, amount and what is left after 
         ->and(RefundAllocation::positions(allocationInvoice() + ['transferred_tax_liability' => true], false)[0])->toMatchArray(['vat_minor' => 0, 'gross_minor' => 10000]);
 });
 
+it('keeps every minor digit of a line in a currency with three decimals', function () {
+    $invoice = ['id' => 7, 'currency' => 'KWD', 'vat_price_mode' => 'without_vat', 'lines' => [
+        ['id' => 11, 'name' => 'Book', 'quantity' => 1.0, 'unit_price' => 12.345, 'vat_rate' => 0.0],
+        ['id' => 12, 'name' => 'Pen', 'quantity' => 3.0, 'unit_price' => 0.333, 'vat_rate' => 0.0],
+    ]];
+
+    expect(array_column(RefundAllocation::positions($invoice, true), 'remaining_minor'))->toBe([12345, 999]);
+});
+
 it('reads a split of line numbers and amounts, a discount negative, and refuses anything else', function () {
     expect(RefundAllocation::parse("3=60.50;\n 2 = 112 ; 4=-12.10", 'CZK'))->toBe([2 => 11200, 3 => 6050, 4 => -1210]);
 

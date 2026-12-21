@@ -39,7 +39,7 @@ final class RefundAllocation
 
         foreach (array_values(array_filter(is_array($invoice['lines'] ?? null) ? $invoice['lines'] : [], 'is_array')) as $i => $line) {
             $quantity = (float) ($line['quantity'] ?? 1);
-            $amount = Decimal::minor(number_format($quantity * (float) ($line['unit_price'] ?? 0), 2, '.', ''), $currency) ?? 0;
+            $amount = Decimal::minor($quantity * (float) ($line['unit_price'] ?? 0), $currency) ?? 0;
             $rate = self::number((float) ($line['vat_rate'] ?? 0));
             $vat = !$charged ? 0 : (int) round($gross ? $amount * (float) $rate / (100 + (float) $rate) : $amount * (float) $rate / 100);
             $base = $gross ? $amount - $vat : $amount;
