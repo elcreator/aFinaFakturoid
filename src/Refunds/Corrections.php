@@ -237,9 +237,10 @@ final class Corrections
                 if ($reserved !== null) {
                     match ($e->errorCode) {
                         'VALIDATION_CORRECTION_ID' => $this->ledger->block($reserved['id'], LedgerCorrections::SECOND_UNSUPPORTED),
-                        // A non-payer's partial refund (Refunds::correct()): a person issues the follow-up document.
-                        'VALIDATION_DOCUMENT_TYPE' => $this->ledger->block($reserved['id'], LedgerCorrections::TYPE_UNSUPPORTED),
-                        default => $this->ledger->abandon($reserved['id'], LedgerCorrections::ISSUER_REFUSED),
+                        default => $e->errorCode === 'VALIDATION_DOCUMENT_TYPE' && AccountSnapshots::vatPayer($connection) === false
+                            // A non-payer's partial refund (Refunds::correct()): a person issues the follow-up document.
+                            ? $this->ledger->block($reserved['id'], LedgerCorrections::TYPE_UNSUPPORTED)
+                            : $this->ledger->abandon($reserved['id'], LedgerCorrections::ISSUER_REFUSED),
                     };
                 }
 
@@ -295,6 +296,26 @@ final class Corrections
             $invoiceDocument === null ? [] : [DocumentLink::document($invoiceDocument, 'corrects')]);
 
         return ['correction_id' => $correction->id, 'number' => $correction->number, 'document_id' => $recorded['document_id'], 'pdf' => $recorded['pdf']];
+    }
+
+    /**
+     * Records in aFina's ledger the order's cancel correction met again after its delivery stopped between the
+     * reference and the record (Cancellations): its reservation is issued with the credit note. A refund's correction
+     * is left to its own delivery, which comes back to issue().
+     *
+     * @param array{document_id: string} $recorded what record() answered
+     * @return array<string, string>
+     */
+    public function recordCancelInLedger(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, IssuedInvoice $correction, array $recorded): array
+    {
+        $original = $this->ledger?->installed() ? $this->references->documentId($connection, $order) : null;
+
+        if ($original === null || $this->references->correctionRef($connection, $order) !== self::CANCEL) {
+            return [];
+        }
+
+        return $this->recordInLedger($original, self::operationKey($connection, $order, self::CANCEL), $issued->currency, [], $recorded['document_id'],
+            $correction->issuedOn, 'cancel');
     }
 
     /** Links the refund to the correction's K44 document (relation `refund`). */
@@ -453,26 +474,38 @@ final class Corrections
      * unknown, ...) is a review, and nothing is sent.
      *
      * @param array<string, array{0: int, 1: int}> $rates
-     * @return array{id: string, key: string}
+     * @return array{id: string, key: string}|null null when the ledger cannot take what the package tells
      * @throws ReviewRequired CORRECTION_NOT_CORRECTABLE
      */
-    private function reserve(OrderSnapshot $order, IssuedInvoice $issued, string $original, string $key, array $rates, string $reason): array
+    private function reserve(OrderSnapshot $order, IssuedInvoice $issued, string $original, string $key, array $rates, string $reason): ?array
     {
         try {
             return $this->ledger->reserve($original, $key, $issued->currency, $rates, $reason);
-        } catch (CorrectionException|\InvalidArgumentException $e) {
-            $code = $e instanceof CorrectionException ? $e->reason : 'invalid';
+        } catch (\InvalidArgumentException) {
+            // What the package told is not a correction the ledger takes: it is left out, the correction is not held back.
+            return null;
+        } catch (CorrectionException $e) {
+            $code = $e->reason;
 
             throw new ReviewRequired(ReviewRequired::CORRECTION_NOT_CORRECTABLE, "aFina refuses the correction of Fakturoid invoice {$issued->number} ({$code}): {$e->getMessage()} No correction was issued.",
                 SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'reason' => $code]);
         }
     }
 
-    /** A correction Fakturoid's API cannot issue, as the invoice has one: reserved and blocked, so it stays due for a person. */
+    /**
+     * A correction Fakturoid's API cannot issue, as the invoice has one: reserved and blocked, so it stays due for a
+     * person. One the ledger refuses (more than is left) is not held; the review stays CORRECTION_EXISTS either way.
+     */
     private function blockSecond(OrderSnapshot $order, IssuedInvoice $issued, ?string $original, string $key, array $rates, string $reason): void
     {
-        if ($original !== null) {
-            $this->ledger->block($this->reserve($order, $issued, $original, $key, $rates, $reason)['id'], LedgerCorrections::SECOND_UNSUPPORTED);
+        try {
+            $reserved = $original === null ? null : $this->reserve($order, $issued, $original, $key, $rates, $reason);
+        } catch (ReviewRequired) {
+            return;
+        }
+
+        if ($reserved !== null) {
+            $this->ledger->block($reserved['id'], LedgerCorrections::SECOND_UNSUPPORTED);
         }
     }
 

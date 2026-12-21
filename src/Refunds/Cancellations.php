@@ -323,6 +323,7 @@ final class Cancellations
         // Corrected already: its record (K44, PDF) is finished first, in case it stopped between the reference and the record.
         if (($correction = $this->references->correction($connection, $order)) !== null) {
             $recorded = $this->corrections->record($connection, $order, $correction, $client);
+            $recorded += $this->corrections->recordCancelInLedger($connection, $order, $issued, $correction, $recorded);
 
             // A partial refund's correction leaves the rest of an unpaid invoice due, and the invoice takes no second one.
             if (!$paid && !$this->correctsAll($connection, $order, $issued, $invoice, $correction)) {

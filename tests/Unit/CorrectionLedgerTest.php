@@ -19,6 +19,12 @@ use Illuminate\Support\Facades\DB;
 
 // ACC-12: the Fakturoid side of aFina's correction ledger.
 
+if (!class_exists(CorrectionLedger::class)) {
+    it('needs an aFina with the correction ledger')->skip('this aFina has no Documents\\Corrections');
+
+    return;
+}
+
 beforeEach(function () {
     fakturoidBoot();
     $this->fake = FakeFakturoid::seeded();
@@ -129,6 +135,30 @@ it('reserves and blocks a second correction the invoice cannot take, so it stays
         ->and($issue)->toHaveCount(1)
         ->and($issue[0])->toMatchObject(['amountMinor' => 2100, 'code' => LedgerCorrections::SECOND_UNSUPPORTED])
         ->and(($this->position)()->remainingMinor)->toBe(12100 - 4200);
+});
+
+it('keeps CORRECTION_EXISTS and holds nothing for a second refund of an invoice taken back in full', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    ($this->refund)(['factId' => 'refund-fact-1', 'amount' => 12100]);
+
+    $second = ($this->refund)(['factId' => 'refund-fact-2', 'refundId' => '0192a4f0-7c1e-7d3a-9b1e-00000000f002']);
+
+    expect($second->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_EXISTS])
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->status, $r->netMinor], ($this->ours)()))->toBe([[CorrectionRecord::ISSUED, -12100]])
+        ->and(($this->position)()->duties(CorrectionDuty::ISSUE))->toBe([]);
+});
+
+it('abandons a VAT payer\'s correction Fakturoid refuses for its document type: nothing was issued', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->inject(Fault::refused('document_type', 'is not included in the list'), 'POST', 'accounts/*/invoices.json');
+
+    ($this->refund)();
+
+    expect(array_map(fn (CorrectionRecord $r) => [$r->status, $r->blockedCode, $r->reasonCode], ($this->ours)()))->toBe([
+        [CorrectionRecord::ABANDONED, null, LedgerCorrections::ISSUER_REFUSED],
+    ]);
 });
 
 it('blocks the correction Fakturoid refuses as a second one, and issues it by the external route later', function () {
@@ -267,6 +297,32 @@ it('settles a bank transfer sent back by hand as an external refund once Fakturo
         ->and($record->settlements[0])->toMatchObject(['kind' => Settlement::EXTERNAL_REFUND, 'ref' => 'fakturoid-payment-' . $correction['payments'][0]['id'],
             'amountMinor' => 2420, 'settledOn' => '2026-12-08', 'evidence' => 'Fakturoid payment ' . $correction['payments'][0]['id'] . ' of correction ' . $correction['number']])
         ->and(($this->position)()->duties(CorrectionDuty::SETTLE))->toBe([]);
+});
+
+it('issues the reservation of a cancel correction its delivery left between the reference and the record', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
+    $this->fake->advance(3600);
+    $key = Corrections::operationKey($this->s['connection'], fakturoidOrder(), Corrections::CANCEL);
+    // The delivery reserved the correction and stopped after Fakturoid issued it, before the ledger heard of it.
+    app(CorrectionLedger::class)->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, $key, 'CZK', [new CorrectionLine('21', -10000, -2100)], reasonCode: 'cancel'));
+    $without = new Corrections($this->s['issuer'], $this->s['issueIntents'], $this->s['orderRefs'], $this->s['recorder'], $this->s['queries'],
+        $this->s['registry'], $this->s['runner'], $this->s['reviews'], $this->s['settings'], $this->s['clock']);
+    $issued = $this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder());
+    $invoice = (array) $this->s['client']->get("invoices/{$issued->id}.json")->data;
+    $without->issue($this->s['connection'], fakturoidOrder(), $issued, $invoice, Corrections::CANCEL, Corrections::cancelLines($invoice),
+        (string) $invoice['vat_price_mode'], '2026-12-08', 'orders.cancel_reason', 12100, $this->s['client']);
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9));
+    $position = ($this->position)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->key, $r->status, $r->documentId !== null], ($this->ours)()))->toBe([[$key, CorrectionRecord::ISSUED, true]])
+        ->and($position->duties(CorrectionDuty::ISSUE))->toBe([])
+        ->and($position->duties(CorrectionDuty::REVIEW))->toBe([])
+        ->and($position->remainingMinor)->toBe(0);
 });
 
 it('works as before on an aFina without the correction ledger', function () {

@@ -396,21 +396,24 @@ invoice has left. The ledger moves no money and the package changes nothing else
 | aFina refuses it: more than is left, what is left unknown, another worker holds the rest | The review `CORRECTION_NOT_CORRECTABLE` with the reason; nothing is sent to Fakturoid |
 | Fakturoid issued it | Recorded (`issued`) with its credit note and date of issue; a repeat changes nothing |
 | The credit note's total differs from the reservation (as with `CORRECTION_TOTAL_MISMATCH`) | The reservation is abandoned (`issued_total_differs`) and the credit note recorded as Fakturoid issued it, under the next key |
-| The invoice has a correction already (`CORRECTION_EXISTS`), or Fakturoid refuses a second one | Reserved and blocked (`second_correction_unsupported`): it stays due until a person issues it in Fakturoid and records it in aFina by the external route |
-| Fakturoid offers no correction to a non-payer (`PARTIAL_REFUND_NON_VAT`) | Reserved and blocked (`correction_type_unsupported`) |
+| The invoice has a correction already (`CORRECTION_EXISTS`), or Fakturoid refuses a second one | Reserved and blocked (`second_correction_unsupported`): it stays due until a person issues it in Fakturoid and records it in aFina by the external route. One with nothing left to take back is not held; the review stays `CORRECTION_EXISTS` |
+| Fakturoid offers no correction to a non-payer's partial refund (`PARTIAL_REFUND_NON_VAT`) | Reserved and blocked (`correction_type_unsupported`) |
 | Fakturoid refused it for sure (a validation error) | Abandoned (`issuer_refused`); asked again, it is reserved afresh under the next key |
 | The answer was lost or the request failed on the way | Stays reserved; the next delivery finds the same reservation |
 | An aFina refund paid it back | Settled by that refund (its uuid), at most what is left to settle |
 | A bank transfer sent back by hand (`fakturoid:refund`) | Settled as an external refund, with Fakturoid's payment back as evidence, once Fakturoid recorded it |
 
-- A correction issued before the update is recorded from its credit note the next time its delivery meets it.
+- A correction issued before the update is recorded from its credit note the next time its delivery meets it. A
+  cancelled order's correction whose delivery stopped between Fakturoid's answer and the record is recorded when the
+  next event of the order finds it.
 - A failure of the ledger after the correction was issued does not fail the delivery: the receipt carries
   `ledger_error` or `ledger_settlement_error` with the ledger's reason, and aFina lists the correction's duty.
 - **Known limits.** The package records no VAT breakdown of its documents yet, so aFina checks a correction against
   the invoice in total. A credit of an unpaid invoice (a cancelled order, a refund before the invoice was paid) stays
   `settlement_due` in aFina: the ledger has no settlement for a credit that lowers the invoice's own open amount. A
   cancellation that finds a partial refund's correction (`CORRECTION_EXISTS` of a cancelled order) reserves nothing
-  in the ledger yet.
+  in the ledger yet. A blocked reservation holds its amount until it is recorded by the external route: dismissing its
+  review does not release it.
 
 ### Fresh and old cancellations
 
