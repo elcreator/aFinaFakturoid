@@ -179,8 +179,13 @@ it('lets a person record the correction by hand again when the item was not clos
     DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
     expect(fn () => $this->s['adoptions']->adopt($item, $blocked, $document, 'manager:7', 'issued by hand', false))->toThrow(ReviewException::class);
     DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+    // The refund's delivery again before the item is closed: it reserves and sends nothing, and parks on the same item.
+    $replay = ($this->refund)('refund-fact-2');
 
-    expect(($this->ours)()[1])->toMatchObject(['status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL])
+    expect($replay->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_EXISTS, 'review_id' => $item->id])
+        ->and(($this->ours)())->toHaveCount(2)
+        ->and(($this->items)())->toHaveCount(1)
+        ->and(($this->ours)()[1])->toMatchObject(['status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL])
         ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue()
         ->and($this->actions->decisions($item))->toBe([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE])
         ->and(fn () => $this->actions->resolve($item->id, 'manager:7', 'done'))->toThrow(ReviewException::class, 'stays open')
@@ -203,8 +208,13 @@ it('lets a person release the correction as not due again when the item was not 
     DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
     expect(fn () => $this->s['adoptions']->abandon($item, $blocked, 'manager:7', 'the same money as refund 1'))->toThrow(ReviewException::class);
     DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+    $replay = ($this->refund)('refund-fact-2');
 
-    expect(($this->ours)()[1])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => CorrectionAdoptions::NOT_DUE])
+    expect($replay->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_EXISTS, 'review_id' => $item->id])
+        ->and(($this->ours)())->toHaveCount(2)
+        ->and(($this->items)())->toHaveCount(1)
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([])
+        ->and(($this->ours)()[1])->toMatchObject(['status' => CorrectionRecord::ABANDONED, 'reasonCode' => CorrectionAdoptions::NOT_DUE])
         ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue()
         // Released already: no document is recorded for it now.
         ->and(fn () => ($this->record)($item->id, (string) ($this->byHand)('24.20')))->toThrow(ReviewException::class, 'no_correction_due');
@@ -213,4 +223,24 @@ it('lets a person release the correction as not due again when the item was not 
         ->and(DB::table(RefundLog::TABLE)->where('id', $row->id)->first())->toMatchObject(['status' => RefundLog::RESOLVED, 'decision' => RefundLog::NOT_DUE])
         ->and(($this->ours)())->toHaveCount(2)
         ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
+});
+
+it('lets a person record a correction within the tolerance again when the item was not closed after the ledger took it', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $document = (string) ($this->byHand)('24.21');
+    $row = DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first();
+
+    $blocked = $this->s['adoptions']->blocked($item);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
+    expect(fn () => $this->s['adoptions']->adopt($item, $blocked, $document, 'manager:7', 'issued by hand', false))->toThrow(ReviewException::class);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+
+    expect(($this->record)($item->id, $document)->status)->toBe('resolved')
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->status, $r->route, $r->netMinor], ($this->ours)()))->toBe([
+            [CorrectionRecord::ISSUED, Correction::API, -2420],
+            [CorrectionRecord::ABANDONED, Correction::API, -2420],
+            [CorrectionRecord::ISSUED, Correction::EXTERNAL, -2421],
+        ]);
 });

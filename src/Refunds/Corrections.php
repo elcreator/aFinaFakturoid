@@ -199,6 +199,11 @@ final class Corrections
         $rates = $original === null ? [] : self::ledgerRates($lines, $priceMode, $issued->currency);
         $reason = $ref === self::CANCEL ? 'cancel' : 'refund';
 
+        // A person's outcome reached the ledger but its review is still open (CorrectionAdoptions::blocked()): nothing is held or sent again.
+        if ($original !== null && $this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE) !== null) {
+            throw self::exists($order, $issued, $existing?->id);
+        }
+
         if ($existing !== null && $intent?->documentId !== $existing->id) {
             $this->blockSecond($order, $issued, $original, $key, $rates, $reason, $ledgerLines);
 
