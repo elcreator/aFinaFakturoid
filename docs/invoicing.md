@@ -330,7 +330,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   payment back for that correction and a person records it in Fakturoid by hand if needed. In the console:
   `fakturoid:reviews --decide=<id> --action=accept_total|no_refund_payment`.
 - **Never guessed.** Several VAT rates and no named lines (`REFUND_MIXED_RATES`), a named line the invoice does not
-  have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
+  have (`REFUND_LINE_UNKNOWN`) or cannot tell from same-name lines at other rates (`REFUND_LINE_AMBIGUOUS`; these three
+  a person splits, see [Splitting a refund over the invoice lines](#splitting-a-refund-over-the-invoice-lines)), money on a proforma or a final invoice (`REFUND_ON_ADVANCE`), an invoice issued
   after the refund (`REFUND_BEFORE_INVOICE`), a refund larger than the invoice (`REFUND_EXCEEDS_INVOICE`) and a
   correction total that differs (`CORRECTION_TOTAL_MISMATCH`) are reviews. A refund of an order still to be invoiced waits for the invoice; one of a cancelled order without an
   invoice is skipped.
@@ -403,6 +404,17 @@ invoice has left. The ledger moves no money and the package changes nothing else
 | An aFina refund paid it back | Settled by that refund (its uuid), at most what is left to settle |
 | A bank transfer sent back by hand (`fakturoid:refund`) | Settled as an external refund, with Fakturoid's payment back as evidence, once Fakturoid recorded it |
 
+- **A second correction a person issues by hand.** The review `CORRECTION_EXISTS` of a refund whose correction the
+  ledger holds blocked stays open until its outcome is documented: Resolve and Dismiss are refused, and it offers
+  **Record the correction issued by hand** (`record_external`) and **No correction is due** (`no_correction_due`).
+  The first takes the id of the correction the person issued in Fakturoid's own screens, reads it from Fakturoid now
+  and takes it only when it corrects the same invoice, is not cancelled, is in the invoice's currency, comes to the
+  held amount (within `rounding.tolerance_max_minor`) and is not the package's own correction of an earlier refund. It
+  is recorded in aFina's legal documents as a `credit_note` that `corrects` the invoice (reference `correction:<id>`),
+  issued in the ledger by the external route with the person as actor and the document as evidence, and the refund
+  counts as corrected. One document stands for one correction: the ledger refuses it for a second refund. The second
+  releases the held amount (`no_correction_due`) and always needs a reason, kept on the refund's row. In the console:
+  `fakturoid:reviews --decide=<id> --action=record_external --input=document=<id> --reason="…"`.
 - A correction issued before the update is recorded from its credit note the next time its delivery meets it. A
   cancelled order's correction whose delivery stopped between Fakturoid's answer and the record is recorded when the
   next event of the order finds it.
@@ -412,8 +424,47 @@ invoice has left. The ledger moves no money and the package changes nothing else
   the invoice in total. A credit of an unpaid invoice (a cancelled order, a refund before the invoice was paid) stays
   `settlement_due` in aFina: the ledger has no settlement for a credit that lowers the invoice's own open amount. A
   cancellation that finds a partial refund's correction (`CORRECTION_EXISTS` of a cancelled order) reserves nothing
-  in the ledger yet. A blocked reservation holds its amount until it is recorded by the external route: dismissing its
-  review does not release it.
+  in the ledger yet. A blocked reservation holds its amount until it is recorded by the external route or released by
+  `no_correction_due`. A correction issued outside Fakturoid (another system, paper) cannot be recorded here: the
+  evidence must be a Fakturoid document.
+
+### Splitting a refund over the invoice lines
+
+A refund says how much went back, not always which lines. When the package cannot tell (`REFUND_MIXED_RATES`,
+`REFUND_LINE_UNKNOWN`, `REFUND_LINE_AMBIGUOUS`), it guesses nothing: the refund's delivery parks on its review, and a
+person splits the refund.
+
+- **What the person sees.** The item's details list the invoice's lines as Fakturoid has them: number, name, quantity,
+  VAT rate, amount with VAT and what is left after earlier corrections that aFina's ledger holds per line. Two lines
+  of the same name are told apart by their number and rate. `fakturoid:reviews --show=<id>` reads them afresh with the
+  VAT of each line, the corrections of the invoice in aFina (with their state, such as a blocked one) and the refund's
+  correction deadline (see **Deadlines** above).
+- **Splitting.** The action **Split the refund over the invoice lines** (`allocate`) takes `line number = amount with
+  VAT` pairs, such as `2=112.00; 3=60.50`: shipping is a line like any other and may be taken back in part, and a
+  discount line takes a negative amount. Each line takes at most what is left of it, in its own sign, and the amounts
+  add up to the refund within `rounding.tolerance_max_minor`. A line whose remaining amount is not known (an earlier
+  correction did not say which lines it took) cannot be split here.
+- **The proposal.** The first time, the action answers the proposed correction and a confirmation code and changes
+  nothing: one line per split line, named as on the invoice, at that line's own VAT rate with gross prices (so
+  Fakturoid charges the VAT the original line did; the invoice's OSS and reverse charge are copied as for any
+  correction), a whole number of units when the amount is one, and the difference to the refund. Given again with
+  that code, the split is stored on the refund (`fakturoid_refunds.allocation`, with who confirmed it and when) and
+  the review resolved, which wakes the delivery. The code stands for this refund, the invoice's lines, what is left of
+  them and the split: a confirmation given again, or for another refund, changes nothing.
+- **Right before the correction is sent**, the invoice read afresh and aFina's ledger must give the same proposal.
+  When the lines or what is left of them changed (a credit by hand, another correction), nothing is sent and the new
+  review `REFUND_ALLOCATION_CHANGED` shows the lines again for a new split. The ledger reserves the correction per
+  invoice line under its lock, so two workers never take the same line twice; a line taken back in full is held with
+  exactly what was left of its base and VAT. The correction is otherwise issued, recorded and paid back as any refund's.
+- **By hand.** **Corrected by hand** (`by_hand`) dismisses the item and issues nothing; a replay of the refund is
+  skipped (`review_closed`). Resolve and Dismiss are not offered.
+- **Where.** In aFina's Reviews tab when its review actions take values (`ResolvesWithActionInputs`), else
+  `fakturoid:reviews --decide=<id> --action=allocate --input="allocation=2=112.00; 3=60.50" --reason="…"` and then the
+  same with `--input=confirmation=<code>`. A refund recorded with `fakturoid:refund` is corrected by running that
+  command again after the split.
+- **Known limits.** Items raised before this release have no waiting delivery and offer no split: correct them by hand.
+  aFina checks the permission of review actions as for any other; the split asks for no further permission, since it
+  moves no money.
 
 ### Fresh and old cancellations
 
