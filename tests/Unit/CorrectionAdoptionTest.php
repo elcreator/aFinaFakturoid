@@ -1,0 +1,140 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Documents\Corrections\Correction;
+use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
+use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
+use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
+use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFina\Documents\DocumentLink;
+use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
+use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
+use Elcreator\aFinaFakturoid\Refunds\RefundLog;
+use Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs;
+use Elcreator\aFinaFakturoid\Review\ReviewActions;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Illuminate\Support\Facades\DB;
+
+// ACC-13: a correction Fakturoid does not take as a second one stays open until a person documents its outcome.
+
+if (!class_exists(CorrectionLedger::class)) {
+    it('needs an aFina with the correction ledger')->skip('this aFina has no Documents\\Corrections');
+
+    return;
+}
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $order = $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['eventId' => '0192a4f0-0000-7000-8000-0000000000c1', 'amount' => $order->total->amount_minor]));
+    $this->fake->advance(3600);
+    $this->refund = fn (string $fact, int $amount = 2420) => $this->s['delivery']->refund($this->s['connection']->id(),
+        fakturoidRefunded(['factId' => $fact, 'amount' => $amount, 'refundId' => '0192a4f0-7c1e-7d3a-9b1e-0000000' . substr(md5($fact), 0, 5)]));
+    $this->invoice = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))[0];
+    // A correction a person issues in Fakturoid's own screens, which take more than one per invoice.
+    $this->byHand = function (string $gross, int $of = 0): int {
+        $this->fake->switch('correction_multiple');
+        $invoice = ($this->invoice)();
+        $made = (array) $this->s['client']->post('invoices.json', ['document_type' => 'correction', 'correction_id' => $of ?: $invoice['id'], 'subject_id' => $invoice['subject_id'],
+            'vat_price_mode' => 'from_total_with_vat', 'lines' => [['name' => 'Refund', 'quantity' => -1, 'unit_price' => $gross, 'vat_rate' => 21]]])->data;
+        $this->fake->switch('correction_multiple', false);
+
+        return (int) $made['id'];
+    };
+    $this->actions = new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']);
+    $this->items = fn () => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::CORRECTION_EXISTS));
+    $this->original = fn () => $this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder());
+    $this->ours = fn () => array_values(array_filter((new CorrectionQueries())->position(($this->original)())->corrections, static fn (CorrectionRecord $r) => $r->source === LedgerCorrections::SOURCE));
+    $this->record = fn (int $id, string $document) => $this->actions->decideWithInputs($id, ReviewActions::RECORD_EXTERNAL, 'manager:7', 'issued by hand',
+        [ReviewActions::INPUT_DOCUMENT => $document], false);
+});
+
+it('keeps a second correction open until the one issued by hand is checked and recorded by the external route', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $own = (string) DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-1')->value('correction_id');
+
+    expect($this->actions->decisions($item))->toBe([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE])
+        ->and(fn () => $this->actions->resolve($item->id, 'manager:7', 'done'))->toThrow(ReviewException::class, 'stays open')
+        ->and(fn () => $this->actions->dismiss($item->id, 'manager:7', 'done'))->toThrow(ReviewException::class, 'stays open')
+        ->and(fn () => ($this->record)($item->id, ''))->toThrow(ReviewException::class, 'Give the id')
+        // The package's own correction of the first refund, the invoice itself, and a credit of another amount are not this refund's.
+        ->and(fn () => ($this->record)($item->id, $own))->toThrow(ReviewException::class, 'earlier refund')
+        ->and(fn () => ($this->record)($item->id, (string) ($this->invoice)()['id']))->toThrow(ReviewException::class, 'not a correction')
+        ->and(fn () => ($this->record)($item->id, (string) ($this->byHand)('30.00')))->toThrow(ReviewException::class, 'comes to -30.00 CZK, but -24.20 CZK');
+
+    $document = ($this->byHand)('24.20');
+    $closed = ($this->record)($item->id, (string) $document);
+    $second = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->route === Correction::EXTERNAL))[0];
+    $k44 = $this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $document);
+
+    expect($closed->status)->toBe('resolved')
+        ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first())->toMatchObject(['status' => RefundLog::CORRECTED, 'correction_id' => $document])
+        ->and($second)->toMatchObject(['status' => CorrectionRecord::ISSUED, 'actor' => 'manager:7', 'documentId' => $k44->id, 'netMinor' => -2420])
+        ->and($second->evidence)->toContain((string) $document)
+        ->and($k44->kind)->toBe(LegalDocument::CREDIT_NOTE)
+        ->and(array_map(fn (DocumentLink $l) => [$l->type, $l->id, $l->relation], $k44->links))->toContain(['document', ($this->original)(), 'corrects'])
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([])
+        ->and(fn () => ($this->record)($item->id, (string) $document))->toThrow(ReviewException::class);
+});
+
+it('records a correction by hand that Fakturoid refused through the API, and never the same document for a second refund of the same amount', function () {
+    // A credit someone issued in Fakturoid before: Fakturoid refuses the correction of each of two refunds of the same amount.
+    ($this->byHand)('24.20');
+    $refused = ($this->refund)('refund-fact-2');
+    ($this->refund)('refund-fact-3');
+    [$second, $third] = ($this->items)();
+    $document = (string) ($this->byHand)('24.20');
+
+    expect($refused->receipt)->toMatchArray(['review' => ReviewRequired::CORRECTION_EXISTS])
+        ->and(($this->ours)())->toHaveCount(2)
+        ->and(array_map(fn (CorrectionRecord $r) => $r->blockedCode, ($this->ours)()))->toBe([LedgerCorrections::SECOND_UNSUPPORTED, LedgerCorrections::SECOND_UNSUPPORTED]);
+
+    ($this->record)($second->id, $document);
+
+    expect(fn () => ($this->record)($third->id, $document))->toThrow(ReviewException::class, 'refuses')
+        ->and($this->s['reviews']->find($third->id)->isOpen())->toBeTrue()
+        ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-3')->value('status'))->toBe(RefundLog::REVIEW)
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toHaveCount(1);
+});
+
+it('releases the held correction only with a reason when none is due, and keeps that reason', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+
+    expect(fn () => $this->actions->decide($item->id, ReviewActions::NO_CORRECTION_DUE, 'manager:7', '', false))->toThrow(ReviewException::class)
+        ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue();
+
+    $closed = $this->actions->decide($item->id, ReviewActions::NO_CORRECTION_DUE, 'manager:7', 'the same money as refund 1', false);
+    $held = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->reasonCode === CorrectionAdoptions::NOT_DUE))[0] ?? null;
+
+    expect($closed->status)->toBe('dismissed')
+        ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first())->toMatchObject(['status' => RefundLog::RESOLVED,
+            'resolution_reason' => 'the same money as refund 1', 'resolved_by' => 'manager:7'])
+        ->and($held?->status)->toBe(CorrectionRecord::ABANDONED)
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
+});
+
+it('takes the Fakturoid document id as the input of the Reviews tab action', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $source = new FakturoidReviewInputs(fn () => $this->s['reviews'], fn () => $this->actions);
+    [$record] = $source->find((string) $item->id)->actions;
+
+    expect($record->key)->toBe(ReviewActions::RECORD_EXTERNAL)
+        ->and(array_map(fn ($i) => [$i->key, $i->required], $record->inputs))->toBe([['document', true]]);
+
+    $source->resolveWithInputs((string) $item->id, ReviewActions::RECORD_EXTERNAL, 'manager:7', '', ['document' => (string) ($this->byHand)('24.20')]);
+
+    expect($this->s['reviews']->find($item->id)->isOpen())->toBeFalse();
+});

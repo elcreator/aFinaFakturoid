@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Review;
 
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\RefundAllocations;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
@@ -34,6 +35,11 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * with the amount per line as its input: first answered with the proposed correction and its code, then, given again
  * with that code, stored and resolved, which wakes the refund's delivery; and `by_hand`, which dismisses it and issues
  * nothing (the person corrects it in Fakturoid).
+ *
+ * A refund's correction Fakturoid does not take as a second one (CORRECTION_EXISTS with a correction the ledger holds
+ * blocked, CorrectionAdoptions) stays open until its outcome is documented: `record_external` takes the Fakturoid
+ * document a person issued by hand (its id as input), `no_correction_due` abandons the reservation with a reason.
+ * Resolve and Dismiss are refused for it.
  */
 final class ReviewActions
 {
@@ -47,6 +53,9 @@ final class ReviewActions
     public const BY_HAND = 'by_hand';
     public const INPUT_ALLOCATION = 'allocation';
     public const INPUT_CONFIRMATION = 'confirmation';
+    public const RECORD_EXTERNAL = 'record_external';
+    public const NO_CORRECTION_DUE = 'no_correction_due';
+    public const INPUT_DOCUMENT = 'document';
 
     /** Per code, each action and the close it is: true resolves, false dismisses. */
     private const ACTIONS = [
@@ -58,9 +67,11 @@ final class ReviewActions
         ReviewRequired::REFUND_LINE_UNKNOWN => [self::ALLOCATE => true, self::BY_HAND => false],
         ReviewRequired::REFUND_LINE_AMBIGUOUS => [self::ALLOCATE => true, self::BY_HAND => false],
         ReviewRequired::REFUND_ALLOCATION_CHANGED => [self::ALLOCATE => true, self::BY_HAND => false],
+        ReviewRequired::CORRECTION_EXISTS => [self::RECORD_EXTERNAL => true, self::NO_CORRECTION_DUE => false],
     ];
 
-    public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log, private readonly ?RefundAllocations $allocations = null)
+    public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log, private readonly ?RefundAllocations $allocations = null,
+        private readonly ?CorrectionAdoptions $adoptions = null)
     {
     }
 
@@ -69,9 +80,13 @@ final class ReviewActions
     {
         $item = $this->openItem($id);
 
-        // A split is resolved only with its amounts (decideWithInputs()).
+        // A split is resolved only with its amounts (decideWithInputs()), a blocked correction only with its outcome.
         if ($this->allocatable($item) !== null) {
             throw new ReviewException(Lang::get('review_allocation_needs_amounts', ['id' => $id]));
+        }
+
+        if ($this->blocked($item) !== null) {
+            throw new ReviewException(Lang::get('review_correction_needs_outcome', ['id' => $id]));
         }
 
         if ($item->code !== ReviewRequired::POSSIBLE_DUPLICATE_REFUND) {
@@ -97,7 +112,9 @@ final class ReviewActions
     /** @throws ReviewException */
     public function dismiss(int $id, string $actor, string $reason, bool $requireReason = true): ReviewItem
     {
-        $this->openItem($id);
+        if ($this->blocked($this->openItem($id)) !== null) {
+            throw new ReviewException(Lang::get('review_correction_needs_outcome', ['id' => $id]));
+        }
 
         return $this->close(fn () => $this->reviews->dismiss($id, $actor, $reason, $requireReason));
     }
@@ -115,6 +132,7 @@ final class ReviewActions
             ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT => ($item->details['reason'] ?? null) === 'duplicate' && str_starts_with($item->subjectKey, 'fakturoid_payment:'),
             ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::REFUND_LINE_UNKNOWN, ReviewRequired::REFUND_LINE_AMBIGUOUS,
             ReviewRequired::REFUND_ALLOCATION_CHANGED => $this->allocatable($item) !== null,
+            ReviewRequired::CORRECTION_EXISTS => $this->blocked($item) !== null,
             default => isset(self::ACTIONS[$item->code]),
         };
 
@@ -140,6 +158,16 @@ final class ReviewActions
             throw new ReviewException(Lang::get('review_allocation_needs_amounts', ['id' => $id]));
         }
 
+        if ($action === self::RECORD_EXTERNAL) {
+            throw new ReviewException(Lang::get('review_adopt_document_id'));
+        }
+
+        if ($action === self::NO_CORRECTION_DUE) {
+            $blocked = $this->blocked($item) ?? throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
+
+            return $this->close(fn () => $this->adoptions->abandon($item, $blocked, $actor, $reason));
+        }
+
         return self::ACTIONS[$item->code][$action] ? $this->resolve($id, $actor, $reason, $requireReason) : $this->dismiss($id, $actor, $reason, $requireReason);
     }
 
@@ -152,6 +180,14 @@ final class ReviewActions
      */
     public function decideWithInputs(int $id, string $action, string $actor, string $reason, array $inputs, bool $requireReason = true): ReviewItem
     {
+        if ($action === self::RECORD_EXTERNAL) {
+            $item = $this->openItem($id);
+            $blocked = $this->blocked($item) ?? throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
+            $document = $inputs[self::INPUT_DOCUMENT] ?? '';
+
+            return $this->close(fn () => $this->adoptions->adopt($item, $blocked, is_string($document) ? $document : '', $actor, $reason, $requireReason));
+        }
+
         if ($action !== self::ALLOCATE) {
             return $this->decide($id, $action, $actor, $reason, $requireReason);
         }
@@ -184,6 +220,12 @@ final class ReviewActions
         $row = $this->log->byId((int) $m[1]);
 
         return $row !== null && $row->status === RefundLog::REVIEW && (string) $row->connection_id === $item->connectionId && (int) $row->review_id === $item->id ? $row : null;
+    }
+
+    /** @return array<string, mixed>|null the blocked correction of a CORRECTION_EXISTS item (CorrectionAdoptions::blocked()) */
+    private function blocked(ReviewItem $item): ?array
+    {
+        return $item->code === ReviewRequired::CORRECTION_EXISTS ? $this->adoptions?->blocked($item) : null;
     }
 
     /** @throws ReviewException */

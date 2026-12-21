@@ -291,16 +291,17 @@ final class Corrections
 
     /**
      * Records a correction referenced for the order in K44 (a `credit_note` that `corrects` the invoice's document, its
-     * PDF with the role of the invoice's original); again after a crash between the reference and the record.
+     * PDF with the role of the invoice's original); again after a crash between the reference and the record. A
+     * correction issued by hand and adopted (CorrectionAdoptions) has a reference of its own, `correction:<id>`.
      *
      * @return array{correction_id: int, number: string, document_id: string, pdf: string}
      */
-    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, FakturoidClient $client): array
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, FakturoidClient $client, string $reference = OrderReferences::ROLE_CORRECTION): array
     {
         $invoiceDocument = $this->references->documentId($connection, $order);
         $original = $invoiceDocument === null ? null : $this->queries->find($invoiceDocument);
         $role = $original === null || $original->files === [] ? null : $original->files[0]->role;
-        $recorded = $this->documents->record($connection, $order, $correction, $client, OrderReferences::ROLE_CORRECTION, $role,
+        $recorded = $this->documents->record($connection, $order, $correction, $client, $reference, $role,
             $invoiceDocument === null ? [] : [DocumentLink::document($invoiceDocument, 'corrects')]);
 
         return ['correction_id' => $correction->id, 'number' => $correction->number, 'document_id' => $recorded['document_id'], 'pdf' => $recorded['pdf']];

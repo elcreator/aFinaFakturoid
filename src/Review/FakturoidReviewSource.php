@@ -112,14 +112,19 @@ class FakturoidReviewSource implements ResolvesWithAction
 
     /**
      * The fields of an action, on an aFina that takes them (ResolvesWithActionInputs): `allocate` asks for the amount
-     * per line and, once the proposal was shown, its confirmation code.
+     * per line and, once the proposal was shown, its confirmation code; `record_external` for the Fakturoid document.
      *
      * @return array<string, mixed> named arguments of ReviewAction
      */
     private static function inputs(string $action): array
     {
-        if ($action !== ReviewActions::ALLOCATE || !interface_exists(ResolvesWithActionInputs::class)) {
+        if (!in_array($action, [ReviewActions::ALLOCATE, ReviewActions::RECORD_EXTERNAL], true) || !interface_exists(ResolvesWithActionInputs::class)) {
             return [];
+        }
+
+        if ($action === ReviewActions::RECORD_EXTERNAL) {
+            return ['inputs' => [['key' => ReviewActions::INPUT_DOCUMENT, 'type' => 'text', 'label' => Lang::get('review_input_document'), 'required' => true,
+                'help' => Lang::get('review_input_document_help'), 'max_length' => 19]]];
         }
 
         return ['inputs' => [

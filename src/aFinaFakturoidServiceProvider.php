@@ -57,6 +57,7 @@ use Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery;
 use Elcreator\aFinaFakturoid\Refunds\CancellationOrigins;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
 use Elcreator\aFinaFakturoid\Refunds\CancellationWaits;
+use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
@@ -160,7 +161,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         ));
         $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
         $this->app->singleton(ReviewActions::class, static fn ($app) => new ReviewActions($app->make(ReviewQueue::class), $app->make(RefundLog::class),
-            $app->make(RefundAllocations::class)));
+            $app->make(RefundAllocations::class), $app->make(CorrectionAdoptions::class)));
         $this->app->singleton(FakturoidMappings::class, static fn ($app) => new FakturoidMappings($app->make(MappingRepository::class), $app->make(Settings::class)));
         $this->app->singleton(FakturoidMappingValidator::class, static fn ($app) => new FakturoidMappingValidator($app->make(FakturoidClients::class)));
         $this->app->singleton(MappingTransfer::class, static fn ($app) => new MappingTransfer($app->make(MappingRepository::class), $app->make(FakturoidMappingValidator::class)));
@@ -511,6 +512,16 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(RefundLog::class),
             $app->make(Settings::class),
+        ));
+        $this->app->singleton(CorrectionAdoptions::class, static fn ($app) => new CorrectionAdoptions(
+            $app->make(FakturoidConnections::class),
+            $app->make(FakturoidClients::class),
+            $app->make(OrderReferences::class),
+            $app->make(Corrections::class),
+            $app->make(ReviewQueue::class),
+            $app->make(RefundLog::class),
+            $app->make(Settings::class),
+            $app->make(RefundDeadlines::class),
         ));
         $this->app->singleton(RefundLog::class);
         $this->app->singleton(RefundDeadlines::class, static fn ($app) => new RefundDeadlines(

@@ -1351,7 +1351,7 @@ function fakturoidDuplicateRefund(object $t): object
 
 function fakturoidActions(object $t): \Elcreator\aFinaFakturoid\Review\ReviewActions
 {
-    return new \Elcreator\aFinaFakturoid\Review\ReviewActions($t->s['reviews'], $t->s['refundLog'], $t->s['allocations']);
+    return new \Elcreator\aFinaFakturoid\Review\ReviewActions($t->s['reviews'], $t->s['refundLog'], $t->s['allocations'], $t->s['adoptions']);
 }
 
 it('parks a delivered split refund on its duplicate review and corrects it once the review is resolved as both real', function () {

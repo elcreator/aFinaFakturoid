@@ -107,6 +107,33 @@ final class LedgerCorrections
         return ['id' => $stored->id, 'status' => $stored->status];
     }
 
+    /**
+     * Issues the reserved correction under `$key` by the external route: a person issued it outside the API (in
+     * Fakturoid's own screens), and `$evidence` names the document.
+     *
+     * @return array{id: string, status: string}
+     * @throws CorrectionException
+     */
+    public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor): array
+    {
+        $stored = $this->ledger->record(new Correction($originalId, self::SOURCE, $key, $currency, [], documentId: $documentId, issuedOn: $issuedOn,
+            route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: 'refund'));
+
+        return ['id' => $stored->id, 'status' => $stored->status];
+    }
+
+    /** The correction still pending under `$key` or one of its next keys, if any. */
+    public function pending(string $originalId, string $key): ?CorrectionRecord
+    {
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->source === self::SOURCE && $r->status === CorrectionRecord::PENDING && ($r->key === $key || str_starts_with($r->key, $key . '/'))) {
+                return $r;
+            }
+        }
+
+        return null;
+    }
+
     /** The API cannot issue the reserved correction: it stays due with `$code` until it is issued outside the API. */
     public function block(string $id, string $code): void
     {
