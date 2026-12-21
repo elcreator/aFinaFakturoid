@@ -261,6 +261,25 @@ it('blocks a non-payer\'s partial refund Fakturoid cannot correct, for a person 
         ]);
 });
 
+// Known limit (kernel 0.1.81): a non-payer's storno cancels the invoice in place, with no correcting document for the
+// ledger to record or a refund to settle; aFina lists the refund as correction_due until it can hold one.
+it('records nothing in the ledger for a non-payer\'s full refund that cancels the invoice in place', function () {
+    ($this->setUp)([], false);
+    ($this->financeRefund)('0192a4f0-7c1e-7d3a-9b1e-00000000f001', 10000);
+    ($this->paid)(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]);
+    $this->fake->advance(3600);
+
+    $full = ($this->refund)(['amount' => 10000]);
+    $position = ($this->position)();
+
+    expect($full->receipt)->toMatchArray(['cancelled' => $full->receipt['invoice_id']])
+        ->and($full->receipt)->not->toHaveKey('ledger_correction_id')
+        ->and(($this->corrections)())->toBe([])
+        ->and($position->corrections)->toBe([])
+        ->and(array_map(fn (CorrectionDuty $d) => [$d->kind, $d->amountMinor, $d->refundId], $position->duties))
+        ->toBe([[CorrectionDuty::CORRECT, 10000, '0192a4f0-7c1e-7d3a-9b1e-00000000f001']]);
+});
+
 it('records a cancelled order\'s correction of its unpaid invoice in full', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
