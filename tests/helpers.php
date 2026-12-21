@@ -58,8 +58,11 @@ function fakturoidBoot(bool $migrate = true): Container
     Carbon::setTestNow();
 
     if ($migrate) {
+        // Each require compiles the file's anonymous class again and keeps it: one instance per file keeps the suite's memory flat.
+        static $migrations = [];
+
         foreach ([...fakturoidMigrations('aFina'), ...fakturoidMigrations()] as $file) {
-            (require $file)->up();
+            ($migrations[$file] ??= require $file)->up();
         }
     }
 
