@@ -63,13 +63,14 @@ final class LedgerCorrections
      * Holds the correction's amount before Fakturoid is asked. The same correction again returns its reservation.
      *
      * @param array<string, array{0: int, 1: int}> $rates signed tax base and VAT per VAT rate, in minor units
+     * @param list<array{0: ?string, 1: string, 2: int, 3: int, 4: ?int, 5: ?int}>|null $lines per line of the invoice instead (RefundAllocation)
      * @return array{id: string, key: string}
      * @throws CorrectionException
      */
-    public function reserve(string $originalId, string $key, string $currency, array $rates, string $reason): array
+    public function reserve(string $originalId, string $key, string $currency, array $rates, string $reason, ?array $lines = null): array
     {
         $key = $this->liveKey($originalId, $key);
-        $record = $this->ledger->reserve(new Correction($originalId, self::SOURCE, $key, $currency, self::lines($rates), reasonCode: $reason));
+        $record = $this->ledger->reserve(new Correction($originalId, self::SOURCE, $key, $currency, $lines === null ? self::lines($rates) : self::keyed($lines), reasonCode: $reason));
 
         return ['id' => $record->id, 'key' => $key];
     }
@@ -82,7 +83,7 @@ final class LedgerCorrections
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
-    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason): array
+    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
     {
         $key = $this->liveKey($originalId, $key);
         $record = static fn (string $key, array $lines) => new Correction($originalId, self::SOURCE, $key, $currency, $lines,
@@ -94,7 +95,7 @@ final class LedgerCorrections
             $pending = $this->find($originalId, $key);
 
             if ($e->reason === 'lines_required' && $pending === null) {
-                $stored = $this->ledger->record($record($key, self::lines($rates)));
+                $stored = $this->ledger->record($record($key, $lines === null ? self::lines($rates) : self::keyed($lines)));
             } elseif ($e->reason === 'document_mismatch' && $pending?->status === CorrectionRecord::PENDING) {
                 $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
                 $stored = $this->ledger->record($record($this->liveKey($originalId, $key), []));
@@ -145,6 +146,58 @@ final class LedgerCorrections
         return $this->ledger->settle($id, new Settlement($kind, $ref, $amount, $currency, $day, $evidence, self::ACTOR))->id;
     }
 
+    /**
+     * What the corrections of the original still counted took of each invoice line they name (RefundAllocation), base and
+     * VAT signed as the line; `unknown` when one of them changed an amount without naming its lines. The corrections
+     * under `$exceptKey` (and its next keys) are left out: they are the one being checked.
+     *
+     * @return array{taken: array<string, array{0: int, 1: int}>, unknown: bool}
+     */
+    public function taken(string $originalId, string $exceptKey): array
+    {
+        $taken = [];
+        $unknown = false;
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->status === CorrectionRecord::ABANDONED || ($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+                continue;
+            }
+
+            if ($r->lines === [] && $r->netMinor !== 0) {
+                $unknown = true;
+            }
+
+            foreach ($r->lines as $line) {
+                if ($line->lineKey !== null && str_starts_with($line->lineKey, RefundAllocation::LINE_PREFIX)) {
+                    $taken[$line->lineKey] = [($taken[$line->lineKey][0] ?? 0) - $line->baseDeltaMinor, ($taken[$line->lineKey][1] ?? 0) - $line->vatDeltaMinor];
+                } elseif ($line->baseDeltaMinor !== 0 || $line->vatDeltaMinor !== 0) {
+                    $unknown = true;
+                }
+            }
+        }
+
+        return ['taken' => $taken, 'unknown' => $unknown];
+    }
+
+    /**
+     * The corrections of the original as aFina's ledger holds them, other than the one under `$exceptKey`.
+     *
+     * @return list<array{source: string, key: string, status: string, net_minor: int, blocked: ?string, route: string, issued_on: ?string}>
+     */
+    public function prior(string $originalId, string $exceptKey): array
+    {
+        $out = [];
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if (!($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+                $out[] = ['source' => $r->source, 'key' => $r->key, 'status' => $r->status, 'net_minor' => $r->netMinor, 'blocked' => $r->blockedCode,
+                    'route' => $r->route, 'issued_on' => $r->issuedOn];
+            }
+        }
+
+        return $out;
+    }
+
     /** The first key of the correction that is free or not abandoned. */
     private function liveKey(string $originalId, string $key): string
     {
@@ -188,6 +241,15 @@ final class LedgerCorrections
                 throw $e;
             }
         }
+    }
+
+    /**
+     * @param list<array{0: ?string, 1: string, 2: int, 3: int, 4: ?int, 5: ?int}> $lines
+     * @return list<CorrectionLine>
+     */
+    private static function keyed(array $lines): array
+    {
+        return array_map(static fn (array $l) => new CorrectionLine($l[1], $l[2], $l[3], lineKey: $l[0], originalBaseMinor: $l[4], originalVatMinor: $l[5]), $lines);
     }
 
     /**

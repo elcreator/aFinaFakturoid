@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Review;
 
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Refunds\RefundAllocations;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Support\Lang;
@@ -28,6 +29,11 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * captures it), CORRECTION_TOTAL_MISMATCH (`accept_total` lets the refund payment be recorded, `no_refund_payment`
  * records none) and PROFORMA_ORDER_CHANGED (`accept_change` only: any close lets payments through, so there is no
  * Dismiss to read as "reject"; not accepting it means cancelling the order).
+ *
+ * A refund the package cannot split over the invoice's lines by itself (RefundAllocations::CODES) offers `allocate`,
+ * with the amount per line as its input: first answered with the proposed correction and its code, then, given again
+ * with that code, stored and resolved, which wakes the refund's delivery; and `by_hand`, which dismisses it and issues
+ * nothing (the person corrects it in Fakturoid).
  */
 final class ReviewActions
 {
@@ -37,6 +43,10 @@ final class ReviewActions
     public const ACCEPT_TOTAL = 'accept_total';
     public const NO_REFUND_PAYMENT = 'no_refund_payment';
     public const ACCEPT_CHANGE = 'accept_change';
+    public const ALLOCATE = 'allocate';
+    public const BY_HAND = 'by_hand';
+    public const INPUT_ALLOCATION = 'allocation';
+    public const INPUT_CONFIRMATION = 'confirmation';
 
     /** Per code, each action and the close it is: true resolves, false dismisses. */
     private const ACTIONS = [
@@ -44,9 +54,13 @@ final class ReviewActions
         ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT => [self::REAL_PAYMENT => true, self::DUPLICATE => false],
         ReviewRequired::CORRECTION_TOTAL_MISMATCH => [self::ACCEPT_TOTAL => true, self::NO_REFUND_PAYMENT => false],
         ReviewRequired::PROFORMA_ORDER_CHANGED => [self::ACCEPT_CHANGE => true],
+        ReviewRequired::REFUND_MIXED_RATES => [self::ALLOCATE => true, self::BY_HAND => false],
+        ReviewRequired::REFUND_LINE_UNKNOWN => [self::ALLOCATE => true, self::BY_HAND => false],
+        ReviewRequired::REFUND_LINE_AMBIGUOUS => [self::ALLOCATE => true, self::BY_HAND => false],
+        ReviewRequired::REFUND_ALLOCATION_CHANGED => [self::ALLOCATE => true, self::BY_HAND => false],
     ];
 
-    public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log)
+    public function __construct(private readonly ReviewQueue $reviews, private readonly RefundLog $log, private readonly ?RefundAllocations $allocations = null)
     {
     }
 
@@ -54,6 +68,11 @@ final class ReviewActions
     public function resolve(int $id, string $actor, string $reason, bool $requireReason = true): ReviewItem
     {
         $item = $this->openItem($id);
+
+        // A split is resolved only with its amounts (decideWithInputs()).
+        if ($this->allocatable($item) !== null) {
+            throw new ReviewException(Lang::get('review_allocation_needs_amounts', ['id' => $id]));
+        }
 
         if ($item->code !== ReviewRequired::POSSIBLE_DUPLICATE_REFUND) {
             return $this->close(fn () => $this->reviews->resolve($id, $actor, $reason, $requireReason));
@@ -94,6 +113,8 @@ final class ReviewActions
         $offered = $item->isOpen() && match ($item->code) {
             ReviewRequired::POSSIBLE_DUPLICATE_REFUND => $this->decidable($item) !== null,
             ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT => ($item->details['reason'] ?? null) === 'duplicate' && str_starts_with($item->subjectKey, 'fakturoid_payment:'),
+            ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::REFUND_LINE_UNKNOWN, ReviewRequired::REFUND_LINE_AMBIGUOUS,
+            ReviewRequired::REFUND_ALLOCATION_CHANGED => $this->allocatable($item) !== null,
             default => isset(self::ACTIONS[$item->code]),
         };
 
@@ -115,7 +136,54 @@ final class ReviewActions
 
         self::check($actor, $reason, $requireReason);
 
+        if ($action === self::ALLOCATE) {
+            throw new ReviewException(Lang::get('review_allocation_needs_amounts', ['id' => $id]));
+        }
+
         return self::ACTIONS[$item->code][$action] ? $this->resolve($id, $actor, $reason, $requireReason) : $this->dismiss($id, $actor, $reason, $requireReason);
+    }
+
+    /**
+     * Like decide(), with the values the person filled in: `allocate` takes `allocation` (`<line>=<amount>; …`) and,
+     * to confirm the proposal it answered, `confirmation` (RefundAllocations::confirm()).
+     *
+     * @param array<string, string|bool> $inputs
+     * @throws ReviewException
+     */
+    public function decideWithInputs(int $id, string $action, string $actor, string $reason, array $inputs, bool $requireReason = true): ReviewItem
+    {
+        if ($action !== self::ALLOCATE) {
+            return $this->decide($id, $action, $actor, $reason, $requireReason);
+        }
+
+        $item = $this->openItem($id);
+        $row = $this->allocatable($item) ?? throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
+        self::check($actor, $reason, $requireReason);
+        $text = $inputs[self::INPUT_ALLOCATION] ?? '';
+
+        if (!is_string($text) || trim($text) === '') {
+            throw new ReviewException(Lang::get('review_allocation_needs_amounts', ['id' => $id]));
+        }
+
+        $code = $inputs[self::INPUT_CONFIRMATION] ?? '';
+
+        return $this->close(fn () => $this->allocations->confirm($item, $row, $text, is_string($code) ? $code : '', $actor, $reason, $requireReason));
+    }
+
+    /**
+     * The refund row an open split review belongs to, when the package can correct the refund itself once split: a
+     * delivery waits for the item (`on_resolve`), or a refund by hand, whose command is run again.
+     */
+    public function allocatable(ReviewItem $item): ?object
+    {
+        if ($this->allocations === null || !in_array($item->code, RefundAllocations::CODES, true) || ($item->details['on_resolve'] ?? null) !== Refunds::ON_RESOLVE_ALLOCATE
+            || preg_match('~^fakturoid_refund:([1-9]\d{0,18})$~', $item->subjectKey, $m) !== 1) {
+            return null;
+        }
+
+        $row = $this->log->byId((int) $m[1]);
+
+        return $row !== null && $row->status === RefundLog::REVIEW && (string) $row->connection_id === $item->connectionId && (int) $row->review_id === $item->id ? $row : null;
     }
 
     /** @throws ReviewException */

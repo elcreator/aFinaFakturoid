@@ -90,6 +90,12 @@ final class Corrections
     ) {
     }
 
+    /** aFina's correction ledger, when this aFina has one and its tables are there. */
+    public function ledger(): ?LedgerCorrections
+    {
+        return $this->ledger?->installed() ? $this->ledger : null;
+    }
+
     /** `$split`: `$ref` is one order's of a refund of several orders (Refund::$split), keyed apart from any fact id. */
     public static function operationKey(Connection $connection, OrderSnapshot $order, string $ref, bool $split = false): string
     {
@@ -176,11 +182,13 @@ final class Corrections
      * @param string $day the day of the corrective event, YYYY-MM-DD (LB-CZ-VAT-42-3)
      * @param int $expectedMinor what the correction takes back, unsigned
      * @param string|null $reasonText the operator's own reason, stated instead of `$reasonKey`'s and kept on the reference
+     * @param list<array{0: ?string, 1: string, 2: int, 3: int, 4: ?int, 5: ?int}>|null $ledgerLines what each invoice line gives back, for aFina's
+     *        ledger (a person's split, RefundAllocation); null: per VAT rate of `$lines`
      * @return array<string, mixed>
      * @throws FakturoidException
      */
     public function issue(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, array $invoice, string $ref, array $lines, string $priceMode,
-        string $day, string $reasonKey, int $expectedMinor, FakturoidClient $client, ?string $reasonText = null, bool $split = false): array
+        string $day, string $reasonKey, int $expectedMinor, FakturoidClient $client, ?string $reasonText = null, bool $split = false, ?array $ledgerLines = null): array
     {
         $reasonText = $reasonText === null || trim($reasonText) === '' ? null : mb_substr(trim($reasonText), 0, 191);
         $key = self::operationKey($connection, $order, $ref, $split);
@@ -192,7 +200,7 @@ final class Corrections
         $reason = $ref === self::CANCEL ? 'cancel' : 'refund';
 
         if ($existing !== null && $intent?->documentId !== $existing->id) {
-            $this->blockSecond($order, $issued, $original, $key, $rates, $reason);
+            $this->blockSecond($order, $issued, $original, $key, $rates, $reason, $ledgerLines);
 
             throw self::exists($order, $issued, $existing->id);
         }
@@ -200,7 +208,7 @@ final class Corrections
         $correction = $existing;
 
         if ($correction === null) {
-            $reserved = $original === null ? null : $this->reserve($order, $issued, $original, $key, $rates, $reason);
+            $reserved = $original === null ? null : $this->reserve($order, $issued, $original, $key, $rates, $reason, $ledgerLines);
             $intent ??= $this->intents->open($connection, $order, InvoiceIssuer::CORRECTION, $key,
                 CustomIds::correction((string) $this->settings->get($connection, 'site', 'default'), $order, $ref, $split), $ref === self::CANCEL ? 'cancel' : 'refund');
             $lang = is_string($invoice['language'] ?? null) ? $invoice['language'] : null;
@@ -261,7 +269,7 @@ final class Corrections
         $receipt = $this->record($connection, $order, $correction, $client) + array_filter(['adopted' => $correction->adopted ?: null]);
 
         if ($original !== null) {
-            $receipt += $this->recordInLedger($original, $key, $issued->currency, $rates, $receipt['document_id'], $correction->issuedOn, $reason);
+            $receipt += $this->recordInLedger($original, $key, $issued->currency, $rates, $receipt['document_id'], $correction->issuedOn, $reason, $ledgerLines);
         }
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
 
@@ -477,10 +485,10 @@ final class Corrections
      * @return array{id: string, key: string}|null null when the ledger cannot take what the package tells
      * @throws ReviewRequired CORRECTION_NOT_CORRECTABLE
      */
-    private function reserve(OrderSnapshot $order, IssuedInvoice $issued, string $original, string $key, array $rates, string $reason): ?array
+    private function reserve(OrderSnapshot $order, IssuedInvoice $issued, string $original, string $key, array $rates, string $reason, ?array $lines = null): ?array
     {
         try {
-            return $this->ledger->reserve($original, $key, $issued->currency, $rates, $reason);
+            return $this->ledger->reserve($original, $key, $issued->currency, $rates, $reason, $lines);
         } catch (\InvalidArgumentException) {
             // What the package told is not a correction the ledger takes: it is left out, the correction is not held back.
             return null;
@@ -496,10 +504,10 @@ final class Corrections
      * A correction Fakturoid's API cannot issue, as the invoice has one: reserved and blocked, so it stays due for a
      * person. One the ledger refuses (more than is left) is not held; the review stays CORRECTION_EXISTS either way.
      */
-    private function blockSecond(OrderSnapshot $order, IssuedInvoice $issued, ?string $original, string $key, array $rates, string $reason): void
+    private function blockSecond(OrderSnapshot $order, IssuedInvoice $issued, ?string $original, string $key, array $rates, string $reason, ?array $lines = null): void
     {
         try {
-            $reserved = $original === null ? null : $this->reserve($order, $issued, $original, $key, $rates, $reason);
+            $reserved = $original === null ? null : $this->reserve($order, $issued, $original, $key, $rates, $reason, $lines);
         } catch (ReviewRequired) {
             return;
         }
@@ -510,10 +518,10 @@ final class Corrections
     }
 
     /** @return array<string, string> the ledger's id of the correction, or why it refused it (the credit note is issued all the same) */
-    private function recordInLedger(string $original, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason): array
+    private function recordInLedger(string $original, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
     {
         try {
-            return ['ledger_correction_id' => $this->ledger->record($original, $key, $currency, $rates, $documentId, $issuedOn, $reason)['id']];
+            return ['ledger_correction_id' => $this->ledger->record($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines)['id']];
         } catch (CorrectionException|\InvalidArgumentException $e) {
             return ['ledger_error' => $e instanceof CorrectionException ? $e->reason : 'invalid'];
         }

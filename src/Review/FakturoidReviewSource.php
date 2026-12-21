@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Review;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Review\ResolvesWithAction;
+use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as InboxItem;
@@ -19,13 +20,13 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * An item with decisions (ReviewActions::decisions()) offers them as actions only (aFina review actions), with a
  * warning where one sends or records money, so an operator never picks one through a generic button.
  */
-final class FakturoidReviewSource implements ResolvesWithAction
+class FakturoidReviewSource implements ResolvesWithAction
 {
     /**
      * @param \Closure(): ReviewQueue $queue
      * @param \Closure(): ReviewActions $actions
      */
-    public function __construct(private readonly \Closure $queue, private readonly \Closure $actions)
+    public function __construct(private readonly \Closure $queue, protected readonly \Closure $actions)
     {
     }
 
@@ -104,9 +105,29 @@ final class FakturoidReviewSource implements ResolvesWithAction
             Lang::has("remedy_{$code}") ? Lang::get("remedy_{$code}") : Lang::get('review_remedy'),
             $details,
             array_map(static fn (string $key) => new ReviewAction($key, Lang::get(self::actionKey($code, $key)),
-                Lang::has(self::actionKey($code, $key) . '_confirm') ? Lang::get(self::actionKey($code, $key) . '_confirm') : ''), $decisions),
+                Lang::has(self::actionKey($code, $key) . '_confirm') ? Lang::get(self::actionKey($code, $key) . '_confirm') : '', ...self::inputs($key)), $decisions),
             $decisions === [] ? InboxItem::CLOSABLE_ANY : InboxItem::CLOSABLE_ACTIONS_ONLY,
         );
+    }
+
+    /**
+     * The fields of an action, on an aFina that takes them (ResolvesWithActionInputs): `allocate` asks for the amount
+     * per line and, once the proposal was shown, its confirmation code.
+     *
+     * @return array<string, mixed> named arguments of ReviewAction
+     */
+    private static function inputs(string $action): array
+    {
+        if ($action !== ReviewActions::ALLOCATE || !interface_exists(ResolvesWithActionInputs::class)) {
+            return [];
+        }
+
+        return ['inputs' => [
+            ['key' => ReviewActions::INPUT_ALLOCATION, 'type' => 'text', 'label' => Lang::get('review_input_allocation'), 'required' => true,
+                'help' => Lang::get('review_input_allocation_help'), 'max_length' => 500],
+            ['key' => ReviewActions::INPUT_CONFIRMATION, 'type' => 'text', 'label' => Lang::get('review_input_confirmation'),
+                'help' => Lang::get('review_input_confirmation_help'), 'max_length' => 12],
+        ]];
     }
 
     /** The label key of an action: one of its own for the code when the same action reads otherwise elsewhere. */

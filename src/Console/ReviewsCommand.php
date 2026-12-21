@@ -5,7 +5,10 @@
 namespace Elcreator\aFinaFakturoid\Console;
 
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Refunds\RefundAllocation;
+use Elcreator\aFinaFakturoid\Refunds\RefundAllocations;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
@@ -23,12 +26,20 @@ class ReviewsCommand extends Command
         . ' {--resolve= : Review item id to resolve} {--dismiss= : Review item id to dismiss} {--reason= : Why it is closed (kept with the item)}'
         . ' {--decide= : Review item id to close with a decision (--action)}'
         . ' {--action= : With --decide: one of the item\'s decisions, e.g. duplicate|both_real (POSSIBLE_DUPLICATE_REFUND), real_payment|duplicate (POSSIBLE_DUPLICATE_PAYMENT), accept_total|no_refund_payment (CORRECTION_TOTAL_MISMATCH), accept_change (PROFORMA_ORDER_CHANGED)}'
-        . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: the same as --decide=<id> --action=both_real}';
+        . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: the same as --decide=<id> --action=both_real}'
+        . ' {--input=* : With --decide: a value the decision takes, key=value, e.g. --input="allocation=1=50.00; 3=12.10" --input=confirmation=<code> (allocate)}'
+        . ' {--show= : Review item id of a refund to split: the invoice lines, what is left of each, earlier corrections and the deadline}';
 
     protected $description = 'List the open Fakturoid review items, or resolve, dismiss or decide one.';
 
-    public function handle(ReviewQueue $reviews, ReviewActions $actions): int
+    public function handle(ReviewQueue $reviews, ReviewActions $actions, ?RefundAllocations $allocations = null): int
     {
+        $show = trim((string) $this->option('show'));
+
+        if ($show !== '') {
+            return $this->show($reviews, $actions, $allocations, $show);
+        }
+
         $resolve = trim((string) $this->option('resolve'));
         $dismiss = trim((string) $this->option('dismiss'));
         $decide = trim((string) $this->option('decide'));
@@ -67,8 +78,23 @@ class ReviewsCommand extends Command
             return self::FAILURE;
         }
 
+        $inputs = [];
+
+        foreach ((array) $this->option('input') as $pair) {
+            [$key, $value] = array_pad(explode('=', (string) $pair, 2), 2, null);
+
+            if ($value === null || trim($key) === '' || $decide === '') {
+                $this->error(Lang::get('console_reviews_options'));
+
+                return self::FAILURE;
+            }
+
+            $inputs[trim($key)] = $value;
+        }
+
         try {
             $closed = match (true) {
+                $action !== '' && $inputs !== [] => $actions->decideWithInputs((int) $id, $action, 'console', $reason, $inputs),
                 $action !== '' => $actions->decide((int) $id, $action, 'console', $reason),
                 $resolve !== '' => $actions->resolve((int) $id, 'console', $reason),
                 default => $actions->dismiss((int) $id, 'console', $reason),
@@ -80,6 +106,44 @@ class ReviewsCommand extends Command
         }
 
         $this->info(Lang::get($action === ReviewActions::BOTH_REAL ? 'console_reviews_both_real' : 'console_reviews_closed', ['id' => $closed->id, 'status' => $closed->status]));
+
+        return self::SUCCESS;
+    }
+
+    /** The case of a refund to split, read from Fakturoid and aFina's ledger now. */
+    private function show(ReviewQueue $reviews, ReviewActions $actions, ?RefundAllocations $allocations, string $id): int
+    {
+        $item = preg_match('~^[1-9]\d{0,17}$~', $id) === 1 ? $reviews->find((int) $id) : null;
+        $row = $allocations !== null && $item !== null && $item->isOpen() ? $actions->allocatable($item) : null;
+
+        if ($row === null) {
+            $this->error(Lang::get('console_reviews_show_none', ['id' => $id]));
+
+            return self::FAILURE;
+        }
+
+        try {
+            $case = $allocations->caseOf($item, $row);
+        } catch (ReviewException $e) {
+            $this->error($e->getMessage());
+
+            return self::FAILURE;
+        } catch (FakturoidException $e) {
+            $this->error($e->deliveryReason());
+
+            return self::FAILURE;
+        }
+
+        $money = static fn (?int $minor) => $minor === null ? '?' : RefundAllocation::decimal($minor, $case['currency']);
+        $this->table(['line', 'name', 'quantity', 'unit', 'VAT %', 'amount', 'VAT', 'corrected', 'left'], array_map(static fn (array $p) => [$p['n'], $p['name'], $p['quantity'],
+            $p['unit_name'] ?? '', $p['rate'], $money($p['gross_minor']), $money($p['vat_minor']), $money($p['taken_minor']), $money($p['remaining_minor'])], $case['positions']));
+        $this->line(Lang::get('console_reviews_show_invoice', ['number' => $case['number'], 'refund' => $money($case['refund_minor']), 'currency' => $case['currency'],
+            'due' => $case['due_on'] ?? '-']));
+
+        if ($case['prior'] !== []) {
+            $this->line(Lang::get('console_reviews_show_prior', ['corrections' => implode('; ', array_map(static fn (array $c) => $c['source'] . ' ' . $c['status']
+                . ($c['blocked'] === null ? '' : ' (' . $c['blocked'] . ')') . ' ' . $money($c['net_minor']), $case['prior']))]));
+        }
 
         return self::SUCCESS;
     }

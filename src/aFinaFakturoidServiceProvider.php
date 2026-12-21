@@ -61,6 +61,7 @@ use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
+use Elcreator\aFinaFakturoid\Refunds\RefundAllocations;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Console\RefundCommand;
 use Elcreator\aFinaFakturoid\Console\ReviewsCommand;
@@ -101,9 +102,11 @@ use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
+use Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
@@ -156,7 +159,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->bound('log') ? $app->make('log') : null,
         ));
         $this->app->singleton(ReviewQueue::class, static fn () => new ReviewQueue());
-        $this->app->singleton(ReviewActions::class, static fn ($app) => new ReviewActions($app->make(ReviewQueue::class), $app->make(RefundLog::class)));
+        $this->app->singleton(ReviewActions::class, static fn ($app) => new ReviewActions($app->make(ReviewQueue::class), $app->make(RefundLog::class),
+            $app->make(RefundAllocations::class)));
         $this->app->singleton(FakturoidMappings::class, static fn ($app) => new FakturoidMappings($app->make(MappingRepository::class), $app->make(Settings::class)));
         $this->app->singleton(FakturoidMappingValidator::class, static fn ($app) => new FakturoidMappingValidator($app->make(FakturoidClients::class)));
         $this->app->singleton(MappingTransfer::class, static fn ($app) => new MappingTransfer($app->make(MappingRepository::class), $app->make(FakturoidMappingValidator::class)));
@@ -496,6 +500,17 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(RefundLog::class),
             $app->make(RefundDeadlines::class),
             $app->make(OrderClaims::class),
+            $app->make(RefundAllocations::class),
+        ));
+        // ACC-13: a person splits a refund over the invoice's lines.
+        $this->app->singleton(RefundAllocations::class, static fn ($app) => new RefundAllocations(
+            $app->make(FakturoidConnections::class),
+            $app->make(FakturoidClients::class),
+            $app->make(OrderReferences::class),
+            $app->make(Corrections::class),
+            $app->make(ReviewQueue::class),
+            $app->make(RefundLog::class),
+            $app->make(Settings::class),
         ));
         $this->app->singleton(RefundLog::class);
         $this->app->singleton(RefundDeadlines::class, static fn ($app) => new RefundDeadlines(
@@ -538,10 +553,12 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class,
             FinalInvoiceCommand::class, RefundCommand::class, ReviewsCommand::class]);
         // The review queue in aFina's Reviews tab (aFina 0.1.19), built only when aFina lists its sources.
-        $this->whenResolved(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get('fakturoid') ?? $sources->add(new FakturoidReviewSource(
-            static fn () => $app->make(ReviewQueue::class),
-            static fn () => $app->make(ReviewActions::class),
-        )));
+        // An aFina whose review actions take values gets the source that takes a refund's split (ACC-13).
+        $this->whenResolved(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get('fakturoid') ?? $sources->add(
+            interface_exists(ResolvesWithActionInputs::class)
+                ? new FakturoidReviewInputs(static fn () => $app->make(ReviewQueue::class), static fn () => $app->make(ReviewActions::class))
+                : new FakturoidReviewSource(static fn () => $app->make(ReviewQueue::class), static fn () => $app->make(ReviewActions::class)),
+        ));
         Schedules::everyMinute($this->app, 'fakturoid:poll');
         Schedules::every($this->app, 'fakturoid:advances', 60);
         $this->registerMcpTools();

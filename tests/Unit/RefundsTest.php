@@ -138,13 +138,14 @@ it('adopts Fakturoid\'s refusal of a second correction as CORRECTION_EXISTS', fu
         ->and(($this->corrections)())->toBe([]);
 });
 
-it('raises REFUND_MIXED_RATES when the invoice has several rates and the refund names no lines', function () {
+it('raises REFUND_MIXED_RATES when the invoice has several rates and the refund names no lines, and parks the refund for a person to split', function () {
     ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
     $this->fake->advance(3600);
 
     $outcome = ($this->refund)();
 
-    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_MIXED_RATES])
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(($this->reviews)(ReviewRequired::REFUND_MIXED_RATES))->toHaveCount(1)
         ->and(($this->corrections)())->toBe([]);
 });
 
@@ -194,7 +195,8 @@ it('raises REFUND_LINE_AMBIGUOUS when same-name lines differ in rate and none ha
 
     $outcome = ($this->refund)(['amount' => 11200, 'lines' => [['l2', 11200, '1']]]);
 
-    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_LINE_AMBIGUOUS])
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(($this->reviews)(ReviewRequired::REFUND_LINE_AMBIGUOUS))->toHaveCount(1)
         ->and(($this->corrections)())->toBe([]);
 });
 
@@ -204,7 +206,8 @@ it('raises REFUND_LINE_UNKNOWN for a refunded line the invoice does not have', f
 
     $outcome = ($this->refund)(['amount' => 2420, 'lines' => [['l9', 2420]]]);
 
-    expect($outcome->receipt)->toMatchArray(['review' => ReviewRequired::REFUND_LINE_UNKNOWN]);
+    expect($outcome->kind)->toBe(DeliveryOutcome::PARKED)
+        ->and(($this->reviews)(ReviewRequired::REFUND_LINE_UNKNOWN))->toHaveCount(1);
 });
 
 it('raises REFUND_BEFORE_INVOICE when the invoice was issued after the refund', function () {
@@ -1348,7 +1351,7 @@ function fakturoidDuplicateRefund(object $t): object
 
 function fakturoidActions(object $t): \Elcreator\aFinaFakturoid\Review\ReviewActions
 {
-    return new \Elcreator\aFinaFakturoid\Review\ReviewActions($t->s['reviews'], $t->s['refundLog']);
+    return new \Elcreator\aFinaFakturoid\Review\ReviewActions($t->s['reviews'], $t->s['refundLog'], $t->s['allocations']);
 }
 
 it('parks a delivered split refund on its duplicate review and corrects it once the review is resolved as both real', function () {

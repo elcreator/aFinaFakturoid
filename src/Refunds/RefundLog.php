@@ -31,6 +31,8 @@ final class RefundLog
 
     /** `decision`: a person resolved the refund's duplicate review as "both refunds are real" (ReviewActions). */
     public const BOTH_REAL = 'both_real';
+    /** A person split the refund over the invoice's lines (RefundAllocations): `allocation` holds it. */
+    public const ALLOCATED = 'allocated';
 
     public function __construct(private readonly ?string $db = null)
     {
