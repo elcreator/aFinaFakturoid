@@ -430,6 +430,9 @@ invoice has left. The ledger moves no money and the package changes nothing else
   in the ledger yet. A blocked reservation holds its amount until it is recorded by the external route or released by
   `no_correction_due`. A correction issued outside Fakturoid (another system, paper) cannot be recorded here: the
   evidence must be a Fakturoid document.
+- A non-payer's full refund cancels the invoice itself (a storno, see LB-CZ-VAT-NON-PAYER): Fakturoid issues no
+  correcting document, so the ledger records nothing and the refund cannot settle anything. aFina lists that refund as
+  `correction_due` until its ledger can hold a cancellation made on the original itself.
 
 ### Splitting a refund over the invoice lines
 
