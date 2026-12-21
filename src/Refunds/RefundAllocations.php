@@ -93,7 +93,7 @@ final class RefundAllocations
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
 
         return RefundAllocation::propose($case['positions'], $amounts, $case['refund_minor'], $tolerance, $case['currency'], $case['charged'])
-            + ['code' => RefundAllocation::fingerprint($case['invoice_id'], $case['positions'], $amounts, $case['refund_minor']), 'amounts' => $amounts];
+            + ['code' => RefundAllocation::fingerprint($case['key'], $case['invoice_id'], $case['positions'], $amounts, $case['refund_minor']), 'amounts' => $amounts];
     }
 
     /**
@@ -157,7 +157,7 @@ final class RefundAllocations
 
         if (trim($code) !== $proposal['code']) {
             throw new ReviewException(Lang::get(trim($code) === '' ? 'review_allocation_proposal' : 'review_allocation_proposal_changed', [
-                'lines' => implode('; ', array_map(static fn (array $r) => Lang::get('review_allocation_row', ['n' => $r['n'], 'name' => $r['name'], 'rate' => $r['rate'],
+                'lines' => implode('; ', array_map(static fn (array $r) => Lang::get('review_allocation_row', ['position' => $r['n'], 'name' => $r['name'], 'rate' => $r['rate'],
                     'amount' => RefundAllocation::decimal(-$r['amount_minor'], $case['currency']), 'vat' => RefundAllocation::decimal(-$r['vat_minor'], $case['currency'])]), $proposal['rows'])),
                 'total' => RefundAllocation::decimal(-$proposal['total_minor'], $case['currency']),
                 'refund' => RefundAllocation::decimal($proposal['refund_minor'], $case['currency']),
@@ -205,7 +205,7 @@ final class RefundAllocations
      */
     public static function summary(array $case): array
     {
-        return array_map(static fn (array $p) => Lang::get('review_allocation_line', ['n' => $p['n'], 'name' => mb_substr($p['name'], 0, 60), 'quantity' => $p['quantity'],
+        return array_map(static fn (array $p) => Lang::get('review_allocation_line', ['position' => $p['n'], 'name' => mb_substr($p['name'], 0, 60), 'quantity' => $p['quantity'],
             'rate' => $p['rate'], 'amount' => RefundAllocation::decimal($p['gross_minor'], $case['currency']),
             'left' => $p['remaining_minor'] === null ? '?' : RefundAllocation::decimal($p['remaining_minor'], $case['currency'])]), array_slice($case['positions'], 0, 20));
     }

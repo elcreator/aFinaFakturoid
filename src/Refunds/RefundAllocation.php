@@ -165,18 +165,18 @@ final class RefundAllocation
     }
 
     /**
-     * What the person confirms: the invoice's lines and what is left of them, the split and the refund. Anything of
-     * them changed in between asks for a new confirmation.
+     * What the person confirms: the refund (`$ref`, its amount), the invoice's lines and what is left of them, and the
+     * split. Anything of them changed in between asks for a new confirmation; a code never confirms another refund.
      *
      * @param list<array<string, mixed>> $positions
      * @param array<int, int> $amounts
      */
-    public static function fingerprint(int $invoiceId, array $positions, array $amounts, int $refundMinor): string
+    public static function fingerprint(string $ref, int $invoiceId, array $positions, array $amounts, int $refundMinor): string
     {
         $lines = array_map(static fn (array $p) => [$p['key'], $p['name'], $p['quantity'], $p['unit_price'], $p['rate'], $p['gross_minor'], $p['remaining_minor']], $positions);
         ksort($amounts);
 
-        return substr(hash('sha256', json_encode([$invoiceId, $lines, $amounts, $refundMinor], JSON_THROW_ON_ERROR)), 0, 12);
+        return substr(hash('sha256', json_encode([$ref, $invoiceId, $lines, $amounts, $refundMinor], JSON_THROW_ON_ERROR)), 0, 12);
     }
 
     /** The line's gross unit price in minor units, when its quantity is whole and divides its gross amount. */
