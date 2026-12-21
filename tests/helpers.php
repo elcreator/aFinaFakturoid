@@ -782,7 +782,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE, $s['finalJob']);
     // FK09: corrections, cancels and refunds.
     $s['corrections'] = new \Elcreator\aFinaFakturoid\Refunds\Corrections($s['issuer'], $s['issueIntents'], $s['orderRefs'], $s['recorder'], $s['queries'], $s['registry'],
-        $s['runner'], $s['reviews'], $s['settings'], $s['clock']);
+        $s['runner'], $s['reviews'], $s['settings'], $s['clock'], \Elcreator\aFinaFakturoid\Refunds\LedgerCorrections::make());
     $s['cancellations'] = new \Elcreator\aFinaFakturoid\Refunds\Cancellations($s['runner'], $s['orderRefs'], $s['corrections'], $s['queries'], $s['registry'], $s['reviews'],
         $s['settings'], $s['clock'], $s['issueIntents'], $s['financePayments']);
     $s['refundLog'] = new \Elcreator\aFinaFakturoid\Refunds\RefundLog();

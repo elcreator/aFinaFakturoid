@@ -36,6 +36,8 @@ final class ReviewRequired extends FakturoidException
     // Refunds and cancellations (FK09, spec §13).
     public const CORRECTION_EXISTS = 'CORRECTION_EXISTS';
     public const CORRECTION_TOTAL_MISMATCH = 'CORRECTION_TOTAL_MISMATCH';
+    /** aFina's correction ledger refuses the correction (more than is left, what is left unknown, ...): nothing is sent (ACC-12). */
+    public const CORRECTION_NOT_CORRECTABLE = 'CORRECTION_NOT_CORRECTABLE';
     public const REFUND_MIXED_RATES = 'REFUND_MIXED_RATES';
     public const REFUND_LINE_UNKNOWN = 'REFUND_LINE_UNKNOWN';
     public const REFUND_LINE_AMBIGUOUS = 'REFUND_LINE_AMBIGUOUS';

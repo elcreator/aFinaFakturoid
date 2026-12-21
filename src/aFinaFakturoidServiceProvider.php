@@ -58,6 +58,7 @@ use Elcreator\aFinaFakturoid\Refunds\CancellationOrigins;
 use Elcreator\aFinaFakturoid\Refunds\Cancellations;
 use Elcreator\aFinaFakturoid\Refunds\CancellationWaits;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
+use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
@@ -458,6 +459,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            // ACC-12: aFina's correction ledger, when this aFina has one.
+            LedgerCorrections::make(),
         ));
         $this->app->singleton(CancellationWaits::class, static fn ($app) => new CancellationWaits($app->make(Settings::class)));
         $this->app->singleton(CancellationOrigins::class, static fn ($app) => new CancellationOrigins(

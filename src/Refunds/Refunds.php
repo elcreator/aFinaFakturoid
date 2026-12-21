@@ -276,6 +276,8 @@ final class Refunds
         }
 
         $this->corrections->linkRefund((string) $receipt['document_id'], substr($refund->refundId, 0, 191));
+        // ACC-12: money that went back through aFina settles the correction in its ledger at once.
+        $receipt += $this->corrections->settleRefund($receipt, $refund, $day);
 
         if (isset($receipt['review_dismissed'])) {
             return $base + $receipt + ['refund_payment' => 'review_dismissed'];
@@ -296,7 +298,8 @@ final class Refunds
         $paymentId = $this->corrections->payRefund($connection, (int) $receipt['correction_id'], $day, $refund->factRef, $client, $refund->split)
             ?? throw new InDoubt("Whether Fakturoid recorded the refund payment on correction {$receipt['number']} is not known yet; it is read again before anything is sent.");
 
-        return $base + $receipt + ['refund_payment_id' => $paymentId];
+        // A bank transfer sent back by hand settles it once Fakturoid recorded the payment back.
+        return $base + $receipt + ['refund_payment_id' => $paymentId] + ($refund->manual ? $this->corrections->settleRefund($receipt, $refund, $day, $paymentId) : []);
     }
 
     /**
