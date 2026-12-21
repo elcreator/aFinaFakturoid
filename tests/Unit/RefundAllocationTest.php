@@ -237,6 +237,28 @@ describe('through the refund\'s delivery', function () {
             ->and($issue[0]->code)->toBe(LedgerCorrections::SECOND_UNSUPPORTED);
     });
 
+    it('corrects a refund recorded by hand once split, when it is run again', function () {
+        $refund = new \Elcreator\aFinaFakturoid\Refunds\Refund(FAKTUROID_TEST_SOURCE, '1001', new \Elcreator\aFina\Events\Money(17250, 'CZK'), 'fakturoid',
+            new DateTimeImmutable('2026-12-08 12:00:00'), 'bank-ref-1', 'bank-ref-1', [], true, 'sent back by bank transfer');
+        $run = fn () => $this->s['refunds']->handle($this->s['connection'], $refund, $this->s['client']);
+
+        try {
+            $run();
+            $raised = null;
+        } catch (ReviewRequired $e) {
+            $raised = $e;
+        }
+
+        $item = $this->s['reviews']->find((int) $raised?->reviewId);
+        ($this->confirm)($item->id, '2=112.00; 3=60.50', ($this->propose)($item->id, '2=112.00; 3=60.50'));
+        $receipt = $run();
+
+        expect($raised?->errorCode)->toBe(ReviewRequired::REFUND_MIXED_RATES)
+            ->and($this->s['reviews']->raiseFor($raised, $this->s['connection'])->id)->toBe($item->id)
+            ->and($receipt)->toHaveKey('correction_id')
+            ->and(($this->corrections)()[0]['total'])->toBe(-172.5);
+    });
+
     it('issues nothing when the person corrected the refund by hand', function () {
         ($this->refund)();
         $item = ($this->item)();

@@ -124,6 +124,11 @@ final class Refunds
             $foreign = null;
         }
 
+        // A person documented this refund's correction (issued by hand, or none due): a replay sends nothing and reserves nothing.
+        if (in_array($row->decision ?? null, [RefundLog::ADOPTED, RefundLog::NOT_DUE], true)) {
+            return ['skipped' => 'correction_documented', 'order_local_id' => $refund->orderLocalId, 'decision' => $row->decision];
+        }
+
         // A person closed this refund's split review without a split (corrected by hand): a replay follows them and sends nothing.
         if ($foreign === null && $this->allocationClosed($row)) {
             return ['skipped' => 'review_closed', 'order_local_id' => $refund->orderLocalId, 'review_id' => $row->review_id === null ? null : (int) $row->review_id];

@@ -84,6 +84,30 @@ it('keeps a second correction open until the one issued by hand is checked and r
         ->and(array_map(fn (DocumentLink $l) => [$l->type, $l->id, $l->relation], $k44->links))->toContain(['document', ($this->original)(), 'corrects'])
         ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([])
         ->and(fn () => ($this->record)($item->id, (string) $document))->toThrow(ReviewException::class);
+
+    // The refund's delivery again: documented, it reserves and raises nothing.
+    $replay = ($this->refund)('refund-fact-2');
+
+    expect($replay->receipt)->toMatchArray(['skipped' => 'correction_documented'])
+        ->and(($this->items)())->toBe([])
+        ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('status'))->toBe(RefundLog::CORRECTED)
+        ->and(($this->ours)())->toHaveCount(2)
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
+});
+
+it('records a correction by hand that differs from the held amount within the rounding tolerance with what it says', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+
+    ($this->record)($item->id, (string) ($this->byHand)('24.21'));
+    $records = ($this->ours)();
+
+    expect(array_map(fn (CorrectionRecord $r) => [$r->status, $r->route, $r->netMinor], $records))->toBe([
+        [CorrectionRecord::ISSUED, Correction::API, -2420],
+        [CorrectionRecord::ABANDONED, Correction::API, -2420],
+        [CorrectionRecord::ISSUED, Correction::EXTERNAL, -2421],
+    ])->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
 });
 
 it('records a correction by hand that Fakturoid refused through the API, and never the same document for a second refund of the same amount', function () {
@@ -121,6 +145,10 @@ it('releases the held correction only with a reason when none is due, and keeps 
         ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first())->toMatchObject(['status' => RefundLog::RESOLVED,
             'resolution_reason' => 'the same money as refund 1', 'resolved_by' => 'manager:7'])
         ->and($held?->status)->toBe(CorrectionRecord::ABANDONED)
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([])
+        ->and(($this->refund)('refund-fact-2')->receipt)->toMatchArray(['skipped' => 'correction_documented'])
+        ->and(($this->items)())->toBe([])
+        ->and(($this->ours)())->toHaveCount(2)
         ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
 });
 

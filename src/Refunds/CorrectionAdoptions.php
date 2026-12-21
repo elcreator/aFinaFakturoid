@@ -36,7 +36,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * - abandon(): no correction is due after all (a person's reason is required): the reservation is abandoned and the
  *   refund resolved with that reason.
  *
- * One document stands for one correction: the ledger refuses it for a second refund.
+ * One document stands for one correction: the ledger refuses it for a second refund. A refund documented either way
+ * is skipped when its delivery runs again (Refunds::handle()).
  */
 final class CorrectionAdoptions
 {
@@ -137,7 +138,7 @@ final class CorrectionAdoptions
             throw new ReviewException(Lang::get('review_adopt_unreadable', ['reason' => $e->deliveryReason()]));
         }
 
-        $closed = $this->close($row, $item, ['status' => RefundLog::CORRECTED, 'correction_id' => $issued->id, 'invoice_id' => $invoice->id],
+        $closed = $this->close($row, $item, ['status' => RefundLog::CORRECTED, 'decision' => RefundLog::ADOPTED, 'correction_id' => $issued->id, 'invoice_id' => $invoice->id],
             fn () => $this->reviews->resolve($item->id, $actor, $reason, $requireReason));
         $this->deadlines?->close($connection, $this->log->byId((int) $row->id) ?? $row, 'The refund is corrected by hand in Fakturoid.');
 
@@ -161,7 +162,7 @@ final class CorrectionAdoptions
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
         }
 
-        return $this->close($blocked['row'], $item, ['status' => RefundLog::RESOLVED, 'resolution_reason' => mb_substr($reason, 0, 191), 'resolved_by' => mb_substr($actor, 0, 64),
+        return $this->close($blocked['row'], $item, ['status' => RefundLog::RESOLVED, 'decision' => RefundLog::NOT_DUE, 'resolution_reason' => mb_substr($reason, 0, 191), 'resolved_by' => mb_substr($actor, 0, 64),
             'resolved_at' => Carbon::now()], fn () => $this->reviews->dismiss($item->id, $actor, $reason));
     }
 

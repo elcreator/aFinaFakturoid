@@ -412,8 +412,11 @@ invoice has left. The ledger moves no money and the package changes nothing else
   held amount (within `rounding.tolerance_max_minor`) and is not the package's own correction of an earlier refund. It
   is recorded in aFina's legal documents as a `credit_note` that `corrects` the invoice (reference `correction:<id>`),
   issued in the ledger by the external route with the person as actor and the document as evidence, and the refund
-  counts as corrected. One document stands for one correction: the ledger refuses it for a second refund. The second
-  releases the held amount (`no_correction_due`) and always needs a reason, kept on the refund's row. In the console:
+  counts as corrected; a document that differs from the held amount within the tolerance counts with what it says (the
+  reservation is abandoned as `issued_total_differs`). One document stands for one correction: the ledger refuses it
+  for a second refund. The second releases the held amount (`no_correction_due`) and always needs a reason, kept on
+  the refund's row. A refund documented either way is skipped when its delivery runs again (`correction_documented`).
+  In the console:
   `fakturoid:reviews --decide=<id> --action=record_external --input=document=<id> --reason="…"`.
 - A correction issued before the update is recorded from its credit note the next time its delivery meets it. A
   cancelled order's correction whose delivery stopped between Fakturoid's answer and the record is recorded when the

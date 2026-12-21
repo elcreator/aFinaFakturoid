@@ -116,8 +116,20 @@ final class LedgerCorrections
      */
     public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor): array
     {
-        $stored = $this->ledger->record(new Correction($originalId, self::SOURCE, $key, $currency, [], documentId: $documentId, issuedOn: $issuedOn,
-            route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: 'refund'));
+        $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], documentId: $documentId, issuedOn: $issuedOn,
+            route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: 'refund');
+
+        try {
+            $stored = $this->ledger->record($record($key));
+        } catch (CorrectionException $e) {
+            if ($e->reason !== 'document_mismatch' || $this->find($originalId, $key)?->status !== CorrectionRecord::PENDING) {
+                throw $e;
+            }
+
+            // A document within the rounding tolerance of the reservation: it counts with what it says, as record() does.
+            $this->ledger->abandon($this->find($originalId, $key)->id, self::TOTAL_DIFFERS);
+            $stored = $this->ledger->record($record($this->liveKey($originalId, $key)));
+        }
 
         return ['id' => $stored->id, 'status' => $stored->status];
     }
