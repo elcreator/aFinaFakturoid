@@ -385,3 +385,10 @@ it('splits gross prices at their rate and taxes net prices, per rate', function 
             ['quantity' => '-1', 'unit_price' => '0.04', 'vat_rate' => '0'],
         ], 'without_vat', 'CZK'))->toBe(['21' => [-10000, -2100], '12' => [-10000, -1200], '0' => [-4, 0]]);
 });
+
+it('multiplies a unit price finer than the currency by its quantity before rounding to minor units', function () {
+    expect(Corrections::ledgerRates([
+        ['quantity' => '-3', 'unit_price' => '0.333', 'vat_rate' => '0'],
+        ['quantity' => '-1000', 'unit_price' => '0.0042', 'vat_rate' => '21'],
+    ], 'without_vat', 'CZK'))->toBe(['0' => [-100, 0], '21' => [-420, -88]]);
+});

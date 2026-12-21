@@ -458,8 +458,8 @@ final class Corrections
         $rates = [];
 
         foreach ($lines as $line) {
-            $unit = Decimal::minor((string) ($line['unit_price'] ?? '0'), $currency) ?? 0;
-            $amount = (int) round($unit * (float) ($line['quantity'] ?? 1));
+            // The line's extended amount first: a unit price may carry more decimals than the currency.
+            $amount = Decimal::minor((float) ($line['unit_price'] ?? 0) * (float) ($line['quantity'] ?? 1), $currency) ?? 0;
             $rate = (string) ($line['vat_rate'] ?? '0');
             $vat = (int) round($priceMode === self::GROSS ? $amount * (float) $rate / (100 + (float) $rate) : $amount * (float) $rate / 100);
             $base = $priceMode === self::GROSS ? $amount - $vat : $amount;
