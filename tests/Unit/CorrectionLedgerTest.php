@@ -306,6 +306,21 @@ it('records a correction issued before the ledger from its credit note when it i
         ]);
 });
 
+it('skips the ledger while aFina\'s migrations have not made its tables', function () {
+    \Illuminate\Support\Facades\Schema::drop('afina_document_correction_settlements');
+    \Illuminate\Support\Facades\Schema::drop('afina_document_correction_lines');
+    \Illuminate\Support\Facades\Schema::drop('afina_document_corrections');
+    ($this->paid)();
+    $this->fake->advance(3600);
+
+    $outcome = ($this->refund)();
+
+    expect(LedgerCorrections::make()->installed())->toBeFalse()
+        ->and($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt)->not->toHaveKey('ledger_correction_id')
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
 it('splits gross prices at their rate and taxes net prices, per rate', function () {
     expect(Corrections::ledgerRates([['quantity' => '-1', 'unit_price' => '24.20', 'vat_rate' => '21']], Corrections::GROSS, 'CZK'))->toBe(['21' => [-2000, -420]])
         ->and(Corrections::ledgerRates([

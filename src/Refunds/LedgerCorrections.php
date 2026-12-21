@@ -12,7 +12,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
 
 /**
  * What a Fakturoid correction changes, told to aFina's correction ledger (ACC-12): reserved before it is issued,
@@ -32,6 +32,7 @@ final class LedgerCorrections
     public const ISSUER_REFUSED = 'issuer_refused';
     public const TOTAL_DIFFERS = 'issued_total_differs';
     private const MAX_KEYS = 20;
+    private bool $installed = false;
 
     public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries)
     {
@@ -43,10 +44,19 @@ final class LedgerCorrections
         return class_exists(CorrectionLedger::class) ? new self(new CorrectionLedger(), new CorrectionQueries()) : null;
     }
 
-    /** Whether the ledger's tables exist (aFina's migrations ran). */
+    /** Whether aFina's migrations made the ledger's tables: asked through the ledger, until they are there. */
     public function installed(): bool
     {
-        return DB::connection()->getSchemaBuilder()->hasTable('afina_document_corrections');
+        if (!$this->installed) {
+            try {
+                $this->queries->find('00000000-0000-0000-0000-000000000000');
+                $this->installed = true;
+            } catch (QueryException) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
