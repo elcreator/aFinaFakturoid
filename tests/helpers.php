@@ -769,6 +769,9 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['finance'] = new \Elcreator\aFina\Finance\Internal\InternalPayments($s['providers'], $s['publisher']);
     $s['financeOn'] = new \ArrayObject(['on' => true]);
     $s['paymentQueries'] = new \Elcreator\aFina\Finance\Payments\PaymentQueries();
+    $s['origins'] = class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class) ? new \Elcreator\aFina\Finance\External\ExternalOrigins() : null;
+    $s['ledger'] = class_exists(\Elcreator\aFina\Finance\External\ExternalMoneyLedger::class) ? new \Elcreator\aFina\Finance\External\ExternalMoneyLedger($s['finance'], $s['providers'], $s['origins'], $s['references'], $s['paymentQueries']) : null;
+    $s['ledgerOn'] = new \ArrayObject(['on' => false]);
     // The order's Finance payments: the suite's records (financeHolder, null = not all read) and what was captured for real.
     $s['financePayments'] = static function (\Elcreator\aFina\Commerce\OrderSnapshot $order) use ($s): ?array {
         $held = $s['financeHolder']['finance'];
@@ -778,7 +781,9 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['captures'] = new \Elcreator\aFinaFakturoid\Advances\CaptureRecorder($s['advances'], $s['intents'], $s['reviews'], $s['proformas'], $s['reader'], $s['references'],
         $s['settings'], $s['clock'], static fn () => $s['financeOn']['on'] ? $s['finance'] : null, $s['financePayments'],
         static fn (\Elcreator\aFina\Connections\Connection $connection, int $proformaId, int $paymentId) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\TaxDocumentJob::request($connection, $proformaId, $paymentId)),
-        static fn (\Elcreator\aFina\Connections\Connection $connection, string $source, string $localId, string $suppliedOn) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)));
+        static fn (\Elcreator\aFina\Connections\Connection $connection, string $source, string $localId, string $suppliedOn) => $s['queue']->enqueue(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)),
+        // ACC-07: off by default, so the suite also covers a kernel without the ledger; ledgerOn turns it on.
+        static fn (): ?object => $s['ledgerOn']['on'] ? $s['ledger'] : null);
     $s['finals'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoices($s['orderRefs'], $s['proformas'], $s['issuer'], $s['issueIntents'], $s['advances'], $s['recorder'], $s['reviews'],
         $s['reader'], $s['settings'], $s['claims']);
     $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews']);

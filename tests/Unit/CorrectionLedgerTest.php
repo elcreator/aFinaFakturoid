@@ -295,8 +295,10 @@ it('records a cancelled order\'s correction of its unpaid invoice in full', func
         ->and(($this->position)()->remainingMinor)->toBe(0);
 });
 
-it('settles a bank transfer sent back by hand as an external refund once Fakturoid recorded its payment back', function () {
+it('settles a bank transfer sent back by hand as an external refund once Fakturoid recorded its payment back', function (bool $ledger) {
     ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']]);
+    // ACC-07: the same for a bank payment the external money ledger adopted.
+    $this->s['ledgerOn']['on'] = $ledger;
     $receipt = $this->s['proformas']->issue($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Proforma\ProformaExporter::MANUAL, 'console');
     $this->fake->merchant()->bankTransfer($receipt['variable_symbol'], 121.00, '2026-12-08');
     $this->s['inboundQueue']->enqueue($this->s['connection'], $receipt['proforma_id']);
@@ -315,8 +317,9 @@ it('settles a bank transfer sent back by hand as an external refund once Fakturo
         ->and($record->settlements)->toHaveCount(1)
         ->and($record->settlements[0])->toMatchObject(['kind' => Settlement::EXTERNAL_REFUND, 'ref' => 'fakturoid-payment-' . $correction['payments'][0]['id'],
             'amountMinor' => 2420, 'settledOn' => '2026-12-08', 'evidence' => 'Fakturoid payment ' . $correction['payments'][0]['id'] . ' of correction ' . $correction['number']])
-        ->and(($this->position)()->duties(CorrectionDuty::SETTLE))->toBe([]);
-});
+        ->and(($this->position)()->duties(CorrectionDuty::SETTLE))->toBe([])
+        ->and(DB::table('fakturoid_advances')->value('ledger_movement') !== null)->toBe($ledger);
+})->with(['captured before the ledger' => false, 'adopted by the ledger' => true]);
 
 it('issues the reservation of a cancel correction its delivery left between the reference and the record', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
