@@ -74,6 +74,8 @@ final class Corrections
 {
     public const SCOPE_PAYMENT = 'fakturoid.refund.write';
     public const CANCEL = 'cancel';
+    /** What a cancelled order leaves of its unpaid invoice after a partial correction: aFina's ledger holds it, Fakturoid takes no second correction. */
+    public const CANCEL_REST = 'cancel-rest';
     public const GROSS = 'from_total_with_vat';
 
     public function __construct(
@@ -103,6 +105,7 @@ final class Corrections
         $what = match (true) {
             $split => 'allocation-' . $ref,
             $ref === self::CANCEL => 'cancel-order-' . rawurlencode($order->source) . '-' . rawurlencode($order->localId),
+            $ref === self::CANCEL_REST => 'cancel-rest-order-' . rawurlencode($order->source) . '-' . rawurlencode($order->localId),
             default => 'refund-' . $ref,
         };
 
@@ -276,6 +279,10 @@ final class Corrections
 
         if ($original !== null) {
             $receipt += $this->recordInLedger($original, $key, $issued->currency, $rates, $receipt['document_id'], $correction->issuedOn, $reason, $ledgerLines);
+
+            if ($ref === self::CANCEL && is_string($receipt['ledger_correction_id'] ?? null) && self::unpaid($invoice)) {
+                $receipt += $this->applyToOriginal($receipt['ledger_correction_id'], $original, $issued->currency, $correction->issuedOn ?? $day);
+            }
         }
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
 
@@ -298,17 +305,19 @@ final class Corrections
     /**
      * Records a correction referenced for the order in K44 (a `credit_note` that `corrects` the invoice's document, its
      * PDF with the role of the invoice's original); again after a crash between the reference and the record. A
-     * correction issued by hand and adopted (CorrectionAdoptions) has a reference of its own, `correction:<id>`.
+     * correction issued by hand and adopted (CorrectionAdoptions) has a reference of its own, `correction:<id>`;
+     * one that takes the rest of a cancelled order's invoice `cancels` it (`$relation`, as the ledger holds it).
      *
      * @return array{correction_id: int, number: string, document_id: string, pdf: string}
      */
-    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, FakturoidClient $client, string $reference = OrderReferences::ROLE_CORRECTION): array
+    public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, FakturoidClient $client, string $reference = OrderReferences::ROLE_CORRECTION,
+        string $relation = 'corrects'): array
     {
         $invoiceDocument = $this->references->documentId($connection, $order);
         $original = $invoiceDocument === null ? null : $this->queries->find($invoiceDocument);
         $role = $original === null || $original->files === [] ? null : $original->files[0]->role;
         $recorded = $this->documents->record($connection, $order, $correction, $client, $reference, $role,
-            $invoiceDocument === null ? [] : [DocumentLink::document($invoiceDocument, 'corrects')]);
+            $invoiceDocument === null ? [] : [DocumentLink::document($invoiceDocument, $relation)]);
 
         return ['correction_id' => $correction->id, 'number' => $correction->number, 'document_id' => $recorded['document_id'], 'pdf' => $recorded['pdf']];
     }
@@ -316,12 +325,14 @@ final class Corrections
     /**
      * Records in aFina's ledger the order's cancel correction met again after its delivery stopped between the
      * reference and the record (Cancellations): its reservation is issued with the credit note. A refund's correction
-     * is left to its own delivery, which comes back to issue().
+     * is left to its own delivery, which comes back to issue(). Of an unpaid invoice (`$invoice` as Fakturoid answers
+     * it now), the credit is applied to it, as issue() does.
      *
      * @param array{document_id: string} $recorded what record() answered
+     * @param array<string, mixed>|null $invoice
      * @return array<string, string>
      */
-    public function recordCancelInLedger(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, IssuedInvoice $correction, array $recorded): array
+    public function recordCancelInLedger(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, IssuedInvoice $correction, array $recorded, ?array $invoice = null): array
     {
         $original = $this->ledger?->installed() ? $this->references->documentId($connection, $order) : null;
 
@@ -329,8 +340,65 @@ final class Corrections
             return [];
         }
 
-        return $this->recordInLedger($original, self::operationKey($connection, $order, self::CANCEL), $issued->currency, [], $recorded['document_id'],
+        $receipt = $this->recordInLedger($original, self::operationKey($connection, $order, self::CANCEL), $issued->currency, [], $recorded['document_id'],
             $correction->issuedOn, 'cancel');
+
+        return $receipt + (isset($receipt['ledger_correction_id']) && $invoice !== null && self::unpaid($invoice)
+            ? $this->applyToOriginal($receipt['ledger_correction_id'], $original, $issued->currency, $correction->issuedOn) : []);
+    }
+
+    /**
+     * What a cancelled order leaves of its unpaid invoice after a partial correction (Cancellations), held in aFina's
+     * ledger as a cancellation of everything left (CANCEL_REST) and blocked: Fakturoid takes one correction per
+     * invoice, so a person issues it by hand (CorrectionAdoptions). One the ledger refuses (nothing or an unknown amount
+     * left) is not held; the review stays CORRECTION_EXISTS either way.
+     *
+     * @return bool whether a person already documented its outcome: then nothing is held again
+     */
+    public function holdCancelRest(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued): bool
+    {
+        $original = $this->ledger?->installed() ? $this->references->documentId($connection, $order) : null;
+
+        if ($original === null) {
+            return false;
+        }
+
+        $key = self::operationKey($connection, $order, self::CANCEL_REST);
+
+        if ($this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE) !== null) {
+            return true;
+        }
+
+        try {
+            $reserved = $this->ledger->reserveRest($original, $key, $issued->currency, 'cancel');
+        } catch (CorrectionException|\InvalidArgumentException) {
+            return false;
+        }
+
+        $this->ledger->block($reserved['id'], LedgerCorrections::SECOND_UNSUPPORTED);
+
+        return false;
+    }
+
+    /**
+     * The credit of a cancelled order's unpaid invoice applied to that invoice (LedgerCorrections::apply()), so no
+     * settlement stays due; never for a paid or partly paid one. A refusal is only told.
+     *
+     * @return array<string, string>
+     */
+    public function applyToOriginal(string $ledgerId, string $original, string $currency, ?string $day): array
+    {
+        try {
+            return array_filter(['ledger_applied_id' => $this->ledger?->apply($ledgerId, $original, $currency, $day)]);
+        } catch (CorrectionException|\InvalidArgumentException $e) {
+            return ['ledger_applied_error' => $e instanceof CorrectionException ? $e->reason : 'invalid'];
+        }
+    }
+
+    /** @param array<string, mixed> $invoice as Fakturoid answers it: not paid, and no payment on it */
+    public static function unpaid(array $invoice): bool
+    {
+        return ($invoice['status'] ?? null) !== 'paid' && (!is_array($invoice['payments'] ?? null) || $invoice['payments'] === []);
     }
 
     /** Links the refund to the correction's K44 document (relation `refund`). */

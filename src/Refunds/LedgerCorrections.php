@@ -34,9 +34,12 @@ final class LedgerCorrections
     public const TOTAL_DIFFERS = 'issued_total_differs';
     private const MAX_KEYS = 20;
     private bool $installed = false;
+    private readonly bool $applies;
 
-    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries)
+    /** @param bool|null $applies whether the ledger takes a credit applied to the original itself (aFina's ACC-12s); null: asked */
+    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries, ?bool $applies = null)
     {
+        $this->applies = $applies ?? defined(Settlement::class . '::APPLIED');
     }
 
     /** The ledger of this aFina, or null when it has none (before 0.1.81). */
@@ -91,6 +94,21 @@ final class LedgerCorrections
     }
 
     /**
+     * Holds the rest of the original as a cancellation without lines: the ledger takes everything left. The same key
+     * again returns its reservation.
+     *
+     * @return array{id: string, key: string}
+     * @throws CorrectionException
+     */
+    public function reserveRest(string $originalId, string $key, string $currency, string $reason): array
+    {
+        $key = $this->liveKey($originalId, $key);
+        $record = $this->ledger->reserve(new Correction($originalId, self::SOURCE, $key, $currency, [], Correction::CANCELS, reasonCode: $reason));
+
+        return ['id' => $record->id, 'key' => $key];
+    }
+
+    /**
      * Records the issued correction with its credit note. A reservation whose amount the credit note does not match is
      * abandoned, and the credit note is recorded under the next key with what it says.
      *
@@ -125,15 +143,16 @@ final class LedgerCorrections
 
     /**
      * Issues the reserved correction under `$key` by the external route: a person issued it outside the API (in
-     * Fakturoid's own screens), and `$evidence` names the document.
+     * Fakturoid's own screens), and `$evidence` names the document. `$relation` is the reservation's.
      *
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
-    public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor): array
+    public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor,
+        string $relation = Correction::CORRECTS, string $reason = 'refund'): array
     {
-        $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], documentId: $documentId, issuedOn: $issuedOn,
-            route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: 'refund');
+        $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], $relation, documentId: $documentId, issuedOn: $issuedOn,
+            route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $reason);
 
         // One transaction, so a failure between letting the reservation go and recording the document never leaves it
         // released and unrecorded. Its first statement is the ledger's lock of the original (record() takes it before it
@@ -223,6 +242,37 @@ final class LedgerCorrections
         }
 
         return $this->ledger->settle($id, new Settlement($kind, $ref, $amount, $currency, $day, $evidence, self::ACTOR))->id;
+    }
+
+    /**
+     * Applies what is left to settle of the issued credit to the original itself (`Settlement::APPLIED`, aFina's
+     * ACC-12s): the credit lowers what the unpaid original still has open, and no money moves. The ledger refuses more
+     * than the original has open (`exceeds_open`, `open_unknown`). The same again returns its settlement. Null when this
+     * aFina has no such kind or nothing is left.
+     *
+     * @throws CorrectionException
+     */
+    public function apply(string $id, string $originalId, string $currency, ?string $day): ?string
+    {
+        if (!$this->applies) {
+            return null;
+        }
+
+        $record = $this->queries->find($id) ?? throw new CorrectionException('correction_unknown', "No correction {$id}.");
+
+        foreach ($record->settlements as $settlement) {
+            if ($settlement->kind === Settlement::APPLIED && $settlement->ref === $originalId) {
+                return $settlement->id;
+            }
+        }
+
+        $amount = abs($record->netMinor) - $record->settledMinor();
+
+        if ($record->status !== CorrectionRecord::ISSUED || $record->netMinor >= 0 || $amount <= 0) {
+            return null;
+        }
+
+        return $this->ledger->settle($id, new Settlement(Settlement::APPLIED, $originalId, $amount, $currency, $day, null, self::ACTOR))->id;
     }
 
     /**
