@@ -109,6 +109,15 @@ final class PaymentIntents
         return 'afinafakturoid:finance-payment:' . $financePaymentId;
     }
 
+    /** Runs $run under the named lock of the Finance payment, in a transaction of its own. */
+    public function underLock(string $financePaymentId, \Closure $run): void
+    {
+        $this->db()->transaction(static function (ConnectionInterface $db) use ($financePaymentId, $run): void {
+            Locks::hold($db, self::lockName($financePaymentId));
+            $run();
+        });
+    }
+
     /**
      * What the other captures' intents of a Finance payment hold, pending or posted, in every connection. A plain
      * read: the named lock of the payment serialises claims (PostgreSQL locks no rows of an aggregate).

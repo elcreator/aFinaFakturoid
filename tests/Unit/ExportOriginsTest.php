@@ -8,9 +8,12 @@ use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Payments\ExportOrigins;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -218,6 +221,62 @@ it('records the bare uuid as failed for a first payment refused before origins w
         ->and([$crossed, $open])->toBe([true, false])
         ->and(DB::table(ExternalOrigins::TABLE)->where('local_ref', $this->finance)->value('state'))->toBe('attempt')
         ->and(($this->open)(6050))->toBeTrue();
+});
+
+it('never fails the attempt the first payment opens while a later capture backfills its bare uuid', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['on'] = false;
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->s['exportOrigins']['on'] = true;
+    $connection = $this->s['connection'];
+    $armed = true;
+    // The first capture's send opens its attempt when the later capture's export starts its first transaction: before
+    // that export took the payment's lock and looked for the bare uuid, not after it looked and before it wrote.
+    DB::connection()->getEventDispatcher()->listen(TransactionBeginning::class, function () use (&$armed, $connection) {
+        $inExport = array_filter(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS), static fn (array $f) => ($f['class'] ?? null) === ExportOrigins::class && $f['function'] === 'exporting');
+
+        if ($armed && $inExport !== []) {
+            $armed = false;
+            $this->kernel->exporting('live', $connection->id(), $connection->accountKey(), 'payment', $this->finance, 'payment',
+                new OrderIdentity('live', FAKTUROID_TEST_SOURCE, '1001'), new Money(6050, 'CZK'));
+        }
+    });
+
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+
+    expect($armed)->toBeFalse()
+        ->and(DB::table(ExternalOrigins::TABLE)->where('local_ref', $this->finance)->value('state'))->toBe('attempt')
+        ->and(($this->open)(6050))->toBeTrue();
+});
+
+it('opens the first payment\'s export under the payment\'s lock', function () {
+    ($this->issue)();
+    $levels = [];
+    $this->s['exportOrigins']['object'] = new class ($this->kernel, $levels) {
+        public function __construct(private readonly ExternalOrigins $kernel, private array &$levels)
+        {
+        }
+
+        public function crossed(string $connectionId, string $paymentId): bool
+        {
+            return $this->kernel->crossed($connectionId, $paymentId);
+        }
+
+        public function __call(string $method, array $args): mixed
+        {
+            $this->levels[] = [$method, DB::transactionLevel()];
+
+            return $this->kernel->{$method}(...$args);
+        }
+    };
+    $outside = DB::transactionLevel();
+
+    ($this->deliver)();
+
+    expect(array_column($levels, 0))->toBe(['exporting', 'exporting', 'exported'])
+        ->and(array_filter($levels, static fn (array $l) => $l[1] <= $outside))->toBe([])
+        ->and(DB::table(Locks::TABLE)->where('name', PaymentIntents::lockName($this->finance))->exists())->toBeTrue();
 });
 
 it('sends nothing when aFina cannot record the export, and posts once it can', function () {
