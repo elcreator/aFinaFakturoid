@@ -118,6 +118,7 @@ it('holds money beyond what the order owes in the ledger\'s review instead of PO
         ->and($code)->toBe(ExternalMoneyLedger::EXCESS)
         ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT))->toBe([])
         ->and(($this->rows)()[0]->capture_status)->toBe($status)
+        ->and(($this->rows)()[0]->ledger_kind)->toBeNull()
         ->and(($this->captures)())->toHaveCount($captured)
         ->and(($this->movements)())->toHaveCount(1);
 })->with([[ExternalMoneyLedger::ADOPT, 'captured', 1], [ExternalMoneyLedger::DECLINE, 'not_captured', 0]]);

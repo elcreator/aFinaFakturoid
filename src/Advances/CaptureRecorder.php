@@ -574,9 +574,9 @@ final class CaptureRecorder
             'hold_reason' => $adopted || $declined ? null : 'external_money'] + $this->money($connection, $payment, $currency);
 
         if ($adopted) {
-            // The kind the ledger captured it with (a person may have adopted it on an earlier pass).
-            $values += ['capture_ref' => $result->paymentId,
-                'ledger_kind' => (string) (DB::table(ExternalMoneyLedger::TABLE)->where('uuid', $result->movementId)->value('ledger_kind') ?? $kind)];
+            // The kind is known only for a capture made now: one a person adopted or the ledger linked to a payment
+            // recorded in the shop was made elsewhere.
+            $values += ['capture_ref' => $result->paymentId, 'ledger_kind' => $result->status === AdoptionResult::ADOPTED ? $kind : null];
         }
 
         if ($row === null) {
