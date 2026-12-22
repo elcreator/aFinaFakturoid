@@ -355,6 +355,43 @@ it('never ends an export that a later send opened again', function () {
         ->and(($this->open)(12100))->toBeTrue();
 });
 
+it('marks the export again when aFina cannot record a new attempt after the mark was cleared', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['object'] = $flaky = new class ($this->kernel) {
+        public bool $away = true;
+
+        public bool $exportingAway = false;
+
+        public function __construct(private readonly ExternalOrigins $kernel)
+        {
+        }
+
+        public function __call(string $method, array $args): mixed
+        {
+            if ($this->away && ($method === 'failed' || ($method === 'exporting' && $this->exportingAway))) {
+                throw new \RuntimeException('database is away');
+            }
+
+            return $this->kernel->{$method}(...$args);
+        }
+    };
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)();
+    $flaky->exportingAway = true;
+    $before = count($this->fake->calls('POST'));
+    $held = ($this->deliver)();
+    $posts = count($this->fake->calls('POST')) - $before;
+    $marked = DB::table(PaymentIntents::TABLE)->whereNotNull('export_unended_at')->count();
+    $flaky->away = false;
+
+    expect($held->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($posts)->toBe(0)
+        ->and($marked)->toBe(1)
+        ->and($this->s['exportOriginsService']->retryUnended($this->s['connections']))->toBe(1)
+        ->and(($this->state)())->toBe(['failed'])
+        ->and(($this->open)(12100))->toBeFalse();
+});
+
 it('ends unended exports from the poll tick', function () {
     $s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
     $order = $s['orders']->put(fakturoidOrder(['total' => 12100]));

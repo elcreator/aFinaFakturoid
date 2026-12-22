@@ -198,6 +198,8 @@ final class PaymentPoster
                     $this->intents->exportReopened($intent);
                     $this->origins?->exporting($connection, $capture, $intent, new Money($amount, $intent->currency));
                 } catch (\Throwable) {
+                    // Nothing is sent: an attempt an earlier run left open ends, or is marked again for fakturoid:poll.
+                    $this->exportFailed($connection, $capture, $intent);
                     // A fixed message: a database error may carry SQL and bindings into receipts.
                     $refused = new Transient(Transient::UNKNOWN, 'aFina could not record the payment as exported, so it was not sent.', null, false);
 

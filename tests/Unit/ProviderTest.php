@@ -646,3 +646,15 @@ it('registers Fakturoid with aFina\'s document issuers while it is enabled, and 
             ->and($claims->wakeOn(fakturoidOrder()))->toHaveCount($bound ? 1 : 0);
     }
 })->with(['enabled' => [true, true], 'switched off' => [false, true], 'an older aFina' => [true, false]]);
+
+it('resolves what fakturoid:poll needs to end unended exports', function () {
+    (new aFinaFakturoidServiceProvider($this->app))->register();
+    $handle = new \ReflectionMethod(\Elcreator\aFinaFakturoid\Console\PollCommand::class, 'handle');
+
+    expect(array_map(static fn (\ReflectionParameter $p) => [(string) $p->getType(), $p->isOptional()], array_slice($handle->getParameters(), 2)))->toBe([
+        [\Elcreator\aFinaFakturoid\Payments\ExportOrigins::class, false],
+        [\Elcreator\aFinaFakturoid\Connections\FakturoidConnections::class, false],
+    ])
+        ->and($this->app->make(\Elcreator\aFinaFakturoid\Payments\ExportOrigins::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Payments\ExportOrigins::class)
+        ->and($this->app->bound(\Elcreator\aFinaFakturoid\Connections\FakturoidConnections::class))->toBeTrue();
+});

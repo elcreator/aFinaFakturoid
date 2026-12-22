@@ -21,7 +21,7 @@ class PollCommand extends Command
 
     protected $description = 'Queue Fakturoid polling for the connections that are due.';
 
-    public function handle(PollRequests $requests, RoutingChanges $routing, ?ExportOrigins $origins = null, ?FakturoidConnections $connections = null): int
+    public function handle(PollRequests $requests, RoutingChanges $routing, ExportOrigins $origins, FakturoidConnections $connections): int
     {
         $queued = $requests->queue((string) ($this->argument('connection') ?? ''), (bool) $this->option('now'));
 
@@ -35,7 +35,7 @@ class PollCommand extends Command
 
         // Exports aFina could not end as failed when nothing was sent; a failure here waits for the next tick.
         try {
-            $connections === null || $origins?->retryUnended($connections);
+            $origins->retryUnended($connections);
         } catch (\Throwable) {
         }
 
