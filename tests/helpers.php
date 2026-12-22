@@ -591,7 +591,9 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews']);
     $s['poster'] = new \Elcreator\aFinaFakturoid\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock'],
         static fn (string $connectionId, string $paymentId): bool => !class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class)
-            || (new \Elcreator\aFina\Finance\External\ExternalOrigins())->mayExport($connectionId, $paymentId));
+            || (new \Elcreator\aFina\Finance\External\ExternalOrigins())->mayExport($connectionId, $paymentId),
+        new \Elcreator\aFinaFakturoid\Payments\ExportOrigins(static fn (): ?object => class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class)
+            ? new \Elcreator\aFina\Finance\External\ExternalOrigins() : null, $s['intents']));
     $s['issueIntents'] = new \Elcreator\aFinaFakturoid\Invoice\IssueIntents();
     $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents']);
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);

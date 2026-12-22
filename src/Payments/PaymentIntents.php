@@ -145,6 +145,14 @@ final class PaymentIntents
             ->update(['status' => self::VOID, 'updated_at' => Carbon::now()]);
     }
 
+    /** The first intent of a Finance payment in the connection (the lowest id): it alone exports under the payment's uuid. */
+    public function firstOf(string $connectionId, string $financePaymentId): ?int
+    {
+        $id = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('finance_payment_id', $financePaymentId)->min('id');
+
+        return $id === null ? null : (int) $id;
+    }
+
     public function find(string $connectionId, string $operationKey): ?PaymentIntent
     {
         $row = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('operation_key', $operationKey)->first();

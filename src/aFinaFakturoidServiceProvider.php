@@ -104,6 +104,7 @@ use Elcreator\aFinaFakturoid\Mappings\FakturoidMappingValidator;
 use Elcreator\aFinaFakturoid\Mappings\MappingTransfer;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Payments\ExportOrigins;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
@@ -365,6 +366,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             static fn (string $connectionId, string $paymentId): bool => !class_exists(ExternalOrigins::class) || $app->make(ExternalOrigins::class)->mayExport($connectionId, $paymentId),
+            new ExportOrigins(static fn (): ?object => class_exists(ExternalOrigins::class) ? $app->make(ExternalOrigins::class) : null, $app->make(PaymentIntents::class)),
         ));
         $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
             $app->make(DocumentRegistry::class),

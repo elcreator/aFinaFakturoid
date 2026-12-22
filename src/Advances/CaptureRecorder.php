@@ -691,14 +691,16 @@ final class CaptureRecorder
 
     /**
      * A bank payment as the ledger knows it: one movement per payment of the account (a Fakturoid payment belongs to one
-     * document). A part of what is open is adopted by itself: advances on a proforma come in parts.
+     * document). A part of what is open is adopted by itself: advances on a proforma come in parts. Its variable symbol
+     * is the reference that links it to a receipt a person recorded in the shop with the same one; it is no part of
+     * the movement's identity.
      *
      * @param list<AdoptionTarget> $candidates
      */
     private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt): ExternalMovement
     {
         return new ExternalMovement(self::SOURCE, $connection->id(), $connection->environment(), $connection->accountKey(), ExternalMovement::PAYMENT, (string) $payment['id'],
-            new Money((int) $payment['amount_minor'], $currency), $candidates, '', ExternalMovement::REMOTE, null, true, $occurredAt, self::METHOD, $kind);
+            new Money((int) $payment['amount_minor'], $currency), $candidates, '', ExternalMovement::REMOTE, null, true, $occurredAt, self::METHOD, $kind, $payment['variable_symbol']);
     }
 
     /**
@@ -806,7 +808,7 @@ final class CaptureRecorder
 
     /**
      * @param list<mixed> $listed
-     * @return array<int, array{id: int, amount_minor: ?int, paid_on: ?string, created_at: ?string, tax_document_id: ?int}> by id
+     * @return array<int, array{id: int, amount_minor: ?int, paid_on: ?string, created_at: ?string, tax_document_id: ?int, variable_symbol: ?string}> by id
      */
     private static function payments(array $listed, string $currency): array
     {
@@ -823,12 +825,21 @@ final class CaptureRecorder
                 'paid_on' => Dates::orNull($payment['paid_on'] ?? null),
                 'created_at' => is_string($payment['created_at'] ?? null) ? $payment['created_at'] : null,
                 'tax_document_id' => (int) ($payment['tax_document_id'] ?? 0) > 0 ? (int) $payment['tax_document_id'] : null,
+                'variable_symbol' => self::symbol($payment['variable_symbol'] ?? null),
             ];
         }
 
         ksort($out);
 
         return $out;
+    }
+
+    /** The payment's variable symbol as the ledger takes a reference: 1 to 191 bytes of UTF-8, else null. */
+    public static function symbol(mixed $symbol): ?string
+    {
+        $symbol = is_int($symbol) ? (string) $symbol : $symbol;
+
+        return is_string($symbol) && $symbol !== '' && strlen($symbol) <= 191 && preg_match('//u', $symbol) === 1 ? $symbol : null;
     }
 
     /** @param list<object> $rows @return array<int, object> */
