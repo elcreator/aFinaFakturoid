@@ -261,6 +261,8 @@ return [
     'remedy_correction_exists' => 'Correct the existing correction in Fakturoid by hand (or cancel it and issue one for the whole amount), then resolve the review item.',
     'error_correction_total_mismatch' => 'Fakturoid issued the correction, but its total differs from the refunded amount.',
     'remedy_correction_total_mismatch' => 'Compare the correction in Fakturoid with the refund (the review item names both amounts). "Accept the total" lets the package record the refund payment on the correction; "No refund payment" records none, and a person records it in Fakturoid by hand if needed.',
+    'error_correction_not_correctable' => 'aFina refuses the correction: it would take back more than is left of the invoice, or what is left is not known. No correction was issued.',
+    'remedy_correction_not_correctable' => 'Compare the invoice and its corrections in Fakturoid with aFina\'s legal documents (the review item names the reason). If the amount is right, issue the correction in Fakturoid by hand and record it in aFina, then resolve the review item.',
     'error_refund_mixed_rates' => 'The refunded invoice has lines at several VAT rates and the refund names no order lines, so the rate of the correction is not known.',
     'remedy_refund_mixed_rates' => 'Issue the correction in Fakturoid by hand, splitting the refund by VAT rate, then resolve the review item.',
     'error_refund_line_unknown' => 'The refund names an order line that is not found on the Fakturoid invoice.',
