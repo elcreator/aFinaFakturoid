@@ -188,6 +188,24 @@ it('never reports a payment whose capture reference is there, even when its row 
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_movement' => null]);
 });
 
+it('wakes deliveries parked on the order when a capture made before the ledger gets its row back', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    DB::table('fakturoid_advances')->delete();
+    $this->s['ledgerOn']['on'] = true;
+    $id = (string) \Illuminate\Support\Str::uuid();
+    DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => (string) \Illuminate\Support\Str::uuid(), 'consumer_id' => 'fakturoid.orders', 'status' => 'parked',
+        'next_at' => '2026-12-09 10:00:00.000', 'created_at' => '2026-12-08 10:00:00.000', 'updated_at' => '2026-12-08 10:00:00.000']);
+    DB::table('afina_delivery_wakes')->insert(['subject_key' => \Elcreator\aFina\Delivery\Subject::of(['source' => FAKTUROID_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])->key(),
+        'delivery_id' => $id]);
+    ($this->sync)();
+
+    expect(($this->rows)()[0]->capture_status)->toBe('captured')
+        ->and(substr((string) DB::table('afina_deliveries')->where('id', $id)->value('next_at'), 0, 16))->toBe('2026-12-08 10:00');
+});
+
 it('hands a duplicate held before the ledger over to its review, closing the package\'s own', function () {
     ($this->setUp)([], false);
     ($this->issue)();

@@ -248,6 +248,12 @@ final class CaptureRecorder
 
                     $receipt['already_captured'][] = $payment['id'];
 
+                    // A row recreated or released from a hold: its money is in now, as after a capture of this pass.
+                    if ($row === null || $row->capture_status !== Advances::CAPTURED) {
+                        $wake = true;
+                        $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
+                    }
+
                     continue;
                 }
 
