@@ -385,6 +385,80 @@ it('ends later the export of a payment known unsent when aFina could not end it 
         ->and($this->s['exportOriginsService']->retryUnended($this->s['connections']))->toBe(0);
 })->with(['refused' => 'refused', 'refunded before the send' => 'refunded']);
 
+it('reaches later unended exports while an older one keeps failing to end', function () {
+    ($this->issue)();
+    // The real kernel, whose failed() throws for the first payment's export always and for the others while `away` is set.
+    $this->s['exportOrigins']['object'] = $flaky = new class ($this->kernel, $this->finance) {
+        public bool $away = true;
+
+        public function __construct(private readonly ExternalOrigins $kernel, private readonly string $stuck)
+        {
+        }
+
+        public function __call(string $method, array $args): mixed
+        {
+            if ($method === 'failed' && ($this->away || $args[3] === $this->stuck)) {
+                throw new \RuntimeException('database is away');
+            }
+
+            return $this->kernel->{$method}(...$args);
+        }
+    };
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json', times: 2);
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $flaky->away = false;
+    $marked = DB::table(PaymentIntents::TABLE)->whereNotNull('export_unended_at')->count();
+
+    $ticks = [];
+
+    foreach ([1, 2] as $tick) {
+        fakturoidTravel($this->fake, 60);
+        $ticks[] = $this->s['exportOriginsService']->retryUnended($this->s['connections'], 1);
+    }
+
+    expect($marked)->toBe(2)
+        ->and($ticks)->toBe([0, 1])
+        ->and(($this->state)())->toBe(['attempt', 'failed'])
+        ->and(DB::table(PaymentIntents::TABLE)->whereNotNull('export_unended_at')->pluck('id')->all())
+        ->toBe([(int) DB::table(PaymentIntents::TABLE)->orderBy('id')->value('id')]);
+});
+
+it('moves an unended export of a removed connection behind the others, and clears a mark with nothing to end', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['object'] = new class ($this->kernel) {
+        public function __construct(private readonly ExternalOrigins $kernel)
+        {
+        }
+
+        public function __call(string $method, array $args): mixed
+        {
+            if ($method === 'failed') {
+                throw new \RuntimeException('database is away');
+            }
+
+            return $this->kernel->{$method}(...$args);
+        }
+    };
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json', times: 2);
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    [$gone, $bare] = DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('id')->all();
+    DB::table(PaymentIntents::TABLE)->where('id', $gone)->update(['connection_id' => 'removed-connection']);
+    DB::table(PaymentIntents::TABLE)->where('id', $bare)->update(['finance_payment_id' => null]);
+    $marked = DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('export_unended_at')->all();
+    fakturoidTravel($this->fake, 60);
+
+    $ended = $this->s['exportOriginsService']->retryUnended($this->s['connections']);
+    $after = DB::table(PaymentIntents::TABLE)->orderBy('id')->pluck('export_unended_at')->all();
+
+    expect($ended)->toBe(0)
+        ->and($marked[0])->not->toBeNull()
+        ->and($after[0])->not->toBeNull()
+        ->and($after[0] > $marked[0])->toBeTrue()
+        ->and($after[1])->toBeNull();
+});
+
 it('never ends an export that a later send opened again', function () {
     ($this->issue)();
     $this->s['exportOrigins']['object'] = new class ($this->kernel) {

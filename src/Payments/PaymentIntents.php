@@ -275,6 +275,12 @@ final class PaymentIntents
         $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->update(['export_unended_at' => null]);
     }
 
+    /** A retry that could not end the export: the intent goes behind the other marked ones, so it never holds them back. */
+    public function deferExport(PaymentIntent $intent): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->update(['export_unended_at' => Carbon::now()]);
+    }
+
     /** @return list<PaymentIntent> the intents whose export still has to end as failed, oldest first */
     public function unendedExports(int $limit): array
     {

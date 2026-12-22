@@ -103,16 +103,29 @@ final class ExportOrigins
         foreach ($this->intents->unendedExports($limit) as $intent) {
             $connection = $connections->get($intent->connectionId);
 
-            if ($connection === null || $intent->financePaymentId === null) {
-                continue;
-            }
-
-            $ref = $this->ref($connection->id(), $intent->financePaymentId, $intent->id);
-
             try {
+                if ($intent->financePaymentId === null) {
+                    // No export to end.
+                    $this->intents->endExport($intent, static fn () => null);
+
+                    continue;
+                }
+
+                // A removed connection's export stays open (the safe side) and the mark is kept for a restored one.
+                if ($connection === null) {
+                    $this->intents->deferExport($intent);
+
+                    continue;
+                }
+
+                $ref = $this->ref($connection->id(), $intent->financePaymentId, $intent->id);
                 $ended += $this->intents->endExport($intent, static fn () => $origins->failed($connection->environment(), $connection->id(), 'payment', $ref)) ? 1 : 0;
             } catch (\Throwable) {
-                // Still marked: the next tick tries again.
+                // Still marked, behind the others: the next tick tries again and reaches later ones meanwhile.
+                try {
+                    $this->intents->deferExport($intent);
+                } catch (\Throwable) {
+                }
             }
         }
 
