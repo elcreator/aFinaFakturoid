@@ -159,6 +159,32 @@ it('records a correction by hand that differs from the held amount within the ro
     ])->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
 });
 
+it('keeps the reservation and its actions when recording a correction within the tolerance fails after the reservation is let go', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $document = (string) ($this->byHand)('24.21');
+    // The ledger refuses the external record under the next key: a failure between letting the reservation go and recording.
+    DB::unprepared("CREATE TRIGGER acc13_stop BEFORE INSERT ON afina_document_corrections WHEN NEW.route = 'external' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+
+    expect(fn () => ($this->record)($item->id, $document))->toThrow(Exception::class, 'stopped')
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->status, $r->blockedCode], ($this->ours)()))->toBe([
+            [CorrectionRecord::ISSUED, null],
+            [CorrectionRecord::PENDING, LedgerCorrections::SECOND_UNSUPPORTED],
+        ])
+        ->and($this->s['adoptions']->blocked($item))->not->toBeNull()
+        ->and($this->actions->decisions($item))->toBe([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE]);
+
+    DB::unprepared('DROP TRIGGER acc13_stop');
+
+    expect(($this->record)($item->id, $document)->status)->toBe('resolved')
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->status, $r->route, $r->netMinor], ($this->ours)()))->toBe([
+            [CorrectionRecord::ISSUED, Correction::API, -2420],
+            [CorrectionRecord::ABANDONED, Correction::API, -2420],
+            [CorrectionRecord::ISSUED, Correction::EXTERNAL, -2421],
+        ]);
+});
+
 it('records a correction by hand that Fakturoid refused through the API, and never the same document for a second refund of the same amount', function () {
     // A credit someone issued in Fakturoid before: Fakturoid refuses the correction of each of two refunds of the same amount.
     ($this->byHand)('24.20');

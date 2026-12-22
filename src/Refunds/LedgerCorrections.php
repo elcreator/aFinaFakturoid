@@ -13,6 +13,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What a Fakturoid correction changes, told to aFina's correction ledger (ACC-12): reserved before it is issued,
@@ -134,17 +135,23 @@ final class LedgerCorrections
         $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], documentId: $documentId, issuedOn: $issuedOn,
             route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: 'refund');
 
-        try {
-            $stored = $this->ledger->record($record($key));
-        } catch (CorrectionException $e) {
-            if ($e->reason !== 'document_mismatch' || $this->find($originalId, $key)?->status !== CorrectionRecord::PENDING) {
-                throw $e;
-            }
+        // One transaction, so a failure between letting the reservation go and recording the document never leaves it
+        // released and unrecorded. Its first statement is the ledger's lock of the original (record() takes it before it
+        // reads), so what the steps after read is what other workers committed.
+        $stored = DB::connection()->transaction(function () use ($originalId, $key, $record): CorrectionRecord {
+            try {
+                return $this->ledger->record($record($key));
+            } catch (CorrectionException $e) {
+                if ($e->reason !== 'document_mismatch' || ($pending = $this->find($originalId, $key))?->status !== CorrectionRecord::PENDING) {
+                    throw $e;
+                }
 
-            // A document within the rounding tolerance of the reservation: it counts with what it says, as record() does.
-            $this->ledger->abandon($this->find($originalId, $key)->id, self::TOTAL_DIFFERS);
-            $stored = $this->ledger->record($record($this->liveKey($originalId, $key)));
-        }
+                // A document within the rounding tolerance of the reservation: it counts with what it says, as record() does.
+                $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
+
+                return $this->ledger->record($record($this->liveKey($originalId, $key)));
+            }
+        });
 
         return ['id' => $stored->id, 'status' => $stored->status];
     }
