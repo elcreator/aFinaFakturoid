@@ -132,6 +132,7 @@ final class CorrectionAdoptions
 
         self::check($actor, $reason, $requireReason);
         $issued = IssuedInvoice::fromApi($doc, $currency);
+        $unmatched = null;
 
         try {
             $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id);
@@ -144,8 +145,9 @@ final class CorrectionAdoptions
                 if ($adopted !== null) {
                     $this->corrections->settleAdopted($adopted['id'], $row, $issued);
                 }
-            } catch (CorrectionException|\InvalidArgumentException) {
+            } catch (CorrectionException|\InvalidArgumentException $e) {
                 // aFina does not know the refund (or it is not for this order): the settlement stays due in the ledger for a person, and the adoption stands.
+                $unmatched = Lang::get('review_adopt_unmatched', ['reason' => $e instanceof CorrectionException ? $e->reason : mb_substr($e->getMessage(), 0, 120)]);
             }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
@@ -154,7 +156,8 @@ final class CorrectionAdoptions
         }
 
         $closed = $this->close($row, $item, ['status' => RefundLog::CORRECTED, 'decision' => RefundLog::ADOPTED, 'correction_id' => $issued->id, 'invoice_id' => $invoice->id],
-            fn () => $this->reviews->resolve($item->id, $actor, $reason, $requireReason));
+            fn () => $unmatched === null ? $this->reviews->resolve($item->id, $actor, $reason, $requireReason)
+                : $this->reviews->resolveNoted($item->id, $actor, $reason, $requireReason, ['settlement_note' => $unmatched]));
         $this->deadlines?->close($connection, $this->log->byId((int) $row->id) ?? $row, 'The refund is corrected by hand in Fakturoid.');
 
         return $closed;

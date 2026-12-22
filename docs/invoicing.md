@@ -418,6 +418,7 @@ invoice has left. The ledger moves no money and the package changes nothing else
   the refund's row. A refund documented either way is skipped when its delivery runs again (`correction_documented`).
   When the ledger took the outcome but the item did not close (a stop or a failure in between), the item stays open:
   give the same action again (the same document for `record_external`) to close it; the other action is refused.
+  When aFina does not match the refund (unknown, unrelated, exhausted or in another currency), the adoption still stands and the item closes; the reason is kept as `settlement_note` in the item's details, and the open settlement stays in aFina's Obligations.
   In the console:
   `fakturoid:reviews --decide=<id> --action=record_external --input=document=<id> --reason="…"`.
 - A correction issued before the update is recorded from its credit note the next time its delivery meets it. A

@@ -128,6 +128,35 @@ it('settles an adopted correction against the refund that already paid the custo
         ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::CORRECT))->toBe([]);
 });
 
+it('tells the person when the adopted correction\'s refund is not matched, and the adoption stands', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $document = ($this->byHand)('24.20');
+
+    // No Finance refund exists for the refund: aFina cannot settle against it.
+    $closed = ($this->record)($item->id, (string) $document);
+    $adopted = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->route === Correction::EXTERNAL))[0];
+
+    expect($closed->status)->toBe('resolved')
+        ->and($closed->details['settlement_note'])->toStartWith('Correction recorded; its refund is not matched yet: ')->toContain("aFina's Obligations")
+        ->and($this->s['reviews']->find($item->id)->details['settlement_note'])->toBe($closed->details['settlement_note'])
+        ->and($adopted->settlements)->toBe([])
+        ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('status'))->toBe(RefundLog::CORRECTED)
+        ->and(($this->dueFor)($adopted->id))->toHaveCount(1);
+});
+
+it('adds no warning when the adopted correction is settled', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    ($this->financeRefund)((string) DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('refund_id'), 2420);
+
+    $closed = ($this->record)($item->id, (string) ($this->byHand)('24.20'));
+
+    expect($closed->details)->not->toHaveKey('settlement_note');
+});
+
 it('settles an adopted correction of a refund sent back by hand as an external refund with the refund as evidence', function () {
     ($this->refund)('refund-fact-1');
     ($this->refund)('refund-fact-2');

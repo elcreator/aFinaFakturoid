@@ -100,6 +100,15 @@ final class ReviewQueue
         return $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $requireReason);
     }
 
+    /** Like resolve(), and keeps `$note` (safe details) on the item, so it outlives the action's result. */
+    public function resolveNoted(int $id, string $actorId, string $reason, bool $requireReason, array $note): ReviewItem
+    {
+        $item = $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $requireReason);
+        $this->db()->table(self::TABLE)->where('id', $id)->update(['details' => json_encode(self::safeDetails($note + $item->details), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
+
+        return $this->find($id) ?? $item;
+    }
+
     /**
      * Resolves several items in one transaction: every row is locked and closed before the first wake takes the
      * signal counter, so a concurrent close of one of them cannot deadlock against this one. Items no longer open
