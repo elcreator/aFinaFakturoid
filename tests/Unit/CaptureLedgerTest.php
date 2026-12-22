@@ -311,3 +311,23 @@ it('asks the ledger again on the next pass and the hourly re-read when Finance r
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null])
         ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
 });
+
+it('keeps the withdrawal pending when an adopted payment disappears while the ledger is unavailable, and withdraws it once it is back', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    $this->s['ledgerOn']['on'] = false;
+    ($this->sync)();
+    $unavailable = [($this->rows)()[0], ($this->movements)()[0]->state];
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($unavailable[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => 'ledger_withdraw'])
+        ->and($unavailable[1])->toBe('adopted')
+        ->and(($this->movements)()[0]->state)->toBe('reversed')
+        ->and(($this->events)())->toBe(['adopted', 'reversed'])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+});

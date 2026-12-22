@@ -302,10 +302,10 @@ final class CaptureRecorder
                 }
 
                 // Gone from the proforma Fakturoid answered just now: the ledger keeps it as reversed (an open choice closes).
-                // A withdrawal the ledger refused is asked again on later passes.
-                $withdraw = $ledger !== null && $row->ledger_movement !== null && (in_array($row->capture_status, [Advances::CAPTURED, Advances::HELD], true)
+                // A withdrawal the ledger refused, or could not be asked (unavailable), is asked again on later passes.
+                $withdraw = $row->ledger_movement !== null && (in_array($row->capture_status, [Advances::CAPTURED, Advances::HELD], true)
                     || ($row->capture_status === Advances::REMOVED && $row->hold_reason === Advances::WITHDRAW_PENDING));
-                $withdrawn = !$withdraw || $this->withdraw($db, $ledger, $connection, $id, $receipt);
+                $withdrawn = !$withdraw || ($ledger !== null && $this->withdraw($db, $ledger, $connection, $id, $receipt));
 
                 if ($row->capture_status === Advances::REMOVED && $withdraw && $withdrawn) {
                     $this->advances->update($db, (int) $row->id, ['hold_reason' => null]);
