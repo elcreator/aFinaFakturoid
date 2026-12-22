@@ -265,3 +265,29 @@ it('holds a duplicate as POSSIBLE_DUPLICATE_PAYMENT before capturing straight in
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'duplicate', 'ledger_movement' => null])
         ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT))->toHaveCount(1);
 });
+
+it('asks the ledger again on the next pass when Finance refused to withdraw a removed payment', function () {
+    $refuse = new ArrayObject(['on' => false]);
+    DB::connection()->listen(static function (\Illuminate\Database\Events\QueryExecuted $query) use ($refuse): void {
+        if ($refuse['on'] && str_contains($query->sql, ExternalMoneyLedger::EVENTS) && in_array(ExternalMoneyLedger::REVERSED, $query->bindings, true)) {
+            throw new \Elcreator\aFina\Finance\FinanceException('The ledger refused the withdrawal.');
+        }
+    });
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    $refuse['on'] = true;
+    ($this->sync)();
+    $refused = [($this->rows)()[0], ($this->movements)()[0]->state];
+    $refuse['on'] = false;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($refused[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => 'ledger_withdraw'])
+        ->and($refused[1])->toBe('adopted')
+        ->and(($this->movements)()[0]->state)->toBe('reversed')
+        ->and(($this->events)())->toBe(['adopted', 'reversed'])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+});

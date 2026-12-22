@@ -75,7 +75,7 @@ use Illuminate\Support\Facades\DB;
  *   being captured here: the ledger adopts it once for the order the proforma is bound to (a part of what is open by
  *   itself, an excess or anything unclear in its review `external_money`, which replaces POSSIBLE_DUPLICATE_PAYMENT)
  *   and the row follows what it decided, read again on every pass. A changed amount is reported again (a corrected
- *   event), a removed payment is withdrawn as reversed and a restored one reported again, next to PAYMENT_CHANGED and
+ *   event), a removed payment is withdrawn as reversed (again on later passes while Finance refuses) and a restored one reported again, next to PAYMENT_CHANGED and
  *   PAYMENT_REMOVED, which still park the final invoice. Rows captured before (no `ledger_movement`) keep the path
  *   above and are never reported, and a payment whose capture reference exists is never reported either: the ledger
  *   cannot tell those captures (`fakturoid:<account>:payment:<id>`) from new money.
@@ -89,6 +89,9 @@ final class CaptureRecorder
     public const FINANCE_MISSING = 'FINANCE_MISSING';
 
     private const ACCEPTED = 'accepted';
+
+    /** The hold_reason of a removed row whose withdrawal the ledger refused: asked again on the next pass. */
+    private const WITHDRAW_PENDING = 'ledger_withdraw';
 
     /** Holds a person may let through by resolving the review; every other hold passes only once its cause is gone. */
     private const ACCEPTABLE = ['duplicate'];
@@ -189,7 +192,7 @@ final class CaptureRecorder
                 // A removed payment back in Fakturoid: captured again, its removal closed; other values than captured
                 // follow the PAYMENT_CHANGED rule below. Deliveries waiting on the order may go on.
                 if ($row !== null && $row->capture_status === Advances::REMOVED) {
-                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::CAPTURED]);
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::CAPTURED, 'hold_reason' => null]);
                     $removed = $this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_REMOVED, 'fakturoid_payment:' . $payment['id']);
 
                     if ($removed !== null) {
@@ -296,12 +299,17 @@ final class CaptureRecorder
                 }
 
                 // Gone from the proforma Fakturoid answered just now: the ledger keeps it as reversed (an open choice closes).
-                if ($ledger !== null && $row->ledger_movement !== null && in_array($row->capture_status, [Advances::CAPTURED, Advances::HELD], true)) {
-                    $this->withdraw($db, $ledger, $connection, $id, $receipt);
+                // A withdrawal the ledger refused is asked again on later passes.
+                $withdraw = $ledger !== null && $row->ledger_movement !== null && (in_array($row->capture_status, [Advances::CAPTURED, Advances::HELD], true)
+                    || ($row->capture_status === Advances::REMOVED && $row->hold_reason === self::WITHDRAW_PENDING));
+                $withdrawn = !$withdraw || $this->withdraw($db, $ledger, $connection, $id, $receipt);
+
+                if ($row->capture_status === Advances::REMOVED && $withdraw && $withdrawn) {
+                    $this->advances->update($db, (int) $row->id, ['hold_reason' => null]);
                 }
 
                 if ($row->capture_status === Advances::CAPTURED) {
-                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED]);
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED] + ($withdrawn ? [] : ['hold_reason' => self::WITHDRAW_PENDING]));
                     $receipt['reviews'][] = $this->raise($connection, $target, ReviewRequired::PAYMENT_REMOVED, ['id' => $id, 'amount_minor' => (int) $row->amount_minor,
                         'paid_on' => substr((string) $row->received_on, 0, 10)], ['finance_payment_id' => $row->capture_ref])->code;
                 }
@@ -659,7 +667,8 @@ final class CaptureRecorder
         }
     }
 
-    private function withdraw(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, int $paymentId, array &$receipt): void
+    /** False when Finance refused the withdrawal. */
+    private function withdraw(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, int $paymentId, array &$receipt): bool
     {
         try {
             $result = $db->transaction(fn () => $ledger->withdraw($connection->environment(), $connection->id(), $connection->accountKey(), ExternalMovement::PAYMENT,
@@ -667,12 +676,14 @@ final class CaptureRecorder
         } catch (FinanceException) {
             $receipt['ledger_refused'][] = $paymentId;
 
-            return;
+            return false;
         }
 
         if ($result->status !== AdoptionResult::UNCHANGED) {
             $receipt['ledger'][$paymentId] = $result->code ?? $result->status;
         }
+
+        return true;
     }
 
     /**
