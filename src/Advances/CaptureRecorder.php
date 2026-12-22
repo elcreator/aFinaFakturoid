@@ -252,27 +252,32 @@ final class CaptureRecorder
                 }
 
                 $finance ??= $context === null ? null : $this->financeState($context);
-                $hold = $this->blocker($connection, $currency, $payment, $context, $finance, $sum, $ledger !== null);
+                $outcome = $this->gate($db, $connection, $target, $row, $payment, $currency, $common,
+                    $this->blocker($connection, $currency, $payment, $context, $finance, $sum, $ledger !== null));
 
-                if ($hold !== null && !$this->accepted($row, $hold, $payment)) {
-                    $outcome = $this->hold($db, $connection, $target, $row, $payment, $currency, $common, $hold);
+                if ($outcome !== null) {
+                    $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
 
-                    if ($outcome !== self::ACCEPTED) {
-                        $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
-
-                        continue;
-                    }
-
-                    $row = $this->advances->find($connection->id(), $payment['id'], $db);
+                    continue;
                 }
 
                 $captured = $ledger === null ? null : $this->adopt($db, $ledger, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum, $closes, $receipt);
 
-                // Without the ledger, or before aFina's migrations made its tables (then for the rest of the pass too).
-                if ($captured === null) {
+                // Before aFina's migrations made the ledger's tables (then for the rest of the pass too): the duplicate
+                // check the ledger would have made applies again before a direct capture.
+                if ($captured === null && $ledger !== null) {
                     $ledger = null;
-                    $captured = $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum);
+                    $outcome = $this->gate($db, $connection, $target, $row, $payment, $currency, $common,
+                        $this->blocker($connection, $currency, $payment, $context, $finance, $sum));
+
+                    if ($outcome !== null) {
+                        $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
+
+                        continue;
+                    }
                 }
+
+                $captured ??= $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum);
 
                 if (is_string($captured)) {
                     $receipt[$captured === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
@@ -449,6 +454,27 @@ final class CaptureRecorder
     {
         return $row !== null && in_array($hold['reason'], self::ACCEPTABLE, true) && $row->accepted_fingerprint !== null
             && $row->accepted_fingerprint === self::fingerprint($hold, $payment);
+    }
+
+    /**
+     * Applies a blocker: null when nothing stops the capture (or a person let it through; $row is read again), else
+     * the outcome of the hold.
+     */
+    private function gate(ConnectionInterface $db, Connection $connection, InboundTarget $target, ?object &$row, array $payment, string $currency, array $common, ?array $hold): ?string
+    {
+        if ($hold === null || $this->accepted($row, $hold, $payment)) {
+            return null;
+        }
+
+        $outcome = $this->hold($db, $connection, $target, $row, $payment, $currency, $common, $hold);
+
+        if ($outcome !== self::ACCEPTED) {
+            return $outcome;
+        }
+
+        $row = $this->advances->find($connection->id(), $payment['id'], $db);
+
+        return null;
     }
 
     /**

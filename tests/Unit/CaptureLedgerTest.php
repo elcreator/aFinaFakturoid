@@ -249,3 +249,19 @@ it('captures straight into Finance as before while aFina\'s migrations have not 
     expect(($this->captures)())->toHaveCount(1)
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'ledger_movement' => null, 'ledger_kind' => 'final']);
 });
+
+it('holds a duplicate as POSSIBLE_DUPLICATE_PAYMENT before capturing straight into Finance while the ledger\'s tables are missing', function () {
+    foreach ([ExternalMoneyLedger::EVENTS, ExternalMoneyLedger::TABLE] as $table) {
+        \Illuminate\Support\Facades\Schema::drop($table);
+    }
+
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->captures)())->toBe([])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'duplicate', 'ledger_movement' => null])
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT))->toHaveCount(1);
+});
