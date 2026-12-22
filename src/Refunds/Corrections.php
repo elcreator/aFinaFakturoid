@@ -4,6 +4,7 @@
 
 namespace Elcreator\aFinaFakturoid\Refunds;
 
+use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
@@ -458,6 +459,24 @@ final class Corrections
         }
 
         return array_filter(['ledger_settlement_id' => $settled]);
+    }
+
+    /**
+     * Settles a correction a person issued by hand and adopted (CorrectionAdoptions) against the refund that already paid
+     * the customer: an aFina refund by its uuid, a refund sent back by hand as an external refund whose evidence is the
+     * refund and the document. At most what is left to settle; a repeat finds its settlement.
+     *
+     * @param string $ledgerId the adopted correction in aFina's ledger
+     * @param object $row the refund's row
+     * @throws CorrectionException
+     */
+    public function settleAdopted(string $ledgerId, object $row, IssuedInvoice $issued): void
+    {
+        $day = Carbon::parse((string) $row->refunded_on)->toDateString();
+        $manual = (bool) $row->manual;
+
+        $this->ledger?->settle($ledgerId, $manual, $manual ? 'fakturoid-adopted-' . $issued->id : (string) $row->refund_id, (int) $row->amount_minor, (string) $row->currency, $day,
+            $manual ? mb_substr('Refund ' . $row->fact_ref . ' sent back by hand, Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191) : null);
     }
 
     /**

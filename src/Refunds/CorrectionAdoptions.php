@@ -135,8 +135,18 @@ final class CorrectionAdoptions
 
         try {
             $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id);
-            $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
+            $adopted = $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
                 mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64));
+            // The refund already paid the customer: the correction is settled against it now, as a refund's own correction is.
+            $this->corrections->linkRefund($recorded['document_id'], (string) $row->refund_id);
+
+            try {
+                if ($adopted !== null) {
+                    $this->corrections->settleAdopted($adopted['id'], $row, $issued);
+                }
+            } catch (CorrectionException|\InvalidArgumentException) {
+                // aFina does not know the refund (or it is not for this order): the settlement stays due in the ledger for a person, and the adoption stands.
+            }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
         } catch (FakturoidException $e) {

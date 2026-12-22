@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
 use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Review\ReviewException;
@@ -48,6 +49,19 @@ beforeEach(function () {
 
         return (int) $made['id'];
     };
+    // The aFina payment of the order and a Finance refund by its uuid, as aFina Finance holds them.
+    $this->financeRefund = function (string $uuid, int $amount): void {
+        $now = '2026-12-08 10:30:00.000';
+        $payment = DB::table('afina_payments')->where('uuid', '0192a4f0-1111-7000-8000-000000000001')->value('id')
+            ?? DB::table('afina_payments')->insertGetId(['uuid' => '0192a4f0-1111-7000-8000-000000000001', 'connection_id' => 'c', 'provider' => 'card',
+                'environment' => $this->s['connection']->environment(), 'commerce_source' => FAKTUROID_TEST_SOURCE, 'order_local_type' => 'order', 'order_local_id' => '1001',
+                'context' => '{}', 'amount_minor' => 12100, 'currency' => 'CZK', 'ledger_kind' => 'final', 'status' => 'captured', 'captured_minor' => 12100,
+                'create_operation_key' => 'acc13-test-payment', 'created_at' => $now, 'updated_at' => $now]);
+        DB::table('afina_refunds')->insert(['uuid' => $uuid, 'payment_id' => $payment, 'parent_fact_id' => 'fact-capture-1', 'amount_minor' => $amount, 'currency' => 'CZK',
+            'status' => 'confirmed', 'created_at' => $now, 'updated_at' => $now]);
+    };
+    // The settlements still due for one correction.
+    $this->dueFor = fn (string $id) => array_values(array_filter((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::SETTLE), static fn (CorrectionDuty $d) => $d->correctionId === $id));
     $this->actions = new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']);
     $this->items = fn () => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::CORRECTION_EXISTS));
     $this->original = fn () => $this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder());
@@ -93,6 +107,41 @@ it('keeps a second correction open until the one issued by hand is checked and r
         ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('status'))->toBe(RefundLog::CORRECTED)
         ->and(($this->ours)())->toHaveCount(2)
         ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::ISSUE))->toBe([]);
+});
+
+it('settles an adopted correction against the refund that already paid the customer', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $refundId = (string) DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('refund_id');
+    ($this->financeRefund)($refundId, 2420);
+    $document = ($this->byHand)('24.20');
+
+    ($this->record)($item->id, (string) $document);
+    $adopted = fn () => array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->route === Correction::EXTERNAL))[0];
+    $k44 = $this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $document);
+
+    expect($adopted()->settlements)->toHaveCount(1)
+        ->and($adopted()->settlements[0])->toMatchObject(['kind' => Settlement::REFUND, 'ref' => $refundId, 'amountMinor' => 2420, 'currency' => 'CZK'])
+        ->and(array_map(fn (DocumentLink $l) => [$l->type, $l->id, $l->relation], $k44->links))->toContain(['payment', $refundId, 'refund'])
+        ->and(($this->dueFor)($adopted()->id))->toBe([])
+        ->and((new CorrectionQueries())->position(($this->original)())->duties(CorrectionDuty::CORRECT))->toBe([]);
+});
+
+it('settles an adopted correction of a refund sent back by hand as an external refund with the refund as evidence', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->update(['manual' => true]);
+    $document = ($this->byHand)('24.20');
+
+    ($this->record)($item->id, (string) $document);
+    $adopted = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->route === Correction::EXTERNAL))[0];
+
+    expect($adopted->settlements)->toHaveCount(1)
+        ->and($adopted->settlements[0])->toMatchObject(['kind' => Settlement::EXTERNAL_REFUND, 'amountMinor' => 2420])
+        ->and($adopted->settlements[0]->evidence)->toContain('refund-fact-2')->toContain((string) $document)
+        ->and(($this->dueFor)($adopted->id))->toBe([]);
 });
 
 it('records a correction by hand that differs from the held amount within the rounding tolerance with what it says', function () {
