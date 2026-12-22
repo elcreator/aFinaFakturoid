@@ -257,7 +257,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   own `PAYMENT_CHANGED` and `PAYMENT_REMOVED` stay, as they hold the final invoice, and a change of the day only is
   `PAYMENT_CHANGED` alone. Payments recorded before the update keep the path above and are never reported to the
   ledger, nor is any payment whose `fakturoid/payment` reference already names a Finance payment: the ledger could not
-  tell them from new money. With an older aFina nothing changes.
+  tell them from new money. A payment aFina adopted from the Fakturoid account (also one linked to a payment recorded in
+  the shop) is never posted back to an invoice there: the delivery's receipt says `payment_skipped: from_connection`.
+  Until aFina's migrations have made the ledger's tables, payments are captured as before. With an older aFina
+  nothing changes.
 - **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a
   partial one too (job `fakturoid.taxdoc`, `create_tax_document.json`); one Fakturoid issued itself is taken as it
   is. Each is recorded in aFina's legal documents as a `tax_invoice`. `fakturoid_advances` keeps per payment its

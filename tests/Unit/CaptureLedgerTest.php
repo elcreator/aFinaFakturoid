@@ -235,3 +235,17 @@ it('keeps the holds only the package knows ahead of the ledger: nothing is repor
     expect(($this->movements)())->toBe([])
         ->and(($this->rows)()[0]->hold_reason)->toBe('order_refused');
 });
+
+it('captures straight into Finance as before while aFina\'s migrations have not made the ledger\'s tables', function () {
+    foreach ([ExternalMoneyLedger::EVENTS, ExternalMoneyLedger::TABLE] as $table) {
+        \Illuminate\Support\Facades\Schema::drop($table);
+    }
+
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'ledger_movement' => null, 'ledger_kind' => 'final']);
+});

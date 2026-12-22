@@ -35,6 +35,7 @@ use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\Buyer;
@@ -44,6 +45,7 @@ use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -264,8 +266,13 @@ final class CaptureRecorder
                     $row = $this->advances->find($connection->id(), $payment['id'], $db);
                 }
 
-                $captured = $ledger === null ? $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum)
-                    : $this->adopt($db, $ledger, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum, $closes, $receipt);
+                $captured = $ledger === null ? null : $this->adopt($db, $ledger, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum, $closes, $receipt);
+
+                // Without the ledger, or before aFina's migrations made its tables (then for the rest of the pass too).
+                if ($captured === null) {
+                    $ledger = null;
+                    $captured = $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum);
+                }
 
                 if (is_string($captured)) {
                     $receipt[$captured === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
@@ -532,12 +539,13 @@ final class CaptureRecorder
     /**
      * The ledger's decision on a bank payment that passed the holds, inside the caller's transaction: the Finance
      * payment id once it counts for the order, Advances::HELD while the ledger's review is open, NOT_CAPTURED when it
-     * was declined, or the hold reason when Finance refused it. A decision taken in the review is read on a later pass.
+     * was declined, or the hold reason when Finance refused it; null while aFina's migrations have not made the
+     * ledger's tables. A decision taken in the review is read on a later pass.
      *
      * @param array<int, string> $closes
      */
     private function adopt(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, InboundTarget $target, array $context, ?object $row, array $payment,
-        string $currency, array $common, array $finance, ?int &$sum, array &$closes, array &$receipt): string|array
+        string $currency, array $common, array $finance, ?int &$sum, array &$closes, array &$receipt): string|array|null
     {
         $order = $context['order'];
         $cumulative = $sum + $payment['amount_minor'];
@@ -550,6 +558,12 @@ final class CaptureRecorder
             // A savepoint: a refused adoption must not abort the rest of the pass.
             $result = $db->transaction(fn () => $ledger->observe($this->movement($connection, $payment, $currency, [$candidate], $kind,
                 $this->occurredAt($connection, $payment['paid_on']))));
+        } catch (QueryException $e) {
+            if (!LedgerCorrections::missingTable($e)) {
+                throw $e;
+            }
+
+            return null;
         } catch (FinanceException $e) {
             $this->hold($db, $connection, $target, $row, $payment, $currency, $common, ['reason' => 'finance_refused', 'code' => self::PAYMENT_NOT_CAPTURED,
                 'details' => ['finance' => substr(preg_replace('~[^A-Za-z0-9 .,:/_-]~', '', $e->getMessage()) ?? '', 0, 120)]]);

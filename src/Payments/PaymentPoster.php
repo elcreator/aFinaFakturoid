@@ -63,12 +63,17 @@ final class PaymentPoster
     public const LOCAL_TYPE_SPLIT = 'payment_allocation';
     public const ROLE = 'payment';
 
+    /**
+     * @param \Closure(string, string): bool|null $mayExport whether a Finance payment may go to the connection
+     *        (aFina's ExternalOrigins::mayExport(): false for money aFina adopted from it); null on an aFina without it
+     */
     public function __construct(
         private readonly OperationRunner $runner,
         private readonly PaymentIntents $intents,
         private readonly ExternalReferenceRepository $references,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?\Closure $mayExport = null,
     ) {
     }
 
@@ -76,7 +81,8 @@ final class PaymentPoster
      * @param int|null $remaining the capture's Finance payment, captured less refunded; null without Finance
      * @param bool $repriced internal: the attempt was just lowered to what is left, and is sent once more under its new key
      * @param array<string, string> $extra more fields of the payment (a proforma's `proforma_followup_document`)
-     * @return array{payment_id: ?int, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post
+     * @return array{payment_id: ?int, adopted: bool, skipped?: string} `skipped: refunded` when nothing is left to post,
+     *         `skipped: from_connection` for money aFina adopted from this Fakturoid account
      * @throws FakturoidException
      */
     public function post(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, Capture $capture, FakturoidClient $client, ?int $remaining = null, bool $repriced = false, array $extra = []): array
@@ -117,6 +123,11 @@ final class PaymentPoster
 
         if ($stored !== null) {
             return ['payment_id' => (int) $stored->externalId, 'adopted' => false];
+        }
+
+        // Adopted from this account (ACC-07): it is in Fakturoid already, and posting it would count it twice.
+        if ($this->mayExport !== null && $capture->financePaymentId !== null && !($this->mayExport)($connection->id(), $capture->financePaymentId)) {
+            return ['payment_id' => null, 'adopted' => false, 'skipped' => 'from_connection'];
         }
 
         $paidOn = $capture->paidAt->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');

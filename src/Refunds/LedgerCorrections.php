@@ -69,7 +69,7 @@ final class LedgerCorrections
      * stops the correction rather than issuing it unreserved. SQLSTATE 42S02 (MySQL, MariaDB, SQL Server), 42P01
      * (PostgreSQL); SQLite tells it only in its message.
      */
-    private static function missingTable(QueryException $e): bool
+    public static function missingTable(QueryException $e): bool
     {
         return in_array((string) $e->getCode(), ['42S02', '42P01'], true) || str_contains($e->getMessage(), 'no such table');
     }
