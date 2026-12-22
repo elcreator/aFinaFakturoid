@@ -62,6 +62,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_19_100001_create_fakturoid_cancellation_waits.php',
         '2026_12_21_100001_add_fakturoid_refunds_allocation.php',
         '2026_12_22_100001_add_fakturoid_advances_ledger_movement.php',
+        '2026_12_22_100002_add_fakturoid_payment_intents_export_unended.php',
     ]);
 
     ($this->migration)()->up();
@@ -579,4 +580,22 @@ it('adds and drops fakturoid_advances.ledger_movement, wide enough for a uuid, i
         ->and($stored)->toBe($uuid)
         ->and($dropped)->toBeTrue()
         ->and(Schema::hasColumn('fakturoid_advances', 'ledger_movement'))->toBeTrue();
+});
+
+it('adds and drops fakturoid_payment_intents.export_unended_at idempotently', function () {
+    $unended = fn () => require fakturoidPath('database/migrations/2026_12_22_100002_add_fakturoid_payment_intents_export_unended.php');
+
+    foreach (fakturoidMigrations() as $file) {
+        (require $file)->up();
+    }
+
+    $unended()->up();
+    $added = Schema::hasColumn('fakturoid_payment_intents', 'export_unended_at');
+    $unended()->down();
+    $unended()->down();
+    $dropped = !Schema::hasColumn('fakturoid_payment_intents', 'export_unended_at');
+    $unended()->up();
+
+    expect([$added, $dropped])->toBe([true, true])
+        ->and(Schema::hasColumn('fakturoid_payment_intents', 'export_unended_at'))->toBeTrue();
 });

@@ -5,10 +5,13 @@
 use Elcreator\aFina\Delivery\DeliveryOutcome;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Payments\PaymentIntent;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     fakturoidBoot();
@@ -323,4 +326,23 @@ it('adopts the payment the inbound side bound to the intent first, without posti
 
     expect($outcome->receipt['payment_id'])->toBe($byHand)
         ->and($this->fake->calls('POST'))->toHaveCount($posts);
+});
+
+it('posts the payment as before while the export_unended_at migration has not run', function () {
+    ($this->issue)();
+    Schema::table(PaymentIntents::TABLE, static function (Blueprint $table): void {
+        $table->dropIndex(['export_unended_at']);
+        $table->dropColumn('export_unended_at');
+    });
+
+    $outcome = ($this->deliver)(['factId' => 'fact-1']);
+    $intent = PaymentIntent::fromRow(DB::table(PaymentIntents::TABLE)->first());
+    $this->s['intents']->exportUnended($intent);
+    $this->s['intents']->deferExport($intent);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->invoice)()['payments'])->toHaveCount(1)
+        ->and(($this->intents)())->toBe([['fact-1', 'posted', $outcome->receipt['payment_id']]])
+        ->and($this->s['intents']->unendedExports(10))->toBe([])
+        ->and($this->s['intents']->endExport($intent, static fn () => throw new \LogicException('nothing to end')))->toBeFalse();
 });

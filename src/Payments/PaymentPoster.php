@@ -53,6 +53,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * Fakturoid refuses a payment on a paid invoice (403, A.20): nothing was written, so any payment there was made by
  * someone else and its time says nothing; the one unbound payment of the same amount and date is adopted, several
  * are IN_DOUBT_AMBIGUOUS, none is the review ALREADY_PAID; nothing is forced.
+ *
+ * With aFina's ExternalOrigins (ExportOrigins) a capture with a Finance payment opens its export right before the send,
+ * ends it as exported once the payment stands (sent, bound or adopted) and as failed when nothing was sent or the
+ * recovery read proved nothing landed; an answer in doubt leaves it open until that read.
  */
 final class PaymentPoster
 {
@@ -74,6 +78,7 @@ final class PaymentPoster
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly ?\Closure $mayExport = null,
+        private readonly ?ExportOrigins $origins = null,
     ) {
     }
 
@@ -146,7 +151,7 @@ final class PaymentPoster
 
         // The inbound side met the payment first and bound it to this intent.
         if ($intent->paymentId !== null) {
-            return $this->finish($connection, $capture, $intent->paymentId, true);
+            return $this->finish($connection, $capture, $intent, $intent->paymentId, true);
         }
 
         $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)] + $extra;
@@ -180,9 +185,25 @@ final class PaymentPoster
 
                     if ($left !== $amount) {
                         $lowered = $left;
+                        // An attempt opened by an earlier run that proved absent ends: nothing is sent at that amount.
+                        $this->exportFailed($connection, $capture, $intent);
 
                         throw new OperationNotSentException('The capture was refunded in part or in full before its payment was sent.');
                     }
+                }
+
+                // Recorded before the send, as the intent: a lost answer leaves the export open for the ledger.
+                try {
+                    // First, so that a retry of an earlier unended failure never ends the export this send opens.
+                    $this->intents->exportReopened($intent);
+                    $this->origins?->exporting($connection, $capture, $intent, new Money($amount, $intent->currency));
+                } catch (\Throwable) {
+                    // Nothing is sent: an attempt an earlier run left open ends, or is marked again for fakturoid:poll.
+                    $this->exportFailed($connection, $capture, $intent);
+                    // A fixed message: a database error may carry SQL and bindings into receipts.
+                    $refused = new Transient(Transient::UNKNOWN, 'aFina could not record the payment as exported, so it was not sent.', null, false);
+
+                    throw new OperationNotSentException($refused->getMessage());
                 }
 
                 // Before the send, so the inbound side knows the window in which this payment may appear.
@@ -234,16 +255,27 @@ final class PaymentPoster
                 } catch (OperationNotSentException $e) {
                     // Not sent after all: an intent that never left binds nothing on the inbound side.
                     $this->intents->restoreSent($intent, $previous);
+                    $this->exportFailed($connection, $capture, $intent);
 
                     throw $e;
                 }
             },
-            function (OperationContext $context) use ($connection, $client, $invoice, $amount, $paidOn, $intent, &$doubt): Recovery {
+            function (OperationContext $context) use ($connection, $client, $invoice, $amount, $paidOn, $intent, $capture, &$doubt): Recovery {
                 // Bound by the inbound side: that payment is this one, and it is excluded from the candidates below.
                 $bound = $this->intents->find($intent->connectionId, $intent->operationKey)?->paymentId;
 
-                return $bound !== null ? Recovery::found(['id' => $bound, 'adopted' => true])
-                    : $this->recover($connection, $client, $invoice->id, $amount, $paidOn, $context, $doubt);
+                if ($bound !== null) {
+                    return Recovery::found(['id' => $bound, 'adopted' => true]);
+                }
+
+                $recovery = $this->recover($connection, $client, $invoice->id, $amount, $paidOn, $context, $doubt);
+
+                // Proven absent: the export failed; the effect runs again at once and opens it anew if it sends.
+                if ($recovery->kind === Recovery::ABSENT) {
+                    $this->exportFailed($connection, $capture, $intent);
+                }
+
+                return $recovery;
             },
         );
 
@@ -255,7 +287,7 @@ final class PaymentPoster
                     SubjectResolver::orderKey($order), ['invoice_id' => $invoice->id, 'payment_id' => $id]);
             }
 
-            return $this->finish($connection, $capture, $id, (bool) ($result->result['adopted'] ?? false));
+            return $this->finish($connection, $capture, $intent, $id, (bool) ($result->result['adopted'] ?? false));
         }
 
         if ($lowered === 0) {
@@ -338,9 +370,29 @@ final class PaymentPoster
             SubjectResolver::orderKey($order), array_filter(['invoice_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'legacy_ref' => $ref, 'payment_id' => $paymentId, 'event_id' => $capture->eventId], static fn ($v) => $v !== null));
     }
 
-    /** @return array{payment_id: int, adopted: bool} */
-    private function finish(Connection $connection, Capture $capture, int $paymentId, bool $adopted): array
+    /**
+     * In the effect or its recovery a throw would leave the operation unknown (or inconclusive) although
+     * nothing was sent. An attempt aFina could not end would hold an equal bank payment of the order for a person, so
+     * it is marked on the intent and ended by fakturoid:poll.
+     */
+    private function exportFailed(Connection $connection, Capture $capture, PaymentIntent $intent): void
     {
+        try {
+            $this->origins?->failed($connection, $capture, $intent);
+        } catch (\Throwable) {
+            // Known unsent, so the end is retried apart from this payment's outcome (fakturoid:poll).
+            try {
+                $this->intents->exportUnended($intent);
+            } catch (\Throwable) {
+            }
+        }
+    }
+
+    /** @return array{payment_id: int, adopted: bool} */
+    private function finish(Connection $connection, Capture $capture, PaymentIntent $intent, int $paymentId, bool $adopted): array
+    {
+        // Before the reference: a repeat after a crash in between comes back here through the bound intent, never past it.
+        $this->origins?->exported($connection, $capture, $intent, $paymentId);
         $this->references->attach(new ReferenceBinding($this->query($connection, $capture->factRef, $capture->split), (string) $paymentId, ['event_id' => $capture->eventId]));
 
         return ['payment_id' => $paymentId, 'adopted' => $adopted];

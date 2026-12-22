@@ -264,6 +264,33 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   Until aFina's migrations have made the ledger's tables, payments are captured as before, `POSSIBLE_DUPLICATE_PAYMENT`
   included. With an older aFina
   nothing changes.
+- **Payments the shop sends, and the variable symbol.** With an aFina that has `ExternalOrigins` (0.1.82 and later),
+  each payment the package posts to a Fakturoid invoice or proforma for a capture with a Finance payment (a card
+  payment, a cash-desk receipt) is recorded in aFina's `afina_finance_external_origins`: origin `afina`, local kind
+  `payment` and the Finance payment's uuid, organization = the Fakturoid account, remote kind `payment`. The attempt
+  is recorded right before the POST (when it cannot be, nothing is sent and the delivery is retried); it becomes
+  `confirmed` with Fakturoid's payment id once the payment stands, also when it is the one the package took as its own
+  (bound by a webhook or poll first, the one equal payment on an invoice that is already paid, or found after a lost
+  answer), and `failed` when nothing was sent (a refusal, Fakturoid not reached, a refund before the send) or the
+  read after a lost answer found nothing. When aFina cannot record that end at the time, the payment intent keeps a
+  mark (`export_unended_at`) and `fakturoid:poll` ends the export on a later tick, whatever became of the payment (one it
+  cannot end yet, or of a removed connection, moves behind the other marks, so it never holds them back); a
+  new send of the capture clears the mark first, so a retry never ends the export it opens. A payment whose answer was lost stays `attempt` until that read (and while
+  it is `IN_DOUBT_AMBIGUOUS`): meanwhile the ledger holds a bank payment of the same order and amount
+  (`EXTERNAL_MONEY_EXPORT_UNCLEAR`) instead of adopting it, and a confirmed one is never adopted back. When one Finance payment becomes several Fakturoid payments (several
+  orders or captures), the first is recorded under the uuid and each other one under `<uuid>/intent-<id>`. When the
+  first was posted before this update, the next one exported writes the uuid's row too: `confirmed` with the first's
+  Fakturoid payment when it stands, `failed` otherwise (its own retry opens it again), so the ledger sees the payment
+  as crossed. Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
+  ledger carries its Fakturoid `variable_symbol` as its reference (when it is 1 to 191 bytes; otherwise none): a
+  payment a person recorded in the shop for the same order and amount, whose reference a package tells the ledger, is
+  linked by itself when the reference is the same, and waits in Reviews (`EXTERNAL_MONEY_RECORDED`) when it differs.
+  Only a payment the package has not sent or tried to send to this account is linked: one posted there is in
+  Fakturoid already, and one whose send failed (for example `ALREADY_PAID` because the bank payment of another day
+  paid the proforma first) also counts as crossed in aFina 0.1.83, so the bank payment waits in Reviews
+  (`EXTERNAL_MONEY_EXCESS`) next to the package's `ALREADY_PAID`. Either way the money counts once.
+  The symbol is no part of the payment's identity: a symbol changed later changes nothing that was decided. Without
+  `ExternalOrigins` or its table, payments are posted as before.
 - **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a
   partial one too (job `fakturoid.taxdoc`, `create_tax_document.json`); one Fakturoid issued itself is taken as it
   is. Each is recorded in aFina's legal documents as a `tax_invoice`. `fakturoid_advances` keeps per payment its
