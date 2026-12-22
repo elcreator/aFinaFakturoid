@@ -163,6 +163,17 @@ it('counts a small genuine line\'s rate and leaves out only the rounding line', 
         ->and($this->s['corrections']->rates($this->s['connection'], ($this->invoice)()))->toEqualCanonicalizing(['21', '12']);
 });
 
+it('reads the invoice\'s line amounts at the currency\'s own precision', function () {
+    $invoice = ['currency' => 'KWD', 'lines' => [
+        ['name' => 'Goods', 'quantity' => 1.0, 'unit_price' => 10.0, 'vat_rate' => 21.0],
+        ['name' => 'Sticker', 'quantity' => 1.0, 'unit_price' => 0.004, 'vat_rate' => 12.0],
+        ['name' => 'Rounding', 'quantity' => 1.0, 'unit_price' => 0.005, 'vat_rate' => 0.0],
+    ]];
+
+    expect($this->s['corrections']->rates($this->s['connection'], $invoice))->toEqualCanonicalizing(['21', '12'])
+        ->and($this->s['corrections']->rates($this->s['connection'], ['currency' => 'JPY', 'lines' => [['name' => 'Goods', 'quantity' => 2.0, 'unit_price' => 500.0, 'vat_rate' => 10.0]]]))->toBe(['10']);
+});
+
 it('corrects the refunded order lines when the refund names them', function () {
     ($this->paid)(['total' => 23300, 'lines' => [fakturoidLine(), fakturoidLine(['lineKey' => 'l2', 'sku' => 'BOOK', 'name' => 'Book', 'taxRate' => '12', 'unit' => 10000])]]);
     $this->fake->advance(3600);

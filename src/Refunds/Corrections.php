@@ -536,7 +536,7 @@ final class Corrections
                 continue;
             }
 
-            $amount = Decimal::minor(number_format((float) ($line['quantity'] ?? 1) * (float) ($line['unit_price'] ?? 0), 2, '.', ''), $currency) ?? 0;
+            $amount = Decimal::minor((float) ($line['quantity'] ?? 1) * (float) ($line['unit_price'] ?? 0), $currency) ?? 0;
             $rate = self::number((float) ($line['vat_rate'] ?? 0));
             $rounding = $rate === '0' && abs($amount) <= $small && in_array((string) ($line['name'] ?? ''), $names, true);
 
