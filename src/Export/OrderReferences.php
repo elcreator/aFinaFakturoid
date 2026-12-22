@@ -26,7 +26,10 @@ final class OrderReferences
     public const ROLE_PROFORMA = 'proforma';
     /** A tax document of a proforma payment, one reference per document: `tax_document:<id>`. */
     public const ROLE_TAX_DOCUMENT = 'tax_document';
-    /** The correction of the order's invoice (FK09): one per invoice, so one per order and connection. */
+    /**
+     * The correction of the order's invoice (FK09): one per invoice, so one per order and connection. One a person
+     * issued by hand for a later refund and the package adopted (ACC-13) is `correction:<id>`.
+     */
     public const ROLE_CORRECTION = 'correction';
 
     public function __construct(private readonly ExternalReferenceRepository $references)

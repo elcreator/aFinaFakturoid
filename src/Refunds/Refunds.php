@@ -51,6 +51,8 @@ final class Refunds
 {
     /** The detail of a duplicate review whose resolving corrects the refund ("both are real"). */
     public const ON_RESOLVE_CORRECT = 'correct';
+    /** The detail of a review whose refund a person splits over the invoice's lines (RefundAllocations). */
+    public const ON_RESOLVE_ALLOCATE = 'allocate';
 
     /** @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments; null: too many to read */
     public function __construct(
@@ -66,6 +68,7 @@ final class Refunds
         private readonly RefundLog $log = new RefundLog(),
         private readonly ?RefundDeadlines $deadlines = null,
         private readonly OrderClaims $claims = new OrderClaims(),
+        private readonly ?RefundAllocations $allocations = null,
     ) {
     }
 
@@ -121,17 +124,33 @@ final class Refunds
             $foreign = null;
         }
 
+        // A person documented this refund's correction (issued by hand, or none due): a replay sends nothing and reserves nothing.
+        if (in_array($row->decision ?? null, [RefundLog::ADOPTED, RefundLog::NOT_DUE], true)) {
+            return ['skipped' => 'correction_documented', 'order_local_id' => $refund->orderLocalId, 'decision' => $row->decision];
+        }
+
+        // A person closed this refund's split review without a split (corrected by hand): a replay follows them and sends nothing.
+        if ($foreign === null && $this->allocationClosed($row)) {
+            return ['skipped' => 'review_closed', 'order_local_id' => $refund->orderLocalId, 'review_id' => $row->review_id === null ? null : (int) $row->review_id];
+        }
+
         try {
             if ($foreign !== null) {
                 throw $foreign;
             }
 
-            $receipt = $this->correct($connection, $refund, $shop, $client);
+            $receipt = $this->correct($connection, $refund, $shop, $client, $row);
         } catch (ReviewRequired $e) {
-            $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e, $e === $foreign);
+            $allocate = $e !== $foreign && $this->allocations !== null && in_array($e->errorCode, RefundAllocations::CODES, true);
+            $e->reviewId = $this->raiseOwn($connection, $row, $refund, $e, match (true) {
+                $e === $foreign => self::ON_RESOLVE_CORRECT,
+                $allocate => self::ON_RESOLVE_ALLOCATE,
+                default => null,
+            });
 
             // The delivery parks on the duplicate review: resolving it ("both are real") wakes it to correct, dismissing it to skip.
-            if ($e === $foreign) {
+            // So it does on a split review: a confirmed split wakes it to correct, `by_hand` to skip. A refund by hand: its command is run again.
+            if ($e === $foreign || ($allocate && !$refund->manual)) {
                 throw new WaitingFor(WaitingFor::AWAITING_REVIEW, $e->getMessage() . " Waiting for review item {$e->reviewId}.", [ReviewQueue::subject($e->reviewId)]);
             }
 
@@ -165,16 +184,18 @@ final class Refunds
      * Raises the refund's own review item, keyed by its row (not the order): two refunds of one order are closed apart,
      * and RefundDeadlines resolves a refund only once its linked item is closed. A replay keeps the item already linked.
      */
-    private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e, bool $decidable = false): int
+    private function raiseOwn(Connection $connection, object $row, Refund $refund, ReviewRequired $e, ?string $onResolve = null): int
     {
         // One transaction: a stop between the item and the row's link leaves neither, and the replay raises it again.
-        return $this->log->transaction(function ($db) use ($connection, $row, $refund, $e, $decidable): int {
+        return $this->log->transaction(function ($db) use ($connection, $row, $refund, $e, $onResolve): int {
             $linked = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
             // `on_resolve`: a delivery waits for the item, so resolving it may correct the refund (ReviewActions).
             $id = $linked !== null && $linked->isOpen() && $linked->code === $e->errorCode ? $linked->id
                 : $this->reviews->raise($connection->id(), $connection->environment(), $e->errorCode, RefundLog::subjectKey($row),
-                    $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef] + ($decidable ? ['on_resolve' => self::ON_RESOLVE_CORRECT] : []))->id;
-            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id], $db);
+                    $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef] + ($onResolve !== null ? ['on_resolve' => $onResolve] : []))->id;
+            // A split that no longer fits is asked for again.
+            $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id]
+                + ($onResolve === self::ON_RESOLVE_ALLOCATE ? ['decision' => null] : []), $db);
 
             return $id;
         });
@@ -191,6 +212,22 @@ final class Refunds
         return $item !== null && !$item->isOpen() && $item->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND;
     }
 
+    /** The refund's split review was closed by a person without a split (`by_hand`, or Resolve and Dismiss before 0.1.x). */
+    private function allocationClosed(object $row): bool
+    {
+        if (!in_array($row->review_code ?? null, RefundAllocations::CODES, true) || ($row->decision ?? null) === RefundLog::ALLOCATED) {
+            return false;
+        }
+
+        if ($row->status === RefundLog::RESOLVED) {
+            return true;
+        }
+
+        $item = $row->status === RefundLog::REVIEW && $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
+
+        return $item !== null && !$item->isOpen() && $item->code === $row->review_code;
+    }
+
     private function duplicate(Connection $connection, Refund $refund, ?OrderSnapshot $shop, object $row): ReviewRequired
     {
         return new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_REFUND, "Refund ref {$row->fact_ref} is held by another refund (of order {$row->order_local_id}); the refund of order {$refund->orderLocalId} is not corrected until a person decides.",
@@ -201,7 +238,7 @@ final class Refunds
      * @return array<string, mixed> the receipt
      * @throws FakturoidException
      */
-    private function correct(Connection $connection, Refund $refund, ?OrderSnapshot $shop, FakturoidClient $client): array
+    private function correct(Connection $connection, Refund $refund, ?OrderSnapshot $shop, FakturoidClient $client, ?object $row = null): array
     {
         $order = $shop ?? self::standIn($connection, $refund);
         $issued = $this->references->invoice($connection, $order);
@@ -259,11 +296,23 @@ final class Refunds
             return $base + $this->cancellations->cancel($connection, $order, $issued->id, $issued->number, $client);
         }
 
-        $lines = $this->corrections->refundLines($connection, $order, $shop, $invoice, $refund);
+        // A person's split of the refund (RefundAllocations), checked against the invoice as it is now.
+        $allocated = $row === null ? null : $this->allocations?->recheck($connection, $order, $row, $invoice);
+
+        try {
+            $lines = $allocated ?? $this->corrections->refundLines($connection, $order, $shop, $invoice, $refund);
+        } catch (ReviewRequired $e) {
+            // The person who splits the refund sees the invoice's lines on the item.
+            if ($row === null || $this->allocations === null || !in_array($e->errorCode, RefundAllocations::CODES, true)) {
+                throw $e;
+            }
+
+            throw new ReviewRequired($e->errorCode, $e->getMessage(), $e->subjectKey, $e->details + ['lines' => RefundAllocations::summary($this->allocations->case($connection, $row, $invoice))]);
+        }
 
         try {
             $receipt = $this->corrections->issue($connection, $order, $issued, $invoice, $refund->factRef, $lines['lines'], $lines['mode'], $day, 'refunds.reason',
-                $refund->money->amount_minor, $client, $refund->reason, $refund->split);
+                $allocated['total_minor'] ?? $refund->money->amount_minor, $client, $refund->reason, $refund->split, $allocated['ledger'] ?? null);
         } catch (ValidationFailed $e) {
             // LB-CZ-VAT-NON-PAYER: a non-payer's partial refund is a follow-up document for that amount; Fakturoid may
             // offer corrections to VAT payers only (A.18), and then a person issues it.

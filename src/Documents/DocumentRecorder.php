@@ -271,7 +271,7 @@ final class DocumentRecorder
     private function change(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference, array $links = []): DocumentChange
     {
         $proforma = $reference === OrderReferences::ROLE_PROFORMA;
-        $correction = $reference === OrderReferences::ROLE_CORRECTION;
+        $correction = $reference === OrderReferences::ROLE_CORRECTION || str_starts_with($reference, OrderReferences::ROLE_CORRECTION . ':');
         $taxDocument = str_starts_with($reference, OrderReferences::ROLE_TAX_DOCUMENT . ':');
         $zone = $this->settings->timeZone($connection)->getName();
         $country = self::country($connection);

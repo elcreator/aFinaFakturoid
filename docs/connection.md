@@ -146,6 +146,12 @@ answered with this hint. A duplicate refund that must be corrected by hand offer
 refused, so correct the missing refund in Fakturoid and dismiss the item. See
 [Refunds and cancellations](invoicing.md#refunds-and-cancellations).
 
+Decisions that take values get them with `--input=key=value`, once per value: a refund split over the invoice lines
+(`--action=allocate --input="allocation=2=112.00; 3=60.50"`, then again with `--input=confirmation=<code>`; see
+[Splitting a refund over the invoice lines](invoicing.md#splitting-a-refund-over-the-invoice-lines)) and a correction
+issued by hand (`--action=record_external --input=document=<Fakturoid id>`). `--show=<id>` prints the invoice lines of
+a refund to split, what is left of each, the invoice's corrections in aFina and the correction deadline.
+
 ## MCP tools for AI agents
 
 With eMCP (evolution-cms/emcp, optional) installed, the package adds four tools to aFina's MCP server. They are not registered when the package (`enabled`) or `mcp.enabled` is false, and a site without eMCP loads nothing of them. `mcp.server` names another eMCP server.

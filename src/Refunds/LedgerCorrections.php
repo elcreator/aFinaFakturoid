@@ -13,6 +13,7 @@ use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What a Fakturoid correction changes, told to aFina's correction ledger (ACC-12): reserved before it is issued,
@@ -77,13 +78,14 @@ final class LedgerCorrections
      * Holds the correction's amount before Fakturoid is asked. The same correction again returns its reservation.
      *
      * @param array<string, array{0: int, 1: int}> $rates signed tax base and VAT per VAT rate, in minor units
+     * @param list<array{0: ?string, 1: string, 2: int, 3: int, 4: ?int, 5: ?int}>|null $lines per line of the invoice instead (RefundAllocation)
      * @return array{id: string, key: string}
      * @throws CorrectionException
      */
-    public function reserve(string $originalId, string $key, string $currency, array $rates, string $reason): array
+    public function reserve(string $originalId, string $key, string $currency, array $rates, string $reason, ?array $lines = null): array
     {
         $key = $this->liveKey($originalId, $key);
-        $record = $this->ledger->reserve(new Correction($originalId, self::SOURCE, $key, $currency, self::lines($rates), reasonCode: $reason));
+        $record = $this->ledger->reserve(new Correction($originalId, self::SOURCE, $key, $currency, $lines === null ? self::lines($rates) : self::keyed($lines), reasonCode: $reason));
 
         return ['id' => $record->id, 'key' => $key];
     }
@@ -96,7 +98,7 @@ final class LedgerCorrections
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
-    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason): array
+    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
     {
         $live = $this->liveKey($originalId, $key);
         $record = static fn (string $key, array $lines) => new Correction($originalId, self::SOURCE, $key, $currency, $lines,
@@ -108,7 +110,7 @@ final class LedgerCorrections
             $pending = $this->find($originalId, $live);
 
             if ($e->reason === 'lines_required' && $pending === null) {
-                $stored = $this->ledger->record($record($live, self::lines($rates)));
+                $stored = $this->ledger->record($record($live, $lines === null ? self::lines($rates) : self::keyed($lines)));
             } elseif ($e->reason === 'document_mismatch' && $pending?->status === CorrectionRecord::PENDING) {
                 $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
                 // From the operation's own key, so a retry finds the credit note where it is recorded now.
@@ -119,6 +121,69 @@ final class LedgerCorrections
         }
 
         return ['id' => $stored->id, 'status' => $stored->status];
+    }
+
+    /**
+     * Issues the reserved correction under `$key` by the external route: a person issued it outside the API (in
+     * Fakturoid's own screens), and `$evidence` names the document.
+     *
+     * @return array{id: string, status: string}
+     * @throws CorrectionException
+     */
+    public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor): array
+    {
+        $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], documentId: $documentId, issuedOn: $issuedOn,
+            route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: 'refund');
+
+        // One transaction, so a failure between letting the reservation go and recording the document never leaves it
+        // released and unrecorded. Its first statement is the ledger's lock of the original (record() takes it before it
+        // reads), so what the steps after read is what other workers committed.
+        $stored = DB::connection()->transaction(function () use ($originalId, $key, $record): CorrectionRecord {
+            try {
+                return $this->ledger->record($record($key));
+            } catch (CorrectionException $e) {
+                if ($e->reason !== 'document_mismatch' || ($pending = $this->find($originalId, $key))?->status !== CorrectionRecord::PENDING) {
+                    throw $e;
+                }
+
+                // A document within the rounding tolerance of the reservation: it counts with what it says, as record() does.
+                $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
+
+                return $this->ledger->record($record($this->liveKey($originalId, $key)));
+            }
+        });
+
+        return ['id' => $stored->id, 'status' => $stored->status];
+    }
+
+    /** The correction still pending under `$key` or one of its next keys, if any. */
+    public function pending(string $originalId, string $key): ?CorrectionRecord
+    {
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->source === self::SOURCE && $r->status === CorrectionRecord::PENDING && ($r->key === $key || str_starts_with($r->key, $key . '/'))) {
+                return $r;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The outcome a person already documented under `$key` or one of its next keys: the correction issued by the
+     * external route (adopt()), or abandoned as not due (`$notDue`). Null when there is none.
+     */
+    public function documented(string $originalId, string $key, string $notDue): ?CorrectionRecord
+    {
+        $found = null;
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
+                && (($r->status === CorrectionRecord::ISSUED && $r->route === Correction::EXTERNAL) || ($r->status === CorrectionRecord::ABANDONED && $r->reasonCode === $notDue))) {
+                $found = $r;
+            }
+        }
+
+        return $found;
     }
 
     /** The API cannot issue the reserved correction: it stays due with `$code` until it is issued outside the API. */
@@ -158,6 +223,58 @@ final class LedgerCorrections
         }
 
         return $this->ledger->settle($id, new Settlement($kind, $ref, $amount, $currency, $day, $evidence, self::ACTOR))->id;
+    }
+
+    /**
+     * What the corrections of the original still counted took of each invoice line they name (RefundAllocation), base and
+     * VAT signed as the line; `unknown` when one of them changed an amount without naming its lines. The corrections
+     * under `$exceptKey` (and its next keys) are left out: they are the one being checked.
+     *
+     * @return array{taken: array<string, array{0: int, 1: int}>, unknown: bool}
+     */
+    public function taken(string $originalId, string $exceptKey): array
+    {
+        $taken = [];
+        $unknown = false;
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->status === CorrectionRecord::ABANDONED || ($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+                continue;
+            }
+
+            if ($r->lines === [] && $r->netMinor !== 0) {
+                $unknown = true;
+            }
+
+            foreach ($r->lines as $line) {
+                if ($line->lineKey !== null && str_starts_with($line->lineKey, RefundAllocation::LINE_PREFIX)) {
+                    $taken[$line->lineKey] = [($taken[$line->lineKey][0] ?? 0) - $line->baseDeltaMinor, ($taken[$line->lineKey][1] ?? 0) - $line->vatDeltaMinor];
+                } elseif ($line->baseDeltaMinor !== 0 || $line->vatDeltaMinor !== 0) {
+                    $unknown = true;
+                }
+            }
+        }
+
+        return ['taken' => $taken, 'unknown' => $unknown];
+    }
+
+    /**
+     * The corrections of the original as aFina's ledger holds them, other than the one under `$exceptKey`.
+     *
+     * @return list<array{source: string, key: string, status: string, net_minor: int, blocked: ?string, route: string, issued_on: ?string}>
+     */
+    public function prior(string $originalId, string $exceptKey): array
+    {
+        $out = [];
+
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if (!($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+                $out[] = ['source' => $r->source, 'key' => $r->key, 'status' => $r->status, 'net_minor' => $r->netMinor, 'blocked' => $r->blockedCode,
+                    'route' => $r->route, 'issued_on' => $r->issuedOn];
+            }
+        }
+
+        return $out;
     }
 
     /** The first key of the correction that is free or not abandoned. */
@@ -203,6 +320,15 @@ final class LedgerCorrections
                 throw $e;
             }
         }
+    }
+
+    /**
+     * @param list<array{0: ?string, 1: string, 2: int, 3: int, 4: ?int, 5: ?int}> $lines
+     * @return list<CorrectionLine>
+     */
+    private static function keyed(array $lines): array
+    {
+        return array_map(static fn (array $l) => new CorrectionLine($l[1], $l[2], $l[3], lineKey: $l[0], originalBaseMinor: $l[4], originalVatMinor: $l[5]), $lines);
     }
 
     /**
