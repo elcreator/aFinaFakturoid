@@ -331,3 +331,42 @@ it('keeps the withdrawal pending when an adopted payment disappears while the le
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null])
         ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
 });
+
+// ACC-07fk-b: the payment's variable symbol is the movement's reference.
+it('links a bank payment to the receipt a person recorded in the shop with its variable symbol, and holds one with another reference', function (bool $same) {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $desk = (string) DB::table('afina_payments')->where('provider', 'cash_desk')->value('uuid');
+    $this->s['ledger']->recognise(fn (string $uuid): ?string => $uuid === $desk ? ($same ? $this->symbol : 'another-reference') : null);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    [$movement] = ($this->movements)();
+
+    expect([$movement->state, $movement->code])->toBe($same ? ['adopted', null] : ['review', ExternalMoneyLedger::RECORDED])
+        ->and($movement->payment_uuid)->toBe($same ? $desk : null)
+        ->and(($this->captures)())->toBe([])
+        ->and(($this->rows)()[0]->capture_status)->toBe($same ? 'captured' : 'held')
+        ->and($this->s['origins']->mayExport($this->s['connection']->id(), $desk))->toBe(!$same);
+})->with(['the same symbol' => true, 'another reference' => false]);
+
+it('keeps an adopted movement as it is when the payment\'s variable symbol changes in Fakturoid', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $before = ($this->movements)();
+    $invoice = &$this->fake->state()->accounts[FakeFakturoid::ACCOUNT]['invoices'][(string) $this->proformaId];
+    $invoice['payments'][0]['variable_symbol'] = '99999999';
+    unset($invoice);
+    ($this->sync)();
+
+    expect(($this->movements)())->toEqual($before)
+        ->and($before[0]->remote_id)->toBe((string) $paymentId)
+        ->and(($this->events)())->toBe(['adopted']);
+});
+
+it('takes a variable symbol of 1 to 191 bytes of UTF-8 as the reference, anything else as none', function (mixed $symbol, ?string $reference) {
+    expect(CaptureRecorder::symbol($symbol))->toBe($reference);
+})->with([
+    ['2026001', '2026001'], [2026001, '2026001'], ['', null], [null, null], [str_repeat('7', 191), str_repeat('7', 191)],
+    [str_repeat('7', 192), null], [str_repeat('ř', 96), null], ["\xC3", null], [['2026001'], null],
+]);

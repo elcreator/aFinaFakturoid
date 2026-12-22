@@ -1,0 +1,232 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+// ACC-07fk-b: the shop's payments posted to Fakturoid are recorded in aFina's ExternalOrigins.
+
+if (!class_exists(ExternalOrigins::class)) {
+    it('needs an aFina with ExternalOrigins')->skip('this aFina has no Finance\\External');
+
+    return;
+}
+
+beforeEach(function () {
+    fakturoidBoot();
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->s = fakturoidExport($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $this->order = $this->s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $this->issue = fn () => $this->s['exporter']->export($this->s['connection'], $this->order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $this->finance = '0192a4f0-7c1e-7d3a-9b1e-00000000a701';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $this->finance)];
+    $this->deliver = fn (array $o = []) => $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured($o + ['factId' => 'fact-1', 'entityId' => $this->finance]));
+    $this->payments = fn () => array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'invoice'))[0]['payments'];
+    $this->origins = fn () => DB::table(ExternalOrigins::TABLE)->orderBy('id')->get()->map(fn ($r) => (array) $r)->all();
+    $this->state = fn () => array_map(static fn (array $r) => $r['state'], ($this->origins)());
+    $this->kernel = new ExternalOrigins();
+    $this->own = fn (int|string $paymentId) => $this->kernel->isOwnExport('live', $this->s['connection']->id(), $this->s['connection']->accountKey(), 'payment', (string) $paymentId);
+    $this->open = fn (int $amount) => $this->kernel->openAttempt('live', $this->s['connection']->id(), $this->s['connection']->accountKey(), 'payment',
+        [new OrderIdentity('live', FAKTUROID_TEST_SOURCE, '1001')], new Money($amount, 'CZK'));
+});
+
+it('records a gateway capture posted to Fakturoid as aFina\'s confirmed export, and a repeat changes nothing', function () {
+    ($this->issue)();
+
+    $outcome = ($this->deliver)();
+    $before = ($this->origins)();
+    fakturoidTravel($this->fake, 60);
+    ($this->deliver)();
+    [$payment] = ($this->payments)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($before)->toHaveCount(1)
+        ->and($before[0])->toMatchArray(['environment' => 'live', 'connection_id' => $this->s['connection']->id(), 'organization' => $this->s['connection']->accountKey(),
+            'origin' => 'afina', 'state' => 'confirmed', 'local_kind' => 'payment', 'local_ref' => $this->finance, 'remote_kind' => 'payment',
+            'remote_id' => (string) $payment['id'], 'commerce_source' => FAKTUROID_TEST_SOURCE, 'order_local_type' => 'order', 'order_local_id' => '1001',
+            'currency' => 'CZK'])
+        ->and((int) $before[0]['amount_minor'])->toBe(12100)
+        ->and(($this->origins)())->toBe($before)
+        ->and(($this->own)($payment['id']))->toBeTrue()
+        ->and($this->kernel->crossed($this->s['connection']->id(), $this->finance))->toBeTrue()
+        ->and(($this->open)(12100))->toBeFalse();
+});
+
+it('leaves a refused payment\'s export failed, and opens it again when the capture is retried', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)();
+    $refused = ($this->state)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)();
+    $retried = ($this->state)();
+
+    expect($refused)->toBe(['failed'])
+        ->and(($this->payments)())->toHaveCount(1)
+        ->and($retried)->toBe(['attempt'])
+        ->and(($this->open)(12100))->toBeTrue();
+});
+
+it('keeps an export in doubt open until the recovery read finds the payment, then confirms it', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    $lost = ($this->deliver)();
+    $doubt = ($this->state)();
+    $open = ($this->open)(12100);
+    fakturoidTravel($this->fake, 30);
+    ($this->deliver)();
+    $early = ($this->state)();
+    fakturoidTravel($this->fake, 400);
+    $found = ($this->deliver)();
+    [$payment] = ($this->payments)();
+
+    expect($lost->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and([$doubt, $open, $early])->toBe([['attempt'], true, ['attempt']])
+        ->and($found->receipt)->toMatchArray(['payment_id' => $payment['id'], 'payment_adopted' => true])
+        ->and(($this->origins)()[0])->toMatchArray(['state' => 'confirmed', 'remote_id' => (string) $payment['id']])
+        ->and(($this->own)($payment['id']))->toBeTrue()
+        ->and(($this->open)(12100))->toBeFalse();
+});
+
+it('ends an export the recovery read proves absent: sent again it is confirmed, refunded meanwhile it stays failed', function (bool $refunded) {
+    $receipt = ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    ($this->deliver)();
+    $doubt = ($this->state)();
+    // The write did not stay: the recovery read finds nothing once the window has passed.
+    $this->fake->merchant()->removePayment($receipt['invoice_id'], ($this->payments)()[0]['id']);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $this->finance, refunded: $refunded ? 12100 : 0)];
+    fakturoidTravel($this->fake, 400);
+    $outcome = ($this->deliver)();
+
+    expect($doubt)->toBe(['attempt'])
+        ->and(($this->payments)())->toHaveCount($refunded ? 0 : 1)
+        ->and(($this->state)())->toBe([$refunded ? 'failed' : 'confirmed'])
+        ->and($outcome->receipt['payment_skipped'] ?? null)->toBe($refunded ? 'refunded' : null)
+        ->and(($this->open)(12100))->toBeFalse();
+})->with(['sent again' => false, 'refunded meanwhile' => true]);
+
+it('fails the export of a payment Fakturoid could not be reached for, as nothing was sent', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices/*/payments.json');
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(($this->state)())->toBe(['failed'])
+        ->and(($this->open)(12100))->toBeFalse();
+});
+
+it('records the payment the inbound side bound to the intent first, with its order and amount', function () {
+    $receipt = ($this->issue)();
+    $byHand = (int) $this->fake->handle('POST', "https://app.fakturoid.cz/api/v3/accounts/demo-shop/invoices/{$receipt['invoice_id']}/payments.json", fakturoidFakeHeaders($this->fake),
+        (string) json_encode(['amount' => '121.00', 'paid_on' => '2026-12-08']))->data()['id'];
+    $key = InvoiceIssuer::key('afinafakturoid/' . $this->s['connection']->id() . '/payment.create/' . $receipt['invoice_id'] . '/fact-fact-1');
+    $this->s['intents']->open($this->s['connection'], $receipt['invoice_id'], 12100, 'CZK', '2026-12-08', 'fact-1', $key);
+    $this->s['intents']->own($this->s['connection']->id(), $receipt['invoice_id'], $byHand, 12100, 'CZK', '2026-12-08');
+
+    ($this->deliver)();
+
+    expect(($this->origins)())->toHaveCount(1)
+        ->and(($this->origins)()[0])->toMatchArray(['state' => 'confirmed', 'local_ref' => $this->finance, 'remote_id' => (string) $byHand, 'order_local_id' => '1001'])
+        ->and((int) ($this->origins)()[0]['amount_minor'])->toBe(12100);
+});
+
+it('records the one equal payment adopted on an invoice that is already paid', function () {
+    $receipt = ($this->issue)();
+    $byHand = (int) $this->fake->handle('POST', "https://app.fakturoid.cz/api/v3/accounts/demo-shop/invoices/{$receipt['invoice_id']}/payments.json", fakturoidFakeHeaders($this->fake),
+        (string) json_encode(['amount' => '121.00', 'paid_on' => '2026-12-08']))->data()['id'];
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->receipt)->toMatchArray(['payment_id' => $byHand, 'payment_adopted' => true])
+        ->and(($this->origins)()[0])->toMatchArray(['state' => 'confirmed', 'remote_id' => (string) $byHand])
+        ->and(($this->own)($byHand))->toBeTrue();
+});
+
+it('keeps one export per Fakturoid payment when one Finance payment is posted by several captures', function () {
+    ($this->issue)();
+
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $refusedSecond = ($this->state)();
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $payments = ($this->payments)();
+    $second = (int) DB::table(PaymentIntents::TABLE)->orderByDesc('id')->value('id');
+    $origins = ($this->origins)();
+
+    expect($payments)->toHaveCount(2)
+        ->and($refusedSecond)->toBe(['confirmed', 'failed'])
+        ->and(array_map(static fn (array $r) => [$r['local_ref'], $r['state'], $r['remote_id']], $origins))->toBe([
+            [$this->finance, 'confirmed', (string) $payments[0]['id']],
+            [$this->finance . '/intent-' . $second, 'confirmed', (string) $payments[1]['id']],
+        ])
+        ->and(($this->own)($payments[0]['id']))->toBeTrue()
+        ->and(($this->own)($payments[1]['id']))->toBeTrue();
+});
+
+it('sends nothing when aFina cannot record the export, and posts once it can', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['object'] = new class () {
+        public function exporting(mixed ...$args): void
+        {
+            throw new \RuntimeException('database is away');
+        }
+
+        public function failed(mixed ...$args): void
+        {
+        }
+    };
+
+    $held = ($this->deliver)();
+    $posts = count($this->fake->calls('POST'));
+    $this->s['exportOrigins']['object'] = null;
+    $posted = ($this->deliver)();
+
+    expect($held->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and(DB::table(PaymentIntents::TABLE)->value('status'))->toBe(PaymentIntents::POSTED)
+        ->and($posted->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(count($this->fake->calls('POST')))->toBe($posts + 1)
+        ->and(($this->payments)())->toHaveCount(1)
+        ->and(($this->state)())->toBe(['confirmed']);
+});
+
+it('posts as before on an aFina without ExternalOrigins or before its table is made', function (bool $table) {
+    ($this->issue)();
+    $this->s['exportOrigins']['on'] = $table;
+
+    if ($table) {
+        Schema::drop(ExternalOrigins::TABLE);
+    }
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->payments)())->toHaveCount(1)
+        ->and($table ? false : DB::table(ExternalOrigins::TABLE)->exists())->toBeFalse();
+})->with(['without ExternalOrigins' => false, 'without its table' => true]);
+
+it('records nothing for a capture without a Finance payment', function () {
+    ($this->issue)();
+
+    $outcome = ($this->deliver)(['source' => 'shop', 'entityId' => 'order-1001-payment']);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->payments)())->toHaveCount(1)
+        ->and(($this->origins)())->toBe([]);
+});
