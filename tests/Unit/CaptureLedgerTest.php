@@ -370,3 +370,21 @@ it('takes a variable symbol of 1 to 191 bytes of UTF-8 as the reference, anythin
     ['2026001', '2026001'], [2026001, '2026001'], ['', null], [null, null], [str_repeat('7', 191), str_repeat('7', 191)],
     [str_repeat('7', 192), null], [str_repeat('ř', 96), null], ["\xC3", null], [['2026001'], null],
 ]);
+
+// A kernel gap (aFina 0.1.83): ExternalOrigins::crossed() counts a failed export, so a receipt Fakturoid refused is
+// never linked by its reference; a person decides in the ledger's review. Counted once either way.
+it('leaves a receipt Fakturoid refused because a bank payment of another day paid the proforma to a person', function () {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $desk = (string) DB::table('afina_payments')->where('provider', 'cash_desk')->value('uuid');
+    $this->s['ledger']->recognise(fn (string $uuid): ?string => $uuid === $desk ? $this->symbol : null);
+    ($this->bank)(121.00, '2026-12-07');
+    $refused = $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['provider' => 'cash_desk', 'entityId' => $desk, 'factId' => 'desk-1']));
+    ($this->sync)();
+    [$movement] = ($this->movements)();
+
+    expect($refused->receipt['review'] ?? null)->toBe(ReviewRequired::ALREADY_PAID)
+        ->and(DB::table('afina_finance_external_origins')->where('local_ref', $desk)->pluck('state')->all())->toBe(['failed'])
+        ->and([$movement->state, $movement->code])->toBe(['review', ExternalMoneyLedger::EXCESS])
+        ->and(($this->captures)())->toBe([]);
+});

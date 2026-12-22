@@ -186,7 +186,7 @@ final class PaymentPoster
                     if ($left !== $amount) {
                         $lowered = $left;
                         // An attempt opened by an earlier run that proved absent ends: nothing is sent at that amount.
-                        $this->origins?->failed($connection, $capture, $intent);
+                        $this->exportFailed($connection, $capture, $intent);
 
                         throw new OperationNotSentException('The capture was refunded in part or in full before its payment was sent.');
                     }
@@ -195,8 +195,9 @@ final class PaymentPoster
                 // Recorded before the send, as the intent: a lost answer leaves the export open for the ledger.
                 try {
                     $this->origins?->exporting($connection, $capture, $intent, new Money($amount, $intent->currency));
-                } catch (\Throwable $e) {
-                    $refused = new Transient(Transient::UNKNOWN, 'aFina could not record the payment as exported, so it was not sent: ' . $e->getMessage(), null, false);
+                } catch (\Throwable) {
+                    // A fixed message: a database error may carry SQL and bindings into receipts.
+                    $refused = new Transient(Transient::UNKNOWN, 'aFina could not record the payment as exported, so it was not sent.', null, false);
 
                     throw new OperationNotSentException($refused->getMessage());
                 }
@@ -250,7 +251,7 @@ final class PaymentPoster
                 } catch (OperationNotSentException $e) {
                     // Not sent after all: an intent that never left binds nothing on the inbound side.
                     $this->intents->restoreSent($intent, $previous);
-                    $this->origins?->failed($connection, $capture, $intent);
+                    $this->exportFailed($connection, $capture, $intent);
 
                     throw $e;
                 }
@@ -267,7 +268,7 @@ final class PaymentPoster
 
                 // Proven absent: the export failed; the effect runs again at once and opens it anew if it sends.
                 if ($recovery->kind === Recovery::ABSENT) {
-                    $this->origins?->failed($connection, $capture, $intent);
+                    $this->exportFailed($connection, $capture, $intent);
                 }
 
                 return $recovery;
@@ -363,6 +364,18 @@ final class PaymentPoster
     {
         return new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT, "A payment of another event may hold ref {$ref}, which 0.1.10 also gave an order of a payment of several orders; nothing is posted to invoice {$invoice->number} until a person decides.",
             SubjectResolver::orderKey($order), array_filter(['invoice_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'legacy_ref' => $ref, 'payment_id' => $paymentId, 'event_id' => $capture->eventId], static fn ($v) => $v !== null));
+    }
+
+    /**
+     * In the effect or its recovery a throw would leave the operation unknown (or inconclusive) although
+     * nothing was sent; an attempt left open only holds an equal bank payment of the order for a person.
+     */
+    private function exportFailed(Connection $connection, Capture $capture, PaymentIntent $intent): void
+    {
+        try {
+            $this->origins?->failed($connection, $capture, $intent);
+        } catch (\Throwable) {
+        }
     }
 
     /** @return array{payment_id: int, adopted: bool} */

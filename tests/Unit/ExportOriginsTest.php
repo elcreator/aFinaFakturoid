@@ -206,6 +206,41 @@ it('sends nothing when aFina cannot record the export, and posts once it can', f
         ->and(($this->state)())->toBe(['confirmed']);
 });
 
+it('keeps both exports open while two equal payments whose answers were lost cannot be told apart', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json', 2);
+
+    ($this->deliver)(['factId' => 'fact-a', 'amount' => 6050, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000a70a']);
+    ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000a70b']);
+    fakturoidTravel($this->fake, 400);
+    $b = ($this->deliver)(['factId' => 'fact-b', 'amount' => 6050, 'entityId' => '0192a4f0-7c1e-7d3a-9b1e-00000000a70b']);
+
+    expect($b->receipt['review'] ?? null)->toBe('IN_DOUBT_AMBIGUOUS')
+        ->and(($this->state)())->toBe(['attempt', 'attempt'])
+        ->and(($this->open)(6050))->toBeTrue();
+});
+
+it('reports a refusal as such when aFina cannot end the export as failed', function () {
+    ($this->issue)();
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    $this->s['exportOrigins']['object'] = new class () {
+        public function exporting(mixed ...$args): void
+        {
+        }
+
+        public function failed(mixed ...$args): void
+        {
+            throw new \RuntimeException('database is away');
+        }
+    };
+
+    $outcome = ($this->deliver)();
+
+    expect($outcome->kind)->not->toBe(DeliveryOutcome::RETRY)
+        ->and(DB::table(PaymentIntents::TABLE)->value('status'))->toBe(PaymentIntents::FAILED)
+        ->and(DB::table('afina_operations')->where('scope', 'fakturoid.payment.write')->value('state'))->toBe('pending');
+});
+
 it('posts as before on an aFina without ExternalOrigins or before its table is made', function (bool $table) {
     ($this->issue)();
     $this->s['exportOrigins']['on'] = $table;
