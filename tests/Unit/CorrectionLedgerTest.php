@@ -396,6 +396,75 @@ it('skips the ledger while aFina\'s migrations have not made its tables', functi
         ->and(($this->corrections)())->toHaveCount(1);
 });
 
+it('issues nothing when the ledger\'s tables are there but asking them fails', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    // Any failure but a missing table: here the database is busy when the ledger is asked.
+    DB::connection()->beforeExecuting(function (string $query) {
+        if (str_contains($query, 'afina_document_corrections')) {
+            throw new \Illuminate\Database\QueryException('sqlite', $query, [], new \PDOException('SQLSTATE[HY000]: General error: 5 database is locked'));
+        }
+    });
+    $this->fake->clearJournal();
+
+    $outcome = ($this->refund)();
+
+    expect(fn () => LedgerCorrections::make()->installed())->toThrow(\Illuminate\Database\QueryException::class)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($this->fake->calls('POST', 'accounts/*/invoices.json'))->toBe([]);
+});
+
+it('reads a missing table from the SQLSTATE of MySQL, SQL Server and PostgreSQL', function (string $state) {
+    DB::connection()->beforeExecuting(function (string $query) use ($state) {
+        if (str_contains($query, 'afina_document_corrections')) {
+            // PDO keeps the SQLSTATE as the exception's (string) code.
+            $pdo = new class ("SQLSTATE[{$state}]: table not found", $state) extends \PDOException {
+                public function __construct(string $message, string $state)
+                {
+                    parent::__construct($message);
+                    $this->code = $state;
+                }
+            };
+
+            throw new \Illuminate\Database\QueryException('mysql', $query, [], $pdo);
+        }
+    });
+
+    expect(LedgerCorrections::make()->installed())->toBeFalse();
+})->with(['42S02', '42P01']);
+
+it('records a credit note that differs from a second reservation under the next key, and finds it there again', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->inject(Fault::refused('lines', 'is invalid'), 'POST', 'accounts/*/invoices.json');
+    ($this->refund)();
+    $this->fake->switch('correction_ignores_price_mode');
+    $invoice = $this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder());
+
+    $issue = function () use ($invoice) {
+        try {
+            return $this->s['corrections']->issue($this->s['connection'], fakturoidOrder(), $invoice, (array) $this->s['client']->get('invoices/' . $invoice->id . '.json')->data,
+                'refund-fact-1', [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']], Corrections::GROSS, '2026-12-08', 'refunds.reason', 2100,
+                $this->s['client']);
+        } catch (ReviewRequired $e) {
+            return $e->code;
+        }
+    };
+    $issue();
+
+    $records = ($this->ours)();
+    $again = LedgerCorrections::make()->record(($this->original)(), ($this->key)(), 'CZK', [], $records[2]->documentId, null, 'refund');
+    $retried = $issue();
+
+    expect(array_map(fn (CorrectionRecord $r) => [$r->key, $r->status], $records))->toBe([
+        [($this->key)(), CorrectionRecord::ABANDONED], [($this->key)() . '/2', CorrectionRecord::ABANDONED], [($this->key)() . '/3', CorrectionRecord::ISSUED],
+    ])
+        ->and($again)->toBe(['id' => $records[2]->id, 'status' => CorrectionRecord::ISSUED])
+        ->and($retried)->toMatchArray(['ledger_correction_id' => $records[2]->id])->not->toHaveKey('ledger_error')
+        ->and(($this->ours)())->toHaveCount(3)
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
 it('splits gross prices at their rate and taxes net prices, per rate', function () {
     expect(Corrections::ledgerRates([['quantity' => '-1', 'unit_price' => '24.20', 'vat_rate' => '21']], Corrections::GROSS, 'CZK'))->toBe(['21' => [-2000, -420]])
         ->and(Corrections::ledgerRates([

@@ -51,12 +51,26 @@ final class LedgerCorrections
             try {
                 $this->queries->find('00000000-0000-0000-0000-000000000000');
                 $this->installed = true;
-            } catch (QueryException) {
+            } catch (QueryException $e) {
+                if (!self::missingTable($e)) {
+                    throw $e;
+                }
+
                 return false;
             }
         }
 
         return true;
+    }
+
+    /**
+     * Only a table that is not there means the migrations have not run: any other failure (connection, permission)
+     * stops the correction rather than issuing it unreserved. SQLSTATE 42S02 (MySQL, MariaDB, SQL Server), 42P01
+     * (PostgreSQL); SQLite tells it only in its message.
+     */
+    private static function missingTable(QueryException $e): bool
+    {
+        return in_array((string) $e->getCode(), ['42S02', '42P01'], true) || str_contains($e->getMessage(), 'no such table');
     }
 
     /**
@@ -85,19 +99,20 @@ final class LedgerCorrections
      */
     public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
     {
-        $key = $this->liveKey($originalId, $key);
+        $live = $this->liveKey($originalId, $key);
         $record = static fn (string $key, array $lines) => new Correction($originalId, self::SOURCE, $key, $currency, $lines,
             documentId: $documentId, issuedOn: $issuedOn, reasonCode: $reason);
 
         try {
-            $stored = $this->ledger->record($record($key, []));
+            $stored = $this->ledger->record($record($live, []));
         } catch (CorrectionException $e) {
-            $pending = $this->find($originalId, $key);
+            $pending = $this->find($originalId, $live);
 
             if ($e->reason === 'lines_required' && $pending === null) {
-                $stored = $this->ledger->record($record($key, $lines === null ? self::lines($rates) : self::keyed($lines)));
+                $stored = $this->ledger->record($record($live, $lines === null ? self::lines($rates) : self::keyed($lines)));
             } elseif ($e->reason === 'document_mismatch' && $pending?->status === CorrectionRecord::PENDING) {
                 $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
+                // From the operation's own key, so a retry finds the credit note where it is recorded now.
                 $stored = $this->ledger->record($record($this->liveKey($originalId, $key), []));
             } else {
                 throw $e;
