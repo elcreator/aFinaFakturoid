@@ -51,12 +51,26 @@ final class LedgerCorrections
             try {
                 $this->queries->find('00000000-0000-0000-0000-000000000000');
                 $this->installed = true;
-            } catch (QueryException) {
+            } catch (QueryException $e) {
+                if (!self::missingTable($e)) {
+                    throw $e;
+                }
+
                 return false;
             }
         }
 
         return true;
+    }
+
+    /**
+     * Only a table that is not there means the migrations have not run: any other failure (connection, permission)
+     * stops the correction rather than issuing it unreserved. SQLSTATE 42S02 (MySQL, MariaDB, SQL Server), 42P01
+     * (PostgreSQL); SQLite tells it only in its message.
+     */
+    private static function missingTable(QueryException $e): bool
+    {
+        return in_array((string) $e->getCode(), ['42S02', '42P01'], true) || str_contains($e->getMessage(), 'no such table');
     }
 
     /**

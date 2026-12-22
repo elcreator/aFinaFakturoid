@@ -396,6 +396,43 @@ it('skips the ledger while aFina\'s migrations have not made its tables', functi
         ->and(($this->corrections)())->toHaveCount(1);
 });
 
+it('issues nothing when the ledger\'s tables are there but asking them fails', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    // Any failure but a missing table: here the database is busy when the ledger is asked.
+    DB::connection()->beforeExecuting(function (string $query) {
+        if (str_contains($query, 'afina_document_corrections')) {
+            throw new \Illuminate\Database\QueryException('sqlite', $query, [], new \PDOException('SQLSTATE[HY000]: General error: 5 database is locked'));
+        }
+    });
+    $this->fake->clearJournal();
+
+    $outcome = ($this->refund)();
+
+    expect(fn () => LedgerCorrections::make()->installed())->toThrow(\Illuminate\Database\QueryException::class)
+        ->and($outcome->kind)->toBe(DeliveryOutcome::RETRY)
+        ->and($this->fake->calls('POST', 'accounts/*/invoices.json'))->toBe([]);
+});
+
+it('reads a missing table from the SQLSTATE of MySQL, SQL Server and PostgreSQL', function (string $state) {
+    DB::connection()->beforeExecuting(function (string $query) use ($state) {
+        if (str_contains($query, 'afina_document_corrections')) {
+            // PDO keeps the SQLSTATE as the exception's (string) code.
+            $pdo = new class ("SQLSTATE[{$state}]: table not found", $state) extends \PDOException {
+                public function __construct(string $message, string $state)
+                {
+                    parent::__construct($message);
+                    $this->code = $state;
+                }
+            };
+
+            throw new \Illuminate\Database\QueryException('mysql', $query, [], $pdo);
+        }
+    });
+
+    expect(LedgerCorrections::make()->installed())->toBeFalse();
+})->with(['42S02', '42P01']);
+
 it('records a credit note that differs from a second reservation under the next key, and finds it there again', function () {
     ($this->paid)();
     $this->fake->advance(3600);
