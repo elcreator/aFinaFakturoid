@@ -9,7 +9,12 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
+use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\External\AdoptionResult;
+use Elcreator\aFina\Finance\External\AdoptionTarget;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\FinanceException;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
@@ -30,6 +35,7 @@ use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\Buyer;
@@ -39,6 +45,7 @@ use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -63,6 +70,15 @@ use Illuminate\Support\Facades\DB;
  *   is gone. AdvanceDeadlines reads held rows again every hour.
  * - **Repeat.** A captured payment met again is nothing; with another amount or day it is PAYMENT_CHANGED, and gone
  *   from the proforma PAYMENT_REMOVED, once each: Finance is never changed or reversed from here (KR-17).
+ * - **External money ledger** (aFina with ExternalMoneyLedger, ACC-07). A bank payment that passes the holds above is
+ *   reported to the ledger (source `fakturoid`, organization = the account, remote id = the payment id) instead of
+ *   being captured here: the ledger adopts it once for the order the proforma is bound to (a part of what is open by
+ *   itself, an excess or anything unclear in its review `external_money`, which replaces POSSIBLE_DUPLICATE_PAYMENT)
+ *   and the row follows what it decided, read again on every pass. A changed amount is reported again (a corrected
+ *   event), a removed payment is withdrawn as reversed (again on later passes while Finance refuses) and a restored one reported again, next to PAYMENT_CHANGED and
+ *   PAYMENT_REMOVED, which still park the final invoice. Rows captured before (no `ledger_movement`) keep the path
+ *   above and are never reported, and a payment whose capture reference exists is never reported either: the ledger
+ *   cannot tell those captures (`fakturoid:<account>:payment:<id>`) from new money.
  */
 final class CaptureRecorder
 {
@@ -82,6 +98,7 @@ final class CaptureRecorder
      * @param \Closure(OrderSnapshot): ?list<PaymentRecord> $financePayments the order's Finance payments, null when not all are read
      * @param \Closure(Connection, int, int): void|null $taxDocuments queues the tax document of a payment (proforma id, payment id)
      * @param \Closure(Connection, string, string, string): void|null $finalInvoice queues the final invoice (order source, local id, date of supply)
+     * @param \Closure(): ?object|null $ledger aFina's ExternalMoneyLedger, null on a kernel without it (bank payments are captured here)
      */
     public function __construct(
         private readonly Advances $advances,
@@ -96,6 +113,7 @@ final class CaptureRecorder
         private readonly \Closure $financePayments,
         private readonly ?\Closure $taxDocuments = null,
         private readonly ?\Closure $finalInvoice = null,
+        private readonly ?\Closure $ledger = null,
     ) {
     }
 
@@ -128,8 +146,10 @@ final class CaptureRecorder
         $receipt = ['proforma_id' => $target->invoiceId, 'captured' => [], 'held' => [], 'reviews' => []];
         $candidates = array_filter($payments, static fn (array $p) => !isset($rows[$p['id']]) || $rows[$p['id']]->capture_status === Advances::HELD);
         $context = $candidates === [] ? null : $this->context($connection, $target, $invoice, $client, $currency);
+        $ledger = $this->ledger === null ? null : ($this->ledger)();
+        $ledger = $ledger instanceof ExternalMoneyLedger ? $ledger : null;
 
-        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $target, $invoice, $currency, $payments, $context, $receipt): array {
+        return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $target, $invoice, $currency, $payments, $context, $receipt, $ledger): array {
             Locks::hold($db, DocumentSync::lockName($target));
             $rows = self::keyed($this->advances->forProforma($connection->id(), $target->invoiceId, $db));
             $classes = $this->classify($connection, $target, $currency, $payments);
@@ -169,7 +189,7 @@ final class CaptureRecorder
                 // A removed payment back in Fakturoid: captured again, its removal closed; other values than captured
                 // follow the PAYMENT_CHANGED rule below. Deliveries waiting on the order may go on.
                 if ($row !== null && $row->capture_status === Advances::REMOVED) {
-                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::CAPTURED]);
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::CAPTURED, 'hold_reason' => null]);
                     $removed = $this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_REMOVED, 'fakturoid_payment:' . $payment['id']);
 
                     if ($removed !== null) {
@@ -192,6 +212,10 @@ final class CaptureRecorder
                         $receipt['reviews'][] = $item->code;
                     }
 
+                    if ($ledger !== null && $row->ledger_movement !== null && $row->capture_status === Advances::CAPTURED) {
+                        $this->report($db, $ledger, $connection, $row, $payment, $currency, $receipt);
+                    }
+
                     $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment, $closes) || $wake;
 
                     continue;
@@ -211,25 +235,58 @@ final class CaptureRecorder
                     continue;
                 }
 
+                // Captured before the ledger (its capture reference is there): reporting it would count the money twice.
+                if ($ledger !== null && ($legacy = $this->references->find(self::captureQuery($connection, $target, $payment['id']))) !== null) {
+                    $values = $common + ['origin' => Advances::BANK, 'capture_ref' => (string) ($legacy->metadata['finance_payment_id'] ?? ''), 'capture_status' => Advances::CAPTURED,
+                        'hold_reason' => null] + $this->money($connection, $payment, $currency);
+
+                    if ($row === null) {
+                        $this->insert($db, $connection, $target, $payment, $currency, $values);
+                    } else {
+                        $this->advances->update($db, (int) $row->id, $values);
+                    }
+
+                    $receipt['already_captured'][] = $payment['id'];
+
+                    // A row recreated or released from a hold: its money is in now, as after a capture of this pass.
+                    if ($row === null || $row->capture_status !== Advances::CAPTURED) {
+                        $wake = true;
+                        $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
+                    }
+
+                    continue;
+                }
+
                 $finance ??= $context === null ? null : $this->financeState($context);
-                $hold = $this->blocker($connection, $currency, $payment, $context, $finance, $sum);
+                $outcome = $this->gate($db, $connection, $target, $row, $payment, $currency, $common,
+                    $this->blocker($connection, $currency, $payment, $context, $finance, $sum, $ledger !== null));
 
-                if ($hold !== null && !$this->accepted($row, $hold, $payment)) {
-                    $outcome = $this->hold($db, $connection, $target, $row, $payment, $currency, $common, $hold);
+                if ($outcome !== null) {
+                    $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
 
-                    if ($outcome !== self::ACCEPTED) {
+                    continue;
+                }
+
+                $captured = $ledger === null ? null : $this->adopt($db, $ledger, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum, $closes, $receipt);
+
+                // Before aFina's migrations made the ledger's tables (then for the rest of the pass too): the duplicate
+                // check the ledger would have made applies again before a direct capture.
+                if ($captured === null && $ledger !== null) {
+                    $ledger = null;
+                    $outcome = $this->gate($db, $connection, $target, $row, $payment, $currency, $common,
+                        $this->blocker($connection, $currency, $payment, $context, $finance, $sum));
+
+                    if ($outcome !== null) {
                         $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
 
                         continue;
                     }
-
-                    $row = $this->advances->find($connection->id(), $payment['id'], $db);
                 }
 
-                $captured = $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum);
+                $captured ??= $this->capture($db, $connection, $target, $context, $row, $payment, $currency, $common, $finance, $sum);
 
                 if (is_string($captured)) {
-                    $receipt['held'][] = $payment['id'];
+                    $receipt[$captured === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
 
                     continue;
                 }
@@ -240,8 +297,22 @@ final class CaptureRecorder
             }
 
             foreach ($rows as $id => $row) {
-                if (!isset($payments[$id]) && $row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED) {
-                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED]);
+                if (isset($payments[$id]) || $row->origin !== Advances::BANK) {
+                    continue;
+                }
+
+                // Gone from the proforma Fakturoid answered just now: the ledger keeps it as reversed (an open choice closes).
+                // A withdrawal the ledger refused, or could not be asked (unavailable), is asked again on later passes.
+                $withdraw = $row->ledger_movement !== null && (in_array($row->capture_status, [Advances::CAPTURED, Advances::HELD], true)
+                    || ($row->capture_status === Advances::REMOVED && $row->hold_reason === Advances::WITHDRAW_PENDING));
+                $withdrawn = !$withdraw || ($ledger !== null && $this->withdraw($db, $ledger, $connection, $id, $receipt));
+
+                if ($row->capture_status === Advances::REMOVED && $withdraw && $withdrawn) {
+                    $this->advances->update($db, (int) $row->id, ['hold_reason' => null]);
+                }
+
+                if ($row->capture_status === Advances::CAPTURED) {
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED] + ($withdrawn ? [] : ['hold_reason' => Advances::WITHDRAW_PENDING]));
                     $receipt['reviews'][] = $this->raise($connection, $target, ReviewRequired::PAYMENT_REMOVED, ['id' => $id, 'amount_minor' => (int) $row->amount_minor,
                         'paid_on' => substr((string) $row->received_on, 0, 10)], ['finance_payment_id' => $row->capture_ref])->code;
                 }
@@ -288,7 +359,8 @@ final class CaptureRecorder
      */
     private function context(Connection $connection, InboundTarget $target, array $invoice, FakturoidClient $client, string $currency): array
     {
-        $context = ['order' => null, 'refused' => null, 'attribution' => null, 'gate' => null, 'proforma_total' => null];
+        $context = ['order' => null, 'refused' => null, 'attribution' => null, 'gate' => null, 'proforma_total' => null,
+            'label' => is_string($invoice['number'] ?? null) && strlen($invoice['number']) <= 191 ? $invoice['number'] : ''];
         $context['proforma_total'] = $currency === '' ? null : Decimal::minor($invoice['total'] ?? null, $currency);
         $proformas = array_filter($this->references->reverse(new ExternalIdentity(OrderReferences::PROVIDER, OrderReferences::ENTITY, (string) $target->invoiceId,
             $connection->id(), $connection->environment())), static fn ($r) => $r->local->role === OrderReferences::ROLE_PROFORMA && $r->local->localType === 'order');
@@ -361,11 +433,11 @@ final class CaptureRecorder
     }
 
     /**
-     * Why the payment cannot be captured now, null when nothing stops it.
+     * Why the payment cannot be captured now, null when nothing stops it. $ledger: the ledger weighs it against what is open.
      *
      * @return array{reason: string, code: string, review_id?: int, details: array<string, mixed>}|null
      */
-    private function blocker(Connection $connection, string $currency, array $payment, ?array $context, ?array $finance, ?int &$sum): ?array
+    private function blocker(Connection $connection, string $currency, array $payment, ?array $context, ?array $finance, ?int &$sum, bool $ledger = false): ?array
     {
         $hold = static fn (string $reason, array $details = [], string $code = self::PAYMENT_NOT_CAPTURED): array => ['reason' => $reason, 'code' => $code, 'details' => $details];
         $today = $this->clock->now()->setTimezone(new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')))->format('Y-m-d');
@@ -381,7 +453,8 @@ final class CaptureRecorder
                 'details' => ['fields' => $context['gate']['fields']]],
             $finance === null || $finance['service'] === null => $hold('finance_missing', [], self::FINANCE_MISSING),
             ($sum ??= $finance['sum']) === null || $finance['total'] === null || $context['proforma_total'] === null => $hold('payments_unknown'),
-            $sum + $payment['amount_minor'] > max($finance['total'], $context['proforma_total']) => $hold('duplicate', ['captured_minor' => $sum,
+            // With the ledger, money beyond what the order owes is its review EXTERNAL_MONEY_EXCESS.
+            !$ledger && $sum + $payment['amount_minor'] > max($finance['total'], $context['proforma_total']) => $hold('duplicate', ['captured_minor' => $sum,
                 'total_minor' => $finance['total'], 'proforma_total_minor' => $context['proforma_total']], ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT),
             default => null,
         };
@@ -392,6 +465,27 @@ final class CaptureRecorder
     {
         return $row !== null && in_array($hold['reason'], self::ACCEPTABLE, true) && $row->accepted_fingerprint !== null
             && $row->accepted_fingerprint === self::fingerprint($hold, $payment);
+    }
+
+    /**
+     * Applies a blocker: null when nothing stops the capture (or a person let it through; $row is read again), else
+     * the outcome of the hold.
+     */
+    private function gate(ConnectionInterface $db, Connection $connection, InboundTarget $target, ?object &$row, array $payment, string $currency, array $common, ?array $hold): ?string
+    {
+        if ($hold === null || $this->accepted($row, $hold, $payment)) {
+            return null;
+        }
+
+        $outcome = $this->hold($db, $connection, $target, $row, $payment, $currency, $common, $hold);
+
+        if ($outcome !== self::ACCEPTED) {
+            return $outcome;
+        }
+
+        $row = $this->advances->find($connection->id(), $payment['id'], $db);
+
+        return null;
     }
 
     /**
@@ -450,12 +544,7 @@ final class CaptureRecorder
         $order = $context['order'];
         $cumulative = $sum + $payment['amount_minor'];
         $kind = $cumulative >= min($finance['total'], $context['proforma_total']) ? 'final' : 'deposit';
-        $timezone = new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague'));
-        // Noon of the bank's day (Fakturoid keeps no time); a payment of today is dated now when noon is still ahead,
-        // as Finance refuses events from the future.
-        $noon = (new \DateTimeImmutable($payment['paid_on'] . ' 12:00:00', $timezone))->setTimezone(new \DateTimeZone('UTC'));
-        $now = Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'));
-        $occurred = min($noon, $now)->format('Y-m-d\TH:i:s.v\Z');
+        $occurred = $this->occurredAt($connection, $payment['paid_on']);
 
         try {
             // A savepoint: a refused capture must not abort the rest of the pass.
@@ -482,6 +571,147 @@ final class CaptureRecorder
         $sum = $cumulative;
 
         return ['finance_payment_id' => $result->paymentId];
+    }
+
+    /**
+     * The ledger's decision on a bank payment that passed the holds, inside the caller's transaction: the Finance
+     * payment id once it counts for the order, Advances::HELD while the ledger's review is open, NOT_CAPTURED when it
+     * was declined, or the hold reason when Finance refused it; null while aFina's migrations have not made the
+     * ledger's tables. A decision taken in the review is read on a later pass.
+     *
+     * @param array<int, string> $closes
+     */
+    private function adopt(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, InboundTarget $target, array $context, ?object $row, array $payment,
+        string $currency, array $common, array $finance, ?int &$sum, array &$closes, array &$receipt): string|array|null
+    {
+        $order = $context['order'];
+        $cumulative = $sum + $payment['amount_minor'];
+        $kind = $cumulative >= min($finance['total'], $context['proforma_total']) ? 'final' : 'deposit';
+        $candidate = new AdoptionTarget(new OrderIdentity($connection->environment(), $order->source, $order->localId, 'order'), $connection->accountKey(), $currency,
+            max($finance['total'], $context['proforma_total']), new ExternalIdentity(OrderReferences::PROVIDER, OrderReferences::ENTITY, (string) $target->invoiceId,
+                $connection->id(), $connection->environment()), $context['label']);
+
+        try {
+            // A savepoint: a refused adoption must not abort the rest of the pass.
+            $result = $db->transaction(fn () => $ledger->observe($this->movement($connection, $payment, $currency, [$candidate], $kind,
+                $this->occurredAt($connection, $payment['paid_on']))));
+        } catch (QueryException $e) {
+            if (!LedgerCorrections::missingTable($e)) {
+                throw $e;
+            }
+
+            return null;
+        } catch (FinanceException $e) {
+            $this->hold($db, $connection, $target, $row, $payment, $currency, $common, ['reason' => 'finance_refused', 'code' => self::PAYMENT_NOT_CAPTURED,
+                'details' => ['finance' => substr(preg_replace('~[^A-Za-z0-9 .,:/_-]~', '', $e->getMessage()) ?? '', 0, 120)]]);
+
+            return 'finance_refused';
+        }
+
+        // An earlier hold's review has nothing left to ask: the ledger decides from now on.
+        if ($row !== null && $row->hold_review_id !== null && $row->hold_reason !== 'proforma_held'
+            && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
+            $closes[(int) $row->hold_review_id] = 'The payment is decided in aFina\'s review of external money now.';
+        }
+
+        if ($result->status !== AdoptionResult::UNCHANGED) {
+            $receipt['ledger'][$payment['id']] = $result->code ?? $result->status;
+        }
+
+        $adopted = $result->state === ExternalMoneyLedger::ADOPTED && $result->paymentId !== null;
+        $declined = in_array($result->state, [ExternalMoneyLedger::DECLINED, ExternalMoneyLedger::OWN_EXPORT], true);
+        $values = $common + ['origin' => Advances::BANK, 'ledger_movement' => $result->movementId, 'hold_review_id' => null, 'held_fingerprint' => null,
+            'capture_status' => $adopted ? Advances::CAPTURED : ($declined ? Advances::NOT_CAPTURED : Advances::HELD),
+            'hold_reason' => $adopted || $declined ? null : 'external_money'] + $this->money($connection, $payment, $currency);
+
+        if ($adopted) {
+            // The kind is known only for a capture made now: one a person adopted or the ledger linked to a payment
+            // recorded in the shop was made elsewhere.
+            $values += ['capture_ref' => $result->paymentId, 'ledger_kind' => $result->status === AdoptionResult::ADOPTED ? $kind : null];
+        }
+
+        if ($row === null) {
+            $this->insert($db, $connection, $target, $payment, $currency, $values);
+        } else {
+            $this->advances->update($db, (int) $row->id, $values);
+        }
+
+        if (!$adopted) {
+            return $declined ? Advances::NOT_CAPTURED : Advances::HELD;
+        }
+
+        $this->references->attach(new ReferenceBinding(self::captureQuery($connection, $target, $payment['id']), (string) $payment['id'],
+            ['finance_payment_id' => $result->paymentId, 'proforma_id' => $target->invoiceId, 'evidence' => 'fakturoid_payment', 'ledger_movement' => $result->movementId]));
+
+        if ($result->status === AdoptionResult::ADOPTED) {
+            $sum = $cumulative;
+        }
+
+        return ['finance_payment_id' => $result->paymentId];
+    }
+
+    /** A payment the ledger adopted, met again: its amount now (a corrected event, or back at what Finance captured). */
+    private function report(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, object $row, array $payment, string $currency, array &$receipt): void
+    {
+        if ($payment['amount_minor'] === null || $payment['amount_minor'] <= 0 || $currency === '') {
+            return;
+        }
+
+        try {
+            $result = $db->transaction(fn () => $ledger->observe($this->movement($connection, $payment, $currency, [], (string) ($row->ledger_kind ?? 'final'), null)));
+        } catch (FinanceException) {
+            $receipt['ledger_refused'][] = $payment['id'];
+
+            return;
+        }
+
+        if ($result->status !== AdoptionResult::UNCHANGED) {
+            $receipt['ledger'][$payment['id']] = $result->code ?? $result->status;
+        }
+    }
+
+    /** False when Finance refused the withdrawal. */
+    private function withdraw(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, int $paymentId, array &$receipt): bool
+    {
+        try {
+            $result = $db->transaction(fn () => $ledger->withdraw($connection->environment(), $connection->id(), $connection->accountKey(), ExternalMovement::PAYMENT,
+                (string) $paymentId, '', ExternalMoneyLedger::REVERSED, 'fakturoid_payment_removed'));
+        } catch (FinanceException) {
+            $receipt['ledger_refused'][] = $paymentId;
+
+            return false;
+        }
+
+        if ($result->status !== AdoptionResult::UNCHANGED) {
+            $receipt['ledger'][$paymentId] = $result->code ?? $result->status;
+        }
+
+        return true;
+    }
+
+    /**
+     * A bank payment as the ledger knows it: one movement per payment of the account (a Fakturoid payment belongs to one
+     * document). A part of what is open is adopted by itself: advances on a proforma come in parts.
+     *
+     * @param list<AdoptionTarget> $candidates
+     */
+    private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt): ExternalMovement
+    {
+        return new ExternalMovement(self::SOURCE, $connection->id(), $connection->environment(), $connection->accountKey(), ExternalMovement::PAYMENT, (string) $payment['id'],
+            new Money((int) $payment['amount_minor'], $currency), $candidates, '', ExternalMovement::REMOTE, null, true, $occurredAt, self::METHOD, $kind);
+    }
+
+    /**
+     * Noon of the bank's day (Fakturoid keeps no time); a payment of today is dated now when noon is still ahead, as
+     * Finance refuses events from the future.
+     */
+    private function occurredAt(Connection $connection, string $paidOn): string
+    {
+        $timezone = new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague'));
+        $noon = (new \DateTimeImmutable($paidOn . ' 12:00:00', $timezone))->setTimezone(new \DateTimeZone('UTC'));
+        $now = Carbon::now()->toDateTimeImmutable()->setTimezone(new \DateTimeZone('UTC'));
+
+        return min($noon, $now)->format('Y-m-d\TH:i:s.v\Z');
     }
 
     /** Status and tax document of a row brought up to date; true when a tax document appeared (deliveries may wake). */

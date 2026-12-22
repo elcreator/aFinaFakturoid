@@ -61,6 +61,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_14_100001_add_fakturoid_subject_updates_claim.php',
         '2026_12_19_100001_create_fakturoid_cancellation_waits.php',
         '2026_12_21_100001_add_fakturoid_refunds_allocation.php',
+        '2026_12_22_100001_add_fakturoid_advances_ledger_movement.php',
     ]);
 
     ($this->migration)()->up();
@@ -553,4 +554,29 @@ it('adds and drops the claim columns of fakturoid_subject_updates, idempotently'
     $claim()->up();
 
     expect(Schema::hasColumn('fakturoid_subject_updates', 'claim_token'))->toBeTrue();
+});
+
+it('adds and drops fakturoid_advances.ledger_movement, wide enough for a uuid, idempotently', function () {
+    $movement = fn () => require fakturoidPath('database/migrations/2026_12_22_100001_add_fakturoid_advances_ledger_movement.php');
+
+    foreach (fakturoidMigrations() as $file) {
+        (require $file)->up();
+    }
+
+    $movement()->up();
+    $uuid = '0192a4f0-7c1e-7d3a-9b1e-0000000000aa';
+    DB::table('fakturoid_advances')->insert([
+        'connection_id' => '0192a4f0-7c1e-7d3a-9b1e-000000000001', 'environment' => 'live', 'order_local_id' => '813', 'commerce_source' => 'shop',
+        'proforma_id' => 101, 'payment_id' => 501, 'amount_minor' => 12100, 'currency' => 'EUR', 'status' => 'awaiting_document', 'ledger_movement' => $uuid,
+    ]);
+    $stored = DB::table('fakturoid_advances')->value('ledger_movement');
+    $movement()->down();
+    $movement()->down();
+    $dropped = !Schema::hasColumn('fakturoid_advances', 'ledger_movement');
+    $movement()->up();
+
+    expect(strlen($uuid))->toBe(36)
+        ->and($stored)->toBe($uuid)
+        ->and($dropped)->toBeTrue()
+        ->and(Schema::hasColumn('fakturoid_advances', 'ledger_movement'))->toBeTrue();
 });

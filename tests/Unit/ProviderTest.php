@@ -224,6 +224,19 @@ it('registers the internal payment source fakturoid with Finance and builds the 
         ->and($app->make(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Refunds\RefundDeadlines::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
+
+    // ACC-07: the capture reports bank payments to the external money ledger once Finance is there (aFina 0.1.82+).
+    if (!class_exists(\Elcreator\aFina\Finance\External\ExternalMoneyLedger::class)) {
+        return;
+    }
+
+    $ledger = fn () => (new \ReflectionProperty(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class, 'ledger'))
+        ->getValue($app->make(\Elcreator\aFinaFakturoid\Advances\CaptureRecorder::class))();
+    $without = $ledger();
+    $app->singleton(\Elcreator\aFina\Finance\Internal\InternalPayments::class);
+
+    expect($without)->toBeNull()
+        ->and($ledger())->toBeInstanceOf(\Elcreator\aFina\Finance\External\ExternalMoneyLedger::class);
 });
 
 it('builds the routing, subject, line, mapping and review services from the kernel bindings', function () {

@@ -1017,3 +1017,23 @@ it('issues an invoice by hand without a reason and logs it as null with the acto
         ->and($receipt)->toMatchArray(['invoice_id' => ($this->invoices)()[0]['id'], 'connection_id' => $this->s['connection']->id()])
         ->and($log->records[0]['context'])->toMatchArray(['actor' => 'mcp:5', 'reason' => null]);
 });
+
+it('posts no payment aFina adopted from this Fakturoid account, and still posts one adopted from another', function (bool $here) {
+    if (!class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class)) {
+        $this->markTestSkipped('this aFina has no Finance\\External');
+    }
+
+    ($this->setUp)(['invoice' => ['trigger' => 'manual', 'taxable_date' => 'issue_date']]);
+    $order = ($this->order)();
+    $uuid = '0192a4f0-7c1e-7d3a-9b1e-0000000000d1';
+    // ACC-07: the ledger records where an adopted payment came from.
+    (new \Elcreator\aFina\Finance\External\ExternalOrigins())->adopted('live', $here ? $this->s['connection']->id() : 'another-connection', '', $uuid, 'payment', '77',
+        new \Elcreator\aFina\Documents\Issuers\OrderIdentity('live', FAKTUROID_TEST_SOURCE, '1001'), new \Elcreator\aFina\Events\Money(12100, 'CZK'));
+    $this->s['exporter']->export($this->s['connection'], $order, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $outcome = ($this->deliver)(['amount' => 12100, 'factId' => 'fact-adopted', 'entityId' => $uuid]);
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($outcome->receipt['payment_skipped'] ?? null)->toBe($here ? 'from_connection' : null)
+        ->and(($this->invoices)()[0]['payments'])->toHaveCount($here ? 0 : 1)
+        ->and(DB::table(PaymentIntents::TABLE)->count())->toBe($here ? 0 : 1);
+})->with(['adopted from this account' => true, 'adopted from another connection' => false]);

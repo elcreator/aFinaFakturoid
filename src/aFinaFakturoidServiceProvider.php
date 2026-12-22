@@ -21,6 +21,8 @@ use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\Issuers\DocumentIssuers;
 use Elcreator\aFina\Documents\Issuers\IssuerRegistry;
 use Elcreator\aFina\Events\SubscriptionRegistry;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
@@ -270,6 +272,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             static fn (Connection $connection, int $proformaId, int $paymentId) => $app->make(TaskQueue::class)->enqueue(TaxDocumentJob::request($connection, $proformaId, $paymentId)),
             static fn (Connection $connection, string $source, string $localId, string $suppliedOn) => $app->make(TaskQueue::class)
                 ->enqueue(FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)),
+            // aFina 0.1.82+: bank payments go through the external money ledger; an older kernel has none.
+            static fn (): ?object => class_exists(ExternalMoneyLedger::class) && $app->bound(InternalPayments::class) ? $app->make(ExternalMoneyLedger::class) : null,
         ));
         $this->app->singleton(FinalInvoiceJob::class, static fn ($app) => new FinalInvoiceJob(
             $app->make(ConnectionRepository::class),
@@ -360,6 +364,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ExternalReferenceRepository::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            static fn (string $connectionId, string $paymentId): bool => !class_exists(ExternalOrigins::class) || $app->make(ExternalOrigins::class)->mayExport($connectionId, $paymentId),
         ));
         $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
             $app->make(DocumentRegistry::class),

@@ -1,0 +1,333 @@
+<?php
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use Elcreator\aFina\Events\Money;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
+use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
+use Elcreator\aFinaFakturoid\Proforma\ProformaTrigger;
+use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Illuminate\Support\Facades\DB;
+
+// ACC-07: bank payments met on a proforma go through aFina's external money ledger.
+
+if (!class_exists(ExternalMoneyLedger::class)) {
+    it('needs an aFina with the external money ledger')->skip('this aFina has no Finance\\External');
+
+    return;
+}
+
+beforeEach(function () {
+    fakturoidBoot();
+    ProformaTrigger::$supportOverride = null;
+    $this->fake = FakeFakturoid::seeded();
+    fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->setUp = function (array $package = [], bool $ledger = true): void {
+        $this->s = fakturoidInbound($this->fake, $package + ['invoice' => ['taxable_date' => 'issue_date']]);
+        $this->s['ledgerOn']['on'] = $ledger;
+    };
+    ($this->setUp)();
+    $this->issue = function (): void {
+        $receipt = $this->s['proformas']->issue($this->s['connection'], $this->s['orders']->put(fakturoidOrder(['total' => 12100])), $this->s['client'],
+            ProformaExporter::MANUAL, 'console');
+        $this->proformaId = $receipt['proforma_id'];
+        $this->symbol = $receipt['variable_symbol'];
+    };
+    $this->sync = function (): void {
+        $this->s['inboundQueue']->enqueue($this->s['connection'], $this->proformaId);
+        fakturoidWork($this->s);
+    };
+    $this->bank = fn (float $amount, ?string $paidOn = null) => $this->fake->merchant()->bankTransfer($this->symbol, $amount, $paidOn);
+    $this->rows = fn () => DB::table('fakturoid_advances')->orderBy('payment_id')->get()->all();
+    $this->captures = fn () => DB::table('afina_payments')->where('provider', CaptureRecorder::SOURCE)->get()->all();
+    $this->movements = fn () => DB::table(ExternalMoneyLedger::TABLE)->orderBy('id')->get()->all();
+    $this->events = fn () => DB::table(ExternalMoneyLedger::EVENTS)->orderBy('id')->pluck('kind')->all();
+    $this->reviews = fn (?string $code = null) => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()),
+        static fn ($r) => $code === null || $r->code === $code));
+    // A payment of the order recorded in Finance by another way (a cash desk), as the ledger reads Finance.
+    $this->paidElsewhere = function (int $amount): void {
+        $this->s['providers']->registerInternalSource('cash_desk');
+        DB::transaction(fn () => $this->s['finance']->capture(new InternalCapture('cash_desk', 'desk-1', new Money($amount, 'CZK'), $this->s['connection']->environment(),
+            'final', FAKTUROID_TEST_SOURCE, '1001', 'cash', 'order', '2026-12-08T09:00:00.000Z')));
+    };
+    $this->decide = function (string $action): void {
+        $row = ($this->movements)()[0];
+        $this->s['ledger']->decide((int) $row->id, (int) $row->revision, $action, 'manager:3', 'checked the bank statement',
+            $action === ExternalMoneyLedger::ADOPT ? ['target' => FAKTUROID_TEST_SOURCE . ':order:1001'] : []);
+    };
+});
+
+afterEach(function () {
+    ProformaTrigger::$supportOverride = null;
+});
+
+it('adopts a bank transfer through the ledger once: one capture, one adopted movement, never exported back, nothing on a repeat', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    ($this->sync)();
+    [$capture] = ($this->captures)();
+    [$movement] = ($this->movements)();
+    $row = ($this->rows)()[0];
+    $reference = $this->s['references']->find(CaptureRecorder::captureQuery($this->s['connection'],
+        $this->s['targets']->find($this->s['connection'], $this->proformaId), $paymentId));
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and((array) $capture)->toMatchArray(['amount_minor' => 12100, 'currency' => 'CZK', 'order_local_id' => '1001', 'ledger_kind' => 'final'])
+        ->and((array) $movement)->toMatchArray(['source' => 'fakturoid', 'connection_id' => $this->s['connection']->id(), 'organization' => $this->s['connection']->accountKey(),
+            'kind' => 'payment', 'remote_id' => (string) $paymentId, 'allocation_id' => '', 'state' => 'adopted', 'code' => null, 'payment_uuid' => $capture->uuid,
+            'method_code' => 'bank_transfer'])
+        ->and(($this->events)())->toBe(['adopted'])
+        ->and($row)->toMatchArray(['origin' => 'bank', 'capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_kind' => 'final',
+            'ledger_movement' => $movement->uuid, 'hold_reason' => null])
+        ->and($reference?->metadata['finance_payment_id'])->toBe($capture->uuid)
+        ->and($this->s['origins']->mayExport($this->s['connection']->id(), $capture->uuid))->toBeFalse()
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('adopts partial bank payments by themselves through the ledger: deposit first, final when the total is reached', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    ($this->bank)(21.00);
+    ($this->sync)();
+    ($this->bank)(100.00);
+    ($this->sync)();
+
+    expect(array_map(static fn ($r) => [$r->amount_minor, $r->ledger_kind, $r->capture_status], ($this->rows)()))->toBe([[2100, 'deposit', 'captured'], [10000, 'final', 'captured']])
+        ->and(array_column(($this->movements)(), 'state'))->toBe(['adopted', 'adopted'])
+        ->and(array_sum(array_map(static fn ($c) => $c->amount_minor, ($this->captures)())))->toBe(12100);
+});
+
+it('holds money beyond what the order owes in the ledger\'s review instead of POSSIBLE_DUPLICATE_PAYMENT; the decision there is taken on the next pass', function (string $action, string $status, int $captured) {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $held = ($this->rows)()[0];
+    $code = ($this->movements)()[0]->code;
+    ($this->decide)($action);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($held->capture_status)->toBe('held')
+        ->and($held->hold_reason)->toBe('external_money')
+        ->and($held->hold_review_id)->toBeNull()
+        ->and($code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT))->toBe([])
+        ->and(($this->rows)()[0]->capture_status)->toBe($status)
+        ->and(($this->rows)()[0]->ledger_kind)->toBeNull()
+        ->and(($this->captures)())->toHaveCount($captured)
+        ->and(($this->movements)())->toHaveCount(1);
+})->with([[ExternalMoneyLedger::ADOPT, 'captured', 1], [ExternalMoneyLedger::DECLINE, 'not_captured', 0]]);
+
+it('reports a changed amount, a removal and a return to the ledger as linked events, next to PAYMENT_CHANGED and PAYMENT_REMOVED', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $saved = $this->fake->record('invoices', $this->proformaId)['payments'];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 120.00]);
+    ($this->sync)();
+    ($this->sync)();
+    $changed = ($this->movements)()[0];
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    ($this->sync)();
+    $removed = ($this->movements)()[0];
+    $this->fake->merchant()->edit($this->proformaId, ['payments' => $saved]);
+    ($this->sync)();
+    $back = ($this->movements)()[0];
+
+    expect([$changed->state, $changed->code, (int) $changed->amount_minor])->toBe(['adopted', ExternalMoneyLedger::CASH_CHANGED, 12000])
+        ->and([$removed->state, $removed->code])->toBe(['reversed', ExternalMoneyLedger::CASH_REVERSED])
+        ->and([$back->state, $back->code, (int) $back->amount_minor])->toBe(['adopted', null, 12100])
+        ->and(($this->events)())->toBe(['adopted', 'corrected', 'reversed', 'restored'])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1)
+        ->and(($this->rows)()[0]->capture_status)->toBe('captured')
+        ->and(($this->captures)())->toHaveCount(1)
+        ->and(($this->captures)()[0]->amount_minor)->toBe(12100);
+});
+
+it('never reports a payment captured before the ledger, even when it changes, is removed and comes back', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['ledgerOn']['on'] = true;
+    $saved = $this->fake->record('invoices', $this->proformaId)['payments'];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 120.00]);
+    ($this->sync)();
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    $this->fake->merchant()->edit($this->proformaId, ['payments' => $saved]);
+    ($this->sync)();
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and(DB::table('afina_payments')->count())->toBe(1)
+        ->and(($this->movements)())->toBe([])
+        ->and(($this->rows)()[0]->ledger_movement)->toBeNull()
+        ->and(($this->rows)()[0]->capture_status)->toBe('captured')
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1)
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toBe([]);
+});
+
+it('never reports a payment whose capture reference is there, even when its row is gone', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $capture = ($this->captures)()[0];
+    DB::table('fakturoid_advances')->delete();
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and(($this->movements)())->toBe([])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_movement' => null]);
+});
+
+it('wakes deliveries parked on the order when a capture made before the ledger gets its row back', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    DB::table('fakturoid_advances')->delete();
+    $this->s['ledgerOn']['on'] = true;
+    $id = (string) \Illuminate\Support\Str::uuid();
+    DB::table('afina_deliveries')->insert(['id' => $id, 'event_id' => (string) \Illuminate\Support\Str::uuid(), 'consumer_id' => 'fakturoid.orders', 'status' => 'parked',
+        'next_at' => '2026-12-09 10:00:00.000', 'created_at' => '2026-12-08 10:00:00.000', 'updated_at' => '2026-12-08 10:00:00.000']);
+    DB::table('afina_delivery_wakes')->insert(['subject_key' => \Elcreator\aFina\Delivery\Subject::of(['source' => FAKTUROID_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])->key(),
+        'delivery_id' => $id]);
+    ($this->sync)();
+
+    expect(($this->rows)()[0]->capture_status)->toBe('captured')
+        ->and(substr((string) DB::table('afina_deliveries')->where('id', $id)->value('next_at'), 0, 16))->toBe('2026-12-08 10:00');
+});
+
+it('hands a duplicate held before the ledger over to its review, closing the package\'s own', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $duplicate = ($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT);
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    $row = ($this->rows)()[0];
+
+    expect($duplicate)->toHaveCount(1)
+        ->and($this->s['reviews']->find($duplicate[0]->id)?->status)->toBe('resolved')
+        ->and($row)->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'external_money', 'hold_review_id' => null])
+        ->and(($this->movements)()[0]->code)->toBe(ExternalMoneyLedger::EXCESS)
+        ->and(($this->captures)())->toBe([]);
+});
+
+it('closes the ledger\'s open choice when the held payment is removed, and asks again when it comes back', function () {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $saved = $this->fake->record('invoices', $this->proformaId)['payments'];
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    $removed = ($this->movements)()[0];
+    $this->fake->merchant()->edit($this->proformaId, ['payments' => $saved]);
+    ($this->sync)();
+    $back = ($this->movements)()[0];
+
+    expect([$removed->state, $removed->code])->toBe(['reversed', null])
+        ->and([$back->state, $back->code])->toBe(['review', ExternalMoneyLedger::EXCESS])
+        ->and(($this->rows)()[0]->capture_status)->toBe('held')
+        ->and(($this->captures)())->toBe([]);
+});
+
+it('keeps the holds only the package knows ahead of the ledger: nothing is reported for a cancelled order', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [5]]]);
+    ($this->issue)();
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 5]));
+    ($this->bank)(121.00);
+    ($this->sync)();
+
+    expect(($this->movements)())->toBe([])
+        ->and(($this->rows)()[0]->hold_reason)->toBe('order_refused');
+});
+
+it('captures straight into Finance as before while aFina\'s migrations have not made the ledger\'s tables', function () {
+    foreach ([ExternalMoneyLedger::EVENTS, ExternalMoneyLedger::TABLE] as $table) {
+        \Illuminate\Support\Facades\Schema::drop($table);
+    }
+
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'ledger_movement' => null, 'ledger_kind' => 'final']);
+});
+
+it('holds a duplicate as POSSIBLE_DUPLICATE_PAYMENT before capturing straight into Finance while the ledger\'s tables are missing', function () {
+    foreach ([ExternalMoneyLedger::EVENTS, ExternalMoneyLedger::TABLE] as $table) {
+        \Illuminate\Support\Facades\Schema::drop($table);
+    }
+
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->captures)())->toBe([])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'duplicate', 'ledger_movement' => null])
+        ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT))->toHaveCount(1);
+});
+
+it('asks the ledger again on the next pass and the hourly re-read when Finance refused to withdraw a removed payment', function () {
+    $refuse = new ArrayObject(['on' => false]);
+    DB::connection()->listen(static function (\Illuminate\Database\Events\QueryExecuted $query) use ($refuse): void {
+        if ($refuse['on'] && str_contains($query->sql, ExternalMoneyLedger::EVENTS) && in_array(ExternalMoneyLedger::REVERSED, $query->bindings, true)) {
+            throw new \Elcreator\aFina\Finance\FinanceException('The ledger refused the withdrawal.');
+        }
+    });
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    $refuse['on'] = true;
+    ($this->sync)();
+    $refused = [($this->rows)()[0], ($this->movements)()[0]->state, count($this->s['advances']->held(0, 10))];
+    $refuse['on'] = false;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($refused[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => 'ledger_withdraw'])
+        ->and($refused[1])->toBe('adopted')
+        ->and($refused[2])->toBe(1)
+        ->and($this->s['advances']->held(0, 10))->toBe([])
+        ->and(($this->movements)()[0]->state)->toBe('reversed')
+        ->and(($this->events)())->toBe(['adopted', 'reversed'])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+});
+
+it('keeps the withdrawal pending when an adopted payment disappears while the ledger is unavailable, and withdraws it once it is back', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    $this->s['ledgerOn']['on'] = false;
+    ($this->sync)();
+    $unavailable = [($this->rows)()[0], ($this->movements)()[0]->state];
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect($unavailable[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => 'ledger_withdraw'])
+        ->and($unavailable[1])->toBe('adopted')
+        ->and(($this->movements)()[0]->state)->toBe('reversed')
+        ->and(($this->events)())->toBe(['adopted', 'reversed'])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+});
