@@ -84,19 +84,20 @@ final class LedgerCorrections
      */
     public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason): array
     {
-        $key = $this->liveKey($originalId, $key);
+        $live = $this->liveKey($originalId, $key);
         $record = static fn (string $key, array $lines) => new Correction($originalId, self::SOURCE, $key, $currency, $lines,
             documentId: $documentId, issuedOn: $issuedOn, reasonCode: $reason);
 
         try {
-            $stored = $this->ledger->record($record($key, []));
+            $stored = $this->ledger->record($record($live, []));
         } catch (CorrectionException $e) {
-            $pending = $this->find($originalId, $key);
+            $pending = $this->find($originalId, $live);
 
             if ($e->reason === 'lines_required' && $pending === null) {
-                $stored = $this->ledger->record($record($key, self::lines($rates)));
+                $stored = $this->ledger->record($record($live, self::lines($rates)));
             } elseif ($e->reason === 'document_mismatch' && $pending?->status === CorrectionRecord::PENDING) {
                 $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
+                // From the operation's own key, so a retry finds the credit note where it is recorded now.
                 $stored = $this->ledger->record($record($this->liveKey($originalId, $key), []));
             } else {
                 throw $e;

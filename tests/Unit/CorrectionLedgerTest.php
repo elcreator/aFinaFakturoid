@@ -396,6 +396,32 @@ it('skips the ledger while aFina\'s migrations have not made its tables', functi
         ->and(($this->corrections)())->toHaveCount(1);
 });
 
+it('records a credit note that differs from a second reservation under the next key, and finds it there again', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->inject(Fault::refused('lines', 'is invalid'), 'POST', 'accounts/*/invoices.json');
+    ($this->refund)();
+    $this->fake->switch('correction_ignores_price_mode');
+    $invoice = $this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder());
+
+    try {
+        $this->s['corrections']->issue($this->s['connection'], fakturoidOrder(), $invoice, (array) $this->s['client']->get('invoices/' . $invoice->id . '.json')->data,
+            'refund-fact-1', [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']], Corrections::GROSS, '2026-12-08', 'refunds.reason', 2100,
+            $this->s['client']);
+    } catch (ReviewRequired) {
+    }
+
+    $records = ($this->ours)();
+    $again = LedgerCorrections::make()->record(($this->original)(), ($this->key)(), 'CZK', [], $records[2]->documentId, null, 'refund');
+
+    expect(array_map(fn (CorrectionRecord $r) => [$r->key, $r->status], $records))->toBe([
+        [($this->key)(), CorrectionRecord::ABANDONED], [($this->key)() . '/2', CorrectionRecord::ABANDONED], [($this->key)() . '/3', CorrectionRecord::ISSUED],
+    ])
+        ->and($again)->toBe(['id' => $records[2]->id, 'status' => CorrectionRecord::ISSUED])
+        ->and(($this->ours)())->toHaveCount(3)
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
 it('splits gross prices at their rate and taxes net prices, per rate', function () {
     expect(Corrections::ledgerRates([['quantity' => '-1', 'unit_price' => '24.20', 'vat_rate' => '21']], Corrections::GROSS, 'CZK'))->toBe(['21' => [-2000, -420]])
         ->and(Corrections::ledgerRates([
