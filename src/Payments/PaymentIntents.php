@@ -29,6 +29,8 @@ final class PaymentIntents
     /** Never sent and not to be: its capture was refunded in full before it could be posted. */
     public const VOID = 'void';
 
+    private bool $marks = false;
+
     public function __construct(private readonly ?string $db = null)
     {
     }
@@ -266,24 +268,40 @@ final class PaymentIntents
     /** aFina could not end the intent's export as failed although nothing was sent: fakturoid:poll tries again. */
     public function exportUnended(PaymentIntent $intent): void
     {
+        if (!$this->exportMarks()) {
+            return;
+        }
+
         $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNull('export_unended_at')->update(['export_unended_at' => Carbon::now()]);
     }
 
     /** Before the intent is sent again: its export opens anew, and no retry may end it meanwhile. */
     public function exportReopened(PaymentIntent $intent): void
     {
+        if (!$this->exportMarks()) {
+            return;
+        }
+
         $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->update(['export_unended_at' => null]);
     }
 
     /** A retry that could not end the export: the intent goes behind the other marked ones, so it never holds them back. */
     public function deferExport(PaymentIntent $intent): void
     {
+        if (!$this->exportMarks()) {
+            return;
+        }
+
         $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->update(['export_unended_at' => Carbon::now()]);
     }
 
     /** @return list<PaymentIntent> the intents whose export still has to end as failed, oldest first */
     public function unendedExports(int $limit): array
     {
+        if (!$this->exportMarks()) {
+            return [];
+        }
+
         return $this->db()->table(self::TABLE)->whereNotNull('export_unended_at')->orderBy('export_unended_at')->orderBy('id')->limit($limit)->get()
             ->map(static fn (object $r) => PaymentIntent::fromRow($r))->values()->all();
     }
@@ -296,6 +314,10 @@ final class PaymentIntents
      */
     public function endExport(PaymentIntent $intent, \Closure $end): bool
     {
+        if (!$this->exportMarks()) {
+            return false;
+        }
+
         return $this->db()->transaction(function (ConnectionInterface $db) use ($intent, $end): bool {
             if (!$db->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->lockForUpdate()->exists()) {
                 return false;
@@ -438,6 +460,15 @@ final class PaymentIntents
 
             return $out;
         });
+    }
+
+    /**
+     * Whether the migration that adds `export_unended_at` has run: until then payments post as before, unmarked. Only
+     * a found column is remembered, so a long-running worker sees it once the migration runs.
+     */
+    private function exportMarks(): bool
+    {
+        return $this->marks = $this->marks || $this->db()->getSchemaBuilder()->hasColumn(self::TABLE, 'export_unended_at');
     }
 
     private function db(): ConnectionInterface
