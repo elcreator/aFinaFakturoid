@@ -48,6 +48,12 @@ final class LedgerCorrections
         return class_exists(CorrectionLedger::class) ? new self(new CorrectionLedger(), new CorrectionQueries()) : null;
     }
 
+    /** Whether the ledger takes a credit applied to the original itself (`Settlement::APPLIED`, aFina 0.1.84). */
+    public function applies(): bool
+    {
+        return $this->applies;
+    }
+
     /** Whether aFina's migrations made the ledger's tables: asked through the ledger, until they are there. */
     public function installed(): bool
     {

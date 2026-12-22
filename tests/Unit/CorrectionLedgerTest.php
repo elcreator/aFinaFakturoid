@@ -401,6 +401,12 @@ it('issues the reservation of a cancel correction its delivery left between the 
         ->and($position->duties(CorrectionDuty::ISSUE))->toBe([])
         ->and($position->duties(CorrectionDuty::REVIEW))->toBe([])
         ->and($position->remainingMinor)->toBe(0);
+
+    // The credit of the unpaid invoice is applied to it, as on the delivery's first pass.
+    if (defined(Settlement::class . '::APPLIED')) {
+        expect(array_map(fn ($s) => [$s->kind, $s->amountMinor], ($this->ours)()[0]->settlements))->toBe([[Settlement::APPLIED, 12100]])
+            ->and($position->duties(CorrectionDuty::SETTLE))->toBe([]);
+    }
 });
 
 it('works as before on an aFina without the correction ledger', function () {

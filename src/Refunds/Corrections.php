@@ -351,13 +351,14 @@ final class Corrections
      * What a cancelled order leaves of its unpaid invoice after a partial correction (Cancellations), held in aFina's
      * ledger as a cancellation of everything left (CANCEL_REST) and blocked: Fakturoid takes one correction per
      * invoice, so a person issues it by hand (CorrectionAdoptions). One the ledger refuses (nothing or an unknown amount
-     * left) is not held; the review stays CORRECTION_EXISTS either way.
+     * left) is not held; the review stays CORRECTION_EXISTS either way. Only with an aFina that applies a credit to the
+     * original (0.1.84), so the rest issued by hand can be settled; before it nothing is held, as before.
      *
      * @return bool whether a person already documented its outcome: then nothing is held again
      */
     public function holdCancelRest(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued): bool
     {
-        $original = $this->ledger?->installed() ? $this->references->documentId($connection, $order) : null;
+        $original = $this->ledger?->installed() && $this->ledger->applies() ? $this->references->documentId($connection, $order) : null;
 
         if ($original === null) {
             return false;

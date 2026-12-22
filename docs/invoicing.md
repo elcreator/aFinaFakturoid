@@ -452,7 +452,7 @@ invoice has left. The ledger moves no money and the package changes nothing else
 | The answer was lost or the request failed on the way | Stays reserved; the next delivery finds the same reservation |
 | An aFina refund paid it back | Settled by that refund (its uuid), at most what is left to settle |
 | A cancelled order's full correction of its unpaid invoice (no payment on it in Fakturoid) | Settled as a credit applied to the invoice itself (`applied`, ref: the invoice's aFina id; aFina 0.1.84 and later), so no `settlement_due` stays. Never for a paid or partly paid invoice; a refusal (`exceeds_open`, `open_unknown`) is only told in the receipt (`ledger_applied_error`) |
-| A cancelled order meets a partial refund's correction of its unpaid invoice (`CORRECTION_EXISTS` of the order) | The rest is reserved as a cancellation without lines (`cancels`, it takes everything left) under a key of its own per order and blocked (`second_correction_unsupported`) before the review is raised; a repeat finds the same reservation |
+| A cancelled order meets a partial refund's correction of its unpaid invoice (`CORRECTION_EXISTS` of the order) | With aFina 0.1.84 and later, the rest is reserved as a cancellation without lines (`cancels`, it takes everything left) under a key of its own per order and blocked (`second_correction_unsupported`) before the review is raised; a repeat finds the same reservation |
 | A bank transfer sent back by hand (`fakturoid:refund`) | Settled as an external refund, with Fakturoid's payment back as evidence, once Fakturoid recorded it |
 
 - **A second correction a person issues by hand.** The review `CORRECTION_EXISTS` of a refund whose correction the
@@ -490,7 +490,7 @@ invoice has left. The ledger moves no money and the package changes nothing else
 - **Known limits.** The package records no VAT breakdown of its documents yet, so aFina checks a correction against
   the invoice in total. A refund's credit of an invoice before it was paid stays `settlement_due` in aFina; only a
   cancelled order's credit is applied to its unpaid invoice. With an aFina before 0.1.84 every credit of an unpaid
-  invoice stays `settlement_due`. A blocked reservation holds its amount until it is recorded by the external route or released by
+  invoice stays `settlement_due`, and a cancelled order's rest is not held. A blocked reservation holds its amount until it is recorded by the external route or released by
   `no_correction_due`. A correction issued outside Fakturoid (another system, paper) cannot be recorded here: the
   evidence must be a Fakturoid document.
 - A non-payer's full refund cancels the invoice itself (a storno, see LB-CZ-VAT-NON-PAYER): Fakturoid issues no

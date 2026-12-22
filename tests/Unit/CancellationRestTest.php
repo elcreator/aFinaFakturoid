@@ -80,6 +80,7 @@ it('records the rest issued by hand by the external route, applies it to the unp
         ->and(fn () => ($this->record)($item->id, (string) ($this->byHand)('30.00')))->toThrow(ReviewException::class, 'comes to -30.00 CZK, but -96.80 CZK');
 
     $document = ($this->byHand)('96.80');
+    $lifecycle = $this->s['queries']->find(($this->original)())->status();
     $closed = ($this->record)($item->id, (string) $document);
     $rest = ($this->rest)();
     $k44 = $this->s['queries']->findByExternal('fakturoid', $this->s['connection']->id(), 'live', (string) $document);
@@ -92,6 +93,10 @@ it('records the rest issued by hand by the external route, applies it to the unp
         ->and(array_map(fn (DocumentLink $l) => [$l->type, $l->id, $l->relation], $k44->links))->toContain(['document', ($this->original)(), 'cancels'])
         ->and($position->remainingMinor)->toBe(0)
         ->and($position->duties(CorrectionDuty::ISSUE))->toBe([])
+        ->and($position->duties(CorrectionDuty::REVIEW))->toBe([])
+        ->and($position->duties(CorrectionDuty::RECORD))->toBe([])
+        // The invoice stays issued in aFina's legal documents: the credit note takes back its rest, it does not void it.
+        ->and($this->s['queries']->find(($this->original)())->status())->toBe($lifecycle)
         ->and(fn () => ($this->record)($item->id, (string) $document))->toThrow(ReviewException::class);
 
     if (defined(Settlement::class . '::APPLIED')) {
@@ -173,20 +178,64 @@ it('applies a credit only to an invoice Fakturoid shows without any payment', fu
         ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'open', 'payments' => [['id' => 1, 'amount' => '50.00']]]))->toBeFalse();
 });
 
-it('records the rest by hand and applies nothing on an aFina whose ledger has no applied settlement', function () {
-    ($this->cancel)();
-    [$item] = ($this->items)();
+it('holds nothing and raises the review as before on an aFina whose ledger applies no credit to the original', function () {
     $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), applies: false);
     $corrections = new \Elcreator\aFinaFakturoid\Refunds\Corrections($this->s['issuer'], $this->s['issueIntents'], $this->s['orderRefs'], $this->s['recorder'], $this->s['queries'],
         $this->s['registry'], $this->s['runner'], $this->s['reviews'], $this->s['settings'], $this->s['clock'], $ledger);
+    $cancellations = new \Elcreator\aFinaFakturoid\Refunds\Cancellations($this->s['runner'], $this->s['orderRefs'], $corrections, $this->s['queries'], $this->s['registry'],
+        $this->s['reviews'], $this->s['settings'], $this->s['clock'], $this->s['issueIntents'], $this->s['financePayments']);
     $adoptions = new CorrectionAdoptions($this->s['connections'], $this->s['clients'], $this->s['orderRefs'], $corrections, $this->s['reviews'], $this->s['refundLog'], $this->s['settings']);
     $actions = new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $adoptions);
-    $document = ($this->byHand)('96.80');
 
-    $closed = $actions->decideWithInputs($item->id, ReviewActions::RECORD_EXTERNAL, 'manager:7', 'issued by hand', [ReviewActions::INPUT_DOCUMENT => (string) $document], false);
-    $rest = ($this->rest)();
+    $receipt = $cancellations->order($this->s['connection'], fakturoidOrder(['total' => 12100, 'status' => 9]), $this->s['client'], '2026-12-08');
+    [$item] = ($this->items)();
+
+    expect($receipt['invoice']['review'] ?? null)->toBe(ReviewRequired::CORRECTION_EXISTS)
+        ->and(($this->rest)())->toBeNull()
+        ->and($actions->decisions($item))->toBe([])
+        ->and($actions->resolve($item->id, 'manager:7', 'corrected by hand')->status)->toBe('resolved');
+});
+
+it('records the rest by hand, notes why aFina did not apply it when the invoice\'s money is in aFina, and closes the review', function () {
+    // The order's payment captured in aFina Finance: the invoice has nothing open in aFina.
+    $now = '2026-12-08 10:30:00.000';
+    \Illuminate\Support\Facades\DB::table('afina_payments')->insert(['uuid' => '0192a4f0-1111-7000-8000-000000000001', 'connection_id' => 'c', 'provider' => 'card',
+        'environment' => $this->s['connection']->environment(), 'commerce_source' => FAKTUROID_TEST_SOURCE, 'order_local_type' => 'order', 'order_local_id' => '1001',
+        'context' => '{}', 'amount_minor' => 12100, 'currency' => 'CZK', 'ledger_kind' => 'final', 'status' => 'captured', 'captured_minor' => 12100,
+        'create_operation_key' => 'acc12fkb-test-payment', 'created_at' => $now, 'updated_at' => $now]);
+    ($this->cancel)();
+    [$item] = ($this->items)();
+
+    $closed = ($this->record)($item->id, (string) ($this->byHand)('96.80'));
 
     expect($closed->status)->toBe('resolved')
-        ->and($rest)->toMatchObject(['status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL, 'settlements' => []])
-        ->and(array_map(fn (CorrectionDuty $d) => $d->correctionId, ($this->position)()->duties(CorrectionDuty::SETTLE)))->toContain($rest->id);
+        ->and($closed->details['settlement_note'] ?? '')->toContain('did not apply it')
+        ->and(($this->rest)())->toMatchObject(['status' => CorrectionRecord::ISSUED, 'route' => Correction::EXTERNAL, 'settlements' => []]);
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina has no applied settlement (ACC-12s)');
+
+it('records the rest by hand and applies nothing when Fakturoid shows a payment on the invoice', function () {
+    ($this->cancel)();
+    [$item] = ($this->items)();
+    $this->s['client']->post('invoices/' . ($this->invoice)()['id'] . '/payments.json', ['paid_on' => '2026-12-08', 'amount' => '10.00']);
+
+    $closed = ($this->record)($item->id, (string) ($this->byHand)('96.80'));
+
+    expect($closed->status)->toBe('resolved')
+        ->and($closed->details)->not->toHaveKey('settlement_note')
+        ->and(($this->rest)())->toMatchObject(['status' => CorrectionRecord::ISSUED, 'settlements' => []]);
 });
+
+it('takes the document id of the rest issued by hand from aFina\'s Reviews tab', function () {
+    ($this->cancel)();
+    [$item] = ($this->items)();
+    $source = new \Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs(fn () => $this->s['reviews'], fn () => $this->actions);
+    $offered = $source->find((string) $item->id)->actions;
+
+    expect(array_map(fn ($a) => $a->key, $offered))->toBe([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE])
+        ->and(array_map(fn ($i) => [$i->key, $i->required], $offered[0]->inputs))->toBe([['document', true]]);
+
+    $source->resolveWithInputs((string) $item->id, ReviewActions::RECORD_EXTERNAL, 'manager:7', '', ['document' => (string) ($this->byHand)('96.80')]);
+
+    expect($this->s['reviews']->find($item->id)->status)->toBe('resolved')
+        ->and(($this->rest)()->status)->toBe(CorrectionRecord::ISSUED);
+})->skip(!interface_exists(\Elcreator\aFina\Review\ResolvesWithActionInputs::class), 'this aFina takes no action inputs');
