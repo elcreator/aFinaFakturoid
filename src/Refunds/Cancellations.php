@@ -335,7 +335,8 @@ final class Cancellations
 
                 throw new ReviewRequired(ReviewRequired::CORRECTION_EXISTS, "Order {$order->localId} is cancelled, but the correction {$correction->number} of its unpaid Fakturoid invoice {$issued->number} takes back only a part; "
                     . 'one invoice takes one correction, so a person corrects the rest.', SubjectResolver::orderKey($order),
-                    ['invoice_id' => $issued->id, 'correction_id' => $correction->id, 'order_source' => $order->source, 'order_local_id' => $order->localId]);
+                    ['invoice_id' => $issued->id, 'correction_id' => $correction->id, 'order_source' => $order->source, 'order_local_id' => $order->localId,
+                        'currency' => $issued->currency]);
             }
 
             return ['skipped' => 'corrected', 'invoice_id' => $issued->id] + $recorded;
