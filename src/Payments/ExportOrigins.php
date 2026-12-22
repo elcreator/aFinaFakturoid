@@ -21,7 +21,8 @@ use Illuminate\Support\Facades\DB;
  * The kernel keeps one origin per connection and Finance payment, but one Finance payment may become several
  * Fakturoid payments (an allocation per order, or several captures): the first intent of the payment in the
  * connection exports under the bare uuid (so ExternalOrigins::crossed() sees it), each later one under
- * `<uuid>/intent-<id>`, so that no capture confirms over or fails another's export.
+ * `<uuid>/intent-<id>`, so that no capture confirms over or fails another's export. A first intent posted before
+ * origins were recorded has no row under the bare uuid, so a later intent writes one from what that intent proves.
  *
  * Nothing happens on an aFina without ExternalOrigins or before its migrations made the table.
  */
@@ -43,6 +44,7 @@ final class ExportOrigins
             return;
         }
 
+        $this->backfillFirst($origins, $connection, $capture, $ref);
         $origins->exporting($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $ref, ExternalMovement::PAYMENT,
             new OrderIdentity($connection->environment(), $capture->commerceSource, $capture->orderLocalId), $money);
     }
@@ -58,6 +60,7 @@ final class ExportOrigins
             return;
         }
 
+        $this->backfillFirst($origins, $connection, $capture, $ref);
         $origins->exporting($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $ref, ExternalMovement::PAYMENT,
             new OrderIdentity($connection->environment(), $capture->commerceSource, $capture->orderLocalId), new Money($intent->amountMinor, $intent->currency));
         $origins->exported($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $ref, ExternalMovement::PAYMENT, (string) $paymentId);
@@ -82,7 +85,36 @@ final class ExportOrigins
 
         $first = $this->intents->firstOf($connection->id(), $capture->financePaymentId);
 
-        return $first === null || $first === $intent->id ? $capture->financePaymentId : $capture->financePaymentId . '/intent-' . $intent->id;
+        return $first === null || $first->id === $intent->id ? $capture->financePaymentId : $capture->financePaymentId . '/intent-' . $intent->id;
+    }
+
+    /**
+     * aFina's crossed() looks for the payment's bare uuid only. A later intent exports under a suffixed ref, so when the
+     * first intent has no row (it was posted before origins were recorded) one is written from what it proves: posted,
+     * the export is confirmed with its Fakturoid payment; otherwise a failed export, which crossed() sees, the ledger's
+     * open attempts leave out, and the first intent's own send opens again.
+     */
+    private function backfillFirst(object $origins, Connection $connection, Capture $capture, string $ref): void
+    {
+        $uuid = (string) $capture->financePaymentId;
+
+        if ($ref === $uuid || !method_exists($origins, 'crossed') || $origins->crossed($connection->id(), $uuid)
+            || ($first = $this->intents->firstOf($connection->id(), $uuid)) === null) {
+            return;
+        }
+
+        if ($first->paymentId !== null) {
+            $origins->exported($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $uuid, ExternalMovement::PAYMENT, (string) $first->paymentId);
+
+            return;
+        }
+
+        // One transaction: a send of the first intent meanwhile reopens the row after it, never before the failure.
+        DB::transaction(static function () use ($origins, $connection, $capture, $uuid, $first): void {
+            $origins->exporting($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $uuid, ExternalMovement::PAYMENT,
+                new OrderIdentity($connection->environment(), $capture->commerceSource, $capture->orderLocalId), new Money($first->amountMinor, $first->currency));
+            $origins->failed($connection->environment(), $connection->id(), 'payment', $uuid);
+        });
     }
 
     private function origins(): ?object

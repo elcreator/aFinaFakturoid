@@ -180,6 +180,46 @@ it('keeps one export per Fakturoid payment when one Finance payment is posted by
         ->and(($this->own)($payments[1]['id']))->toBeTrue();
 });
 
+it('records the bare uuid for a first payment posted before origins were, when a later capture is exported', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['on'] = false;
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->s['exportOrigins']['on'] = true;
+
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $payments = ($this->payments)();
+    $second = (int) DB::table(PaymentIntents::TABLE)->orderByDesc('id')->value('id');
+
+    expect($payments)->toHaveCount(2)
+        ->and(array_map(static fn (array $r) => [$r['local_ref'], $r['state'], $r['remote_id']], ($this->origins)()))->toBe([
+            [$this->finance, 'confirmed', (string) $payments[0]['id']],
+            [$this->finance . '/intent-' . $second, 'confirmed', (string) $payments[1]['id']],
+        ])
+        ->and($this->kernel->crossed($this->s['connection']->id(), $this->finance))->toBeTrue()
+        ->and(($this->own)($payments[0]['id']))->toBeTrue();
+});
+
+it('records the bare uuid as failed for a first payment refused before origins were, and its own retry opens it', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['on'] = false;
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->s['exportOrigins']['on'] = true;
+
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+    $backfilled = array_map(static fn (array $r) => [$r['local_ref'], $r['state']], ($this->origins)());
+    $crossed = $this->kernel->crossed($this->s['connection']->id(), $this->finance);
+    $open = ($this->open)(6050);
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $second = (int) DB::table(PaymentIntents::TABLE)->orderByDesc('id')->value('id');
+
+    expect($backfilled)->toBe([[$this->finance, 'failed'], [$this->finance . '/intent-' . $second, 'confirmed']])
+        ->and([$crossed, $open])->toBe([true, false])
+        ->and(DB::table(ExternalOrigins::TABLE)->where('local_ref', $this->finance)->value('state'))->toBe('attempt')
+        ->and(($this->open)(6050))->toBeTrue();
+});
+
 it('sends nothing when aFina cannot record the export, and posts once it can', function () {
     ($this->issue)();
     $this->s['exportOrigins']['object'] = new class () {

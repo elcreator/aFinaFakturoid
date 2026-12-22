@@ -146,11 +146,11 @@ final class PaymentIntents
     }
 
     /** The first intent of a Finance payment in the connection (the lowest id): it alone exports under the payment's uuid. */
-    public function firstOf(string $connectionId, string $financePaymentId): ?int
+    public function firstOf(string $connectionId, string $financePaymentId): ?PaymentIntent
     {
-        $id = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('finance_payment_id', $financePaymentId)->min('id');
+        $row = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('finance_payment_id', $financePaymentId)->orderBy('id')->first();
 
-        return $id === null ? null : (int) $id;
+        return $row === null ? null : PaymentIntent::fromRow($row);
     }
 
     public function find(string $connectionId, string $operationKey): ?PaymentIntent
