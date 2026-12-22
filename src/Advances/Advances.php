@@ -38,6 +38,8 @@ final class Advances
     public const NOT_CAPTURED = 'not_captured';
     /** Captured, then removed in Fakturoid: a review, no reversal (KR-17). */
     public const REMOVED = 'removed';
+    /** The hold_reason of a removed row whose withdrawal aFina's ledger refused: asked again on later passes. */
+    public const WITHDRAW_PENDING = 'ledger_withdraw';
 
     /**
      * The deadline of a tax document for a received payment by the account's country, unless
@@ -160,10 +162,12 @@ final class Advances
         return $this->db()->table(self::TABLE)->whereIn('status', [self::AWAITING, self::OVERDUE])->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
     }
 
-    /** @return list<object> captures held for a person */
+    /** @return list<object> captures held for a person, and removed ones whose ledger withdrawal is still due */
     public function held(int $afterId, int $limit): array
     {
-        return $this->db()->table(self::TABLE)->where('capture_status', self::HELD)->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
+        return $this->db()->table(self::TABLE)->where(static fn ($q) => $q->where('capture_status', self::HELD)
+            ->orWhere(static fn ($q) => $q->where('capture_status', self::REMOVED)->where('hold_reason', self::WITHDRAW_PENDING)))
+            ->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
     }
 
     /** The last day for the payment's tax document under the rule of the account's country; null when there is none. */
