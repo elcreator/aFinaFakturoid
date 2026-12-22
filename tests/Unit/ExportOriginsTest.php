@@ -281,6 +281,108 @@ it('reports a refusal as such when aFina cannot end the export as failed', funct
         ->and(DB::table('afina_operations')->where('scope', 'fakturoid.payment.write')->value('state'))->toBe('pending');
 });
 
+it('ends later the export of a payment known unsent when aFina could not end it then', function (string $case) {
+    $receipt = ($this->issue)();
+    // The real kernel, whose failed() throws while `away` is set.
+    $this->s['exportOrigins']['object'] = $flaky = new class ($this->kernel) {
+        public bool $away = true;
+
+        public function __construct(private readonly ExternalOrigins $kernel)
+        {
+        }
+
+        public function __call(string $method, array $args): mixed
+        {
+            if ($method === 'failed' && $this->away) {
+                throw new \RuntimeException('database is away');
+            }
+
+            return $this->kernel->{$method}(...$args);
+        }
+    };
+
+    if ($case === 'refused') {
+        $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+        ($this->deliver)();
+    } else {
+        $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+        ($this->deliver)();
+        $this->fake->merchant()->removePayment($receipt['invoice_id'], ($this->payments)()[0]['id']);
+        $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $this->finance, refunded: 12100)];
+        fakturoidTravel($this->fake, 400);
+        ($this->deliver)();
+    }
+
+    $held = [($this->state)(), ($this->open)(12100)];
+    $none = $this->s['exportOriginsService']->retryUnended($this->s['connections']);
+    $flaky->away = false;
+    $ended = $this->s['exportOriginsService']->retryUnended($this->s['connections']);
+
+    expect($held)->toBe([['attempt'], true])
+        ->and([$none, $ended])->toBe([0, 1])
+        ->and(($this->state)())->toBe(['failed'])
+        ->and(($this->open)(12100))->toBeFalse()
+        ->and(DB::table(PaymentIntents::TABLE)->whereNotNull('export_unended_at')->count())->toBe(0)
+        ->and($this->s['exportOriginsService']->retryUnended($this->s['connections']))->toBe(0);
+})->with(['refused' => 'refused', 'refunded before the send' => 'refunded']);
+
+it('never ends an export that a later send opened again', function () {
+    ($this->issue)();
+    $this->s['exportOrigins']['object'] = new class ($this->kernel) {
+        public function __construct(private readonly ExternalOrigins $kernel)
+        {
+        }
+
+        public function __call(string $method, array $args): mixed
+        {
+            if ($method === 'failed') {
+                throw new \RuntimeException('database is away');
+            }
+
+            return $this->kernel->{$method}(...$args);
+        }
+    };
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)();
+    $marked = DB::table(PaymentIntents::TABLE)->whereNotNull('export_unended_at')->count();
+    $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)();
+    $this->s['exportOrigins']['object'] = null;
+
+    expect($marked)->toBe(1)
+        ->and($this->s['exportOriginsService']->retryUnended($this->s['connections']))->toBe(0)
+        ->and(($this->state)())->toBe(['attempt'])
+        ->and(($this->open)(12100))->toBeTrue();
+});
+
+it('ends unended exports from the poll tick', function () {
+    $s = fakturoidInbound($this->fake, ['invoice' => ['taxable_date' => 'issue_date']]);
+    $order = $s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $s['exporter']->export($s['connection'], $order, $s['client'], InvoiceExporter::MANUAL, null, $s['clock']->now());
+    $s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $this->finance)];
+    $s['exportOrigins']['object'] = new class () {
+        public function exporting(mixed ...$args): void
+        {
+            (new ExternalOrigins())->exporting(...$args);
+        }
+
+        public function failed(mixed ...$args): void
+        {
+            throw new \RuntimeException('database is away');
+        }
+    };
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    $s['delivery']->payment($s['connection']->id(), fakturoidCaptured(['factId' => 'fact-1', 'entityId' => $this->finance]));
+    $held = ($this->state)();
+    $s['exportOrigins']['object'] = null;
+
+    [$code] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\PollCommand(), [], $s['pollRequests'], $s['routingChanges'], $s['exportOriginsService'], $s['connections']);
+
+    expect($held)->toBe(['attempt'])
+        ->and($code)->toBe(0)
+        ->and(($this->state)())->toBe(['failed']);
+});
+
 it('posts as before on an aFina without ExternalOrigins or before its table is made', function (bool $table) {
     ($this->issue)();
     $this->s['exportOrigins']['on'] = $table;

@@ -272,7 +272,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `confirmed` with Fakturoid's payment id once the payment stands, also when it is the one the package took as its own
   (bound by a webhook or poll first, the one equal payment on an invoice that is already paid, or found after a lost
   answer), and `failed` when nothing was sent (a refusal, Fakturoid not reached, a refund before the send) or the
-  read after a lost answer found nothing. A payment whose answer was lost stays `attempt` until that read (and while
+  read after a lost answer found nothing. When aFina cannot record that end at the time, the payment intent keeps a
+  mark (`export_unended_at`) and `fakturoid:poll` ends the export on a later tick, whatever became of the payment; a
+  new send of the capture clears the mark first, so a retry never ends the export it opens. A payment whose answer was lost stays `attempt` until that read (and while
   it is `IN_DOUBT_AMBIGUOUS`): meanwhile the ledger holds a bank payment of the same order and amount
   (`EXTERNAL_MONEY_EXPORT_UNCLEAR`) instead of adopting it, and a confirmed one is never adopted back. When one Finance payment becomes several Fakturoid payments (several
   orders or captures), the first is recorded under the uuid and each other one under `<uuid>/intent-<id>`. When the

@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\Issuers\OrderIdentity;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
+use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Export\Capture;
 use Illuminate\Support\Facades\DB;
 
@@ -79,13 +80,45 @@ final class ExportOrigins
     /** aFina's id of the export; null for a capture without a Finance payment. */
     public function localRef(Connection $connection, Capture $capture, PaymentIntent $intent): ?string
     {
-        if ($capture->financePaymentId === null) {
-            return null;
+        return $capture->financePaymentId === null ? null : $this->ref($connection->id(), $capture->financePaymentId, $intent->id);
+    }
+
+    /**
+     * Ends as failed the exports aFina could not end when nothing was sent (PaymentPoster marks them on the intent);
+     * run by fakturoid:poll. Answers how many ended.
+     */
+    public function retryUnended(FakturoidConnections $connections, int $limit = 100): int
+    {
+        if (($origins = $this->origins()) === null) {
+            return 0;
         }
 
-        $first = $this->intents->firstOf($connection->id(), $capture->financePaymentId);
+        $ended = 0;
 
-        return $first === null || $first->id === $intent->id ? $capture->financePaymentId : $capture->financePaymentId . '/intent-' . $intent->id;
+        foreach ($this->intents->unendedExports($limit) as $intent) {
+            $connection = $connections->get($intent->connectionId);
+
+            if ($connection === null || $intent->financePaymentId === null) {
+                continue;
+            }
+
+            $ref = $this->ref($connection->id(), $intent->financePaymentId, $intent->id);
+
+            try {
+                $ended += $this->intents->endExport($intent, static fn () => $origins->failed($connection->environment(), $connection->id(), 'payment', $ref)) ? 1 : 0;
+            } catch (\Throwable) {
+                // Still marked: the next tick tries again.
+            }
+        }
+
+        return $ended;
+    }
+
+    private function ref(string $connectionId, string $financePaymentId, int $intentId): string
+    {
+        $first = $this->intents->firstOf($connectionId, $financePaymentId);
+
+        return $first === null || $first->id === $intentId ? $financePaymentId : $financePaymentId . '/intent-' . $intentId;
     }
 
     /**

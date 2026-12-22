@@ -194,6 +194,8 @@ final class PaymentPoster
 
                 // Recorded before the send, as the intent: a lost answer leaves the export open for the ledger.
                 try {
+                    // First, so that a retry of an earlier unended failure never ends the export this send opens.
+                    $this->intents->exportReopened($intent);
                     $this->origins?->exporting($connection, $capture, $intent, new Money($amount, $intent->currency));
                 } catch (\Throwable) {
                     // A fixed message: a database error may carry SQL and bindings into receipts.
@@ -368,13 +370,19 @@ final class PaymentPoster
 
     /**
      * In the effect or its recovery a throw would leave the operation unknown (or inconclusive) although
-     * nothing was sent; an attempt left open only holds an equal bank payment of the order for a person.
+     * nothing was sent. An attempt aFina could not end would hold an equal bank payment of the order for a person, so
+     * it is marked on the intent and ended by fakturoid:poll.
      */
     private function exportFailed(Connection $connection, Capture $capture, PaymentIntent $intent): void
     {
         try {
             $this->origins?->failed($connection, $capture, $intent);
         } catch (\Throwable) {
+            // Known unsent, so the end is retried apart from this payment's outcome (fakturoid:poll).
+            try {
+                $this->intents->exportUnended($intent);
+            } catch (\Throwable) {
+            }
         }
     }
 

@@ -366,7 +366,11 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             static fn (string $connectionId, string $paymentId): bool => !class_exists(ExternalOrigins::class) || $app->make(ExternalOrigins::class)->mayExport($connectionId, $paymentId),
-            new ExportOrigins(static fn (): ?object => class_exists(ExternalOrigins::class) ? $app->make(ExternalOrigins::class) : null, $app->make(PaymentIntents::class)),
+            $app->make(ExportOrigins::class),
+        ));
+        $this->app->singleton(ExportOrigins::class, static fn ($app) => new ExportOrigins(
+            static fn (): ?object => class_exists(ExternalOrigins::class) ? $app->make(ExternalOrigins::class) : null,
+            $app->make(PaymentIntents::class),
         ));
         $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
             $app->make(DocumentRegistry::class),

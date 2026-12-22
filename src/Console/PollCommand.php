@@ -4,8 +4,10 @@
 
 namespace Elcreator\aFinaFakturoid\Console;
 
+use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Inbound\PollRequests;
 use Elcreator\aFinaFakturoid\Issuers\RoutingChanges;
+use Elcreator\aFinaFakturoid\Payments\ExportOrigins;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Illuminate\Console\Command;
 
@@ -19,7 +21,7 @@ class PollCommand extends Command
 
     protected $description = 'Queue Fakturoid polling for the connections that are due.';
 
-    public function handle(PollRequests $requests, RoutingChanges $routing): int
+    public function handle(PollRequests $requests, RoutingChanges $routing, ?ExportOrigins $origins = null, ?FakturoidConnections $connections = null): int
     {
         $queued = $requests->queue((string) ($this->argument('connection') ?? ''), (bool) $this->option('now'));
 
@@ -30,6 +32,13 @@ class PollCommand extends Command
         }
 
         $this->line(Lang::get('console_poll_queued', ['count' => $queued]));
+
+        // Exports aFina could not end as failed when nothing was sent; a failure here waits for the next tick.
+        try {
+            $connections === null || $origins?->retryUnended($connections);
+        } catch (\Throwable) {
+        }
+
         // Last, so that a failure here never holds back the polls.
         $routing->refresh();
 

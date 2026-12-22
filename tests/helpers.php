@@ -591,11 +591,12 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews']);
     // ACC-07fk-b: `on` false stands for a kernel without ExternalOrigins; `object` replaces it.
     $s['exportOrigins'] = new \ArrayObject(['on' => true, 'object' => null]);
+    $s['exportOriginsService'] = new \Elcreator\aFinaFakturoid\Payments\ExportOrigins(static fn (): ?object => $s['exportOrigins']['object']
+        ?? ($s['exportOrigins']['on'] && class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class) ? new \Elcreator\aFina\Finance\External\ExternalOrigins() : null), $s['intents']);
     $s['poster'] = new \Elcreator\aFinaFakturoid\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock'],
         static fn (string $connectionId, string $paymentId): bool => !class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class)
             || (new \Elcreator\aFina\Finance\External\ExternalOrigins())->mayExport($connectionId, $paymentId),
-        new \Elcreator\aFinaFakturoid\Payments\ExportOrigins(static fn (): ?object => $s['exportOrigins']['object']
-            ?? ($s['exportOrigins']['on'] && class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class) ? new \Elcreator\aFina\Finance\External\ExternalOrigins() : null), $s['intents']));
+        $s['exportOriginsService']);
     $s['issueIntents'] = new \Elcreator\aFinaFakturoid\Invoice\IssueIntents();
     $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents']);
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);

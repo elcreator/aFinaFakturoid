@@ -254,6 +254,45 @@ final class PaymentIntents
         return ['first_sent_at' => $row?->first_sent_at, 'sent_at' => $row?->sent_at];
     }
 
+    /** aFina could not end the intent's export as failed although nothing was sent: fakturoid:poll tries again. */
+    public function exportUnended(PaymentIntent $intent): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNull('export_unended_at')->update(['export_unended_at' => Carbon::now()]);
+    }
+
+    /** Before the intent is sent again: its export opens anew, and no retry may end it meanwhile. */
+    public function exportReopened(PaymentIntent $intent): void
+    {
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->update(['export_unended_at' => null]);
+    }
+
+    /** @return list<PaymentIntent> the intents whose export still has to end as failed, oldest first */
+    public function unendedExports(int $limit): array
+    {
+        return $this->db()->table(self::TABLE)->whereNotNull('export_unended_at')->orderBy('export_unended_at')->orderBy('id')->limit($limit)->get()
+            ->map(static fn (object $r) => PaymentIntent::fromRow($r))->values()->all();
+    }
+
+    /**
+     * Runs $end under the lock of the intent's row while its export is still unended, then clears the mark. The lock
+     * holds back exportReopened(), so a send that opens the export again always comes after the end, never before.
+     *
+     * @param \Closure(): void $end
+     */
+    public function endExport(PaymentIntent $intent, \Closure $end): bool
+    {
+        return $this->db()->transaction(function (ConnectionInterface $db) use ($intent, $end): bool {
+            if (!$db->table(self::TABLE)->where('id', $intent->id)->whereNotNull('export_unended_at')->lockForUpdate()->exists()) {
+                return false;
+            }
+
+            $end();
+            $db->table(self::TABLE)->where('id', $intent->id)->update(['export_unended_at' => null]);
+
+            return true;
+        });
+    }
+
     /**
      * Undoes markSent() for an attempt that did not leave.
      *
