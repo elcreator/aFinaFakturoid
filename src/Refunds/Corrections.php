@@ -308,6 +308,11 @@ final class Corrections
             return ['review_dismissed' => $decided->id];
         }
 
+        // Accepting the total did not accept a refusal of the ledger met only later.
+        if ($taken && ($decided?->details['ledger_error'] ?? null) !== $ledgerError) {
+            $decided = null;
+        }
+
         if ($decided === null && ($taken || ($correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance))) {
             $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order),
                 ['correction_id' => $correction->id, 'expected_minor' => -$expectedMinor, 'total_minor' => $correction->totalMinor] + ($taken ? ['ledger_error' => $ledgerError] : []));

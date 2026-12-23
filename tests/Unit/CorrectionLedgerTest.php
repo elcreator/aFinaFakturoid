@@ -643,6 +643,31 @@ it('keeps the reservation and asks a person when the next key holds another corr
         ->and(($this->ours)()[1]->status)->toBe(CorrectionRecord::PENDING);
 })->with('reissue');
 
+it('asks a person about a next key held by another correction also when the total was accepted before, but not after a dismissal', function (bool $dismissed) {
+    fakturoidReissueCase($this);
+    $review = $this->s['reviews']->find(($this->issue)()['review_id']);
+    $this->s['reviews']->{$dismissed ? 'dismiss' : 'resolve'}($review->id, 'manager:7', 'total checked');
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries());
+    ($this->reserveAs)(($this->key)(), -1736, -364);
+    ($this->reserveAs)(($this->key)() . '/2', -100, -21);
+
+    $receipt = ($this->issue)($ledger);
+
+    if ($dismissed) {
+        // Final: no refund payment is recorded, whatever the ledger says.
+        expect($receipt)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'review_dismissed' => $review->id])->not->toHaveKey('review');
+
+        return;
+    }
+
+    expect($receipt)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+        ->and($receipt['review_id'])->not->toBe($review->id);
+
+    // Accepted with the conflict on it, it is not asked again.
+    $this->s['reviews']->resolve($receipt['review_id'], 'manager:7', 'conflict checked');
+    expect(($this->issue)($ledger))->not->toHaveKey('review');
+})->with(['accepted' => false, 'dismissed' => true]);
+
 it('asks a person when a cancel correction met again cannot be reissued, and keeps its reservation', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
