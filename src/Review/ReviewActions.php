@@ -250,7 +250,8 @@ final class ReviewActions
 
         $row = $this->log->byId((int) $m[1]);
 
-        return $row !== null && (bool) $row->split && $row->status === RefundLog::REVIEW && (string) $row->connection_id === $item->connectionId
+        // Its own correction key: an order of a refund of several, or a shop refund that may repeat one by hand.
+        return $row !== null && ((bool) $row->split || ($item->details['by_hand'] ?? null) === true) && $row->status === RefundLog::REVIEW && (string) $row->connection_id === $item->connectionId
             && (int) $row->review_id === $item->id ? $row : null;
     }
 

@@ -7,6 +7,7 @@ namespace Elcreator\aFinaFakturoid\Refunds;
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
+use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -108,6 +109,34 @@ final class RefundLog
         return (int) $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('order_source', substr($source, 0, 64))
             ->where('order_local_id', substr($localId, 0, 191))->where('currency', $currency)->where('manual', true)
             ->where('status', '!=', self::SKIPPED)->where('fact_ref', '!=', substr($exceptFact, 0, 191))->sum('amount_minor');
+    }
+
+    /** How many refunds by hand of an order have this amount, the skipped ones left out but the fact `$withFact` counted. */
+    public function manualCount(string $connectionId, string $source, string $localId, string $currency, int $amountMinor, string $withFact): int
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('order_source', substr($source, 0, 64))
+            ->where('order_local_id', substr($localId, 0, 191))->where('currency', $currency)->where('amount_minor', $amountMinor)->where('manual', true)
+            ->where(static fn ($q) => $q->where('status', '!=', self::SKIPPED)->orWhere('fact_ref', substr($withFact, 0, 191)))->count();
+    }
+
+    /** @return list<object> the refunds of an order from Finance that asked POSSIBLE_DUPLICATE_REFUND and were not called real or corrected since */
+    public function askedAsDuplicate(string $connectionId, string $source, string $localId, string $currency): array
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('order_source', substr($source, 0, 64))
+            ->where('order_local_id', substr($localId, 0, 191))->where('currency', $currency)->where('manual', false)
+            ->whereIn('status', [self::REVIEW, self::RESOLVED])->where('review_code', ReviewRequired::POSSIBLE_DUPLICATE_REFUND)->whereNull('decision')
+            ->whereNotNull('review_id')->orderBy('id')->get()->all();
+    }
+
+    /**
+     * A refund by hand of the same order, amount and currency recorded before row `$row`; not a skipped one. One that
+     * cancelled the invoice counts too: a person's "duplicate" is what keeps the money from counting twice.
+     */
+    public function byHandBefore(object $row): ?object
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $row->connection_id)->where('order_source', $row->order_source)
+            ->where('order_local_id', $row->order_local_id)->where('currency', $row->currency)->where('amount_minor', $row->amount_minor)->where('manual', true)
+            ->where('status', '!=', self::SKIPPED)->where('id', '<', $row->id)->orderBy('id')->first();
     }
 
     /** @param array<string, mixed> $values */
