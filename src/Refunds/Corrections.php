@@ -396,10 +396,13 @@ final class Corrections
         }
     }
 
-    /** @param array<string, mixed> $invoice as Fakturoid answers it: not paid, and no payment on it */
+    /**
+     * @param array<string, mixed> $invoice as Fakturoid answers it: not paid, and an empty payments list on it. A missing
+     *                                      or malformed list proves nothing, so the settlement stays due.
+     */
     public static function unpaid(array $invoice): bool
     {
-        return ($invoice['status'] ?? null) !== 'paid' && (!is_array($invoice['payments'] ?? null) || $invoice['payments'] === []);
+        return ($invoice['status'] ?? null) !== 'paid' && ($invoice['payments'] ?? null) === [];
     }
 
     /** Links the refund to the correction's K44 document (relation `refund`). */

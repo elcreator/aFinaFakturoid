@@ -171,9 +171,11 @@ it('offers nothing for an order\'s CORRECTION_EXISTS whose details do not name i
         ->and($this->s['adoptions']->blocked($other))->toBeNull();
 });
 
-it('applies a credit only to an invoice Fakturoid shows without any payment', function () {
+it('applies a credit only to an invoice Fakturoid shows with an empty payments list', function () {
     expect(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'open', 'payments' => []]))->toBeTrue()
-        ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'sent']))->toBeTrue()
+        ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'sent']))->toBeFalse()
+        ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'open', 'payments' => null]))->toBeFalse()
+        ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'open', 'payments' => 'none']))->toBeFalse()
         ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'paid', 'payments' => []]))->toBeFalse()
         ->and(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'open', 'payments' => [['id' => 1, 'amount' => '50.00']]]))->toBeFalse();
 });
