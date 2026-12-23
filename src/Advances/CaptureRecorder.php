@@ -76,9 +76,12 @@ use Illuminate\Support\Facades\DB;
  *   itself, an excess or anything unclear in its review `external_money`, which replaces POSSIBLE_DUPLICATE_PAYMENT)
  *   and the row follows what it decided, read again on every pass. A changed amount is reported again (a corrected
  *   event), a removed payment is withdrawn as reversed (again on later passes while Finance refuses) and a restored one reported again, next to PAYMENT_CHANGED and
- *   PAYMENT_REMOVED, which still park the final invoice. Rows captured before (no `ledger_movement`) keep the path
- *   above and are never reported, and a payment whose capture reference exists is never reported either: the ledger
- *   cannot tell those captures (`fakturoid:<account>:payment:<id>`) from new money.
+ *   PAYMENT_REMOVED, which still park the final invoice. A held row the ledger knows is read there first (find(),
+ *   aFina 0.1.84+): adopted it is captured, declined not captured, and while its review is open a package hold waits.
+ * - **Captures made before the ledger** (no `ledger_movement`, or a capture reference that names the Finance payment)
+ *   are imported once as adopted for that payment (adoptExisting(), aFina 0.1.84+) and then follow the ledger like any
+ *   other. On an older kernel, or while the ledger refuses the import, they keep the path above and are never
+ *   reported: the ledger cannot tell those captures (`fakturoid:<account>:payment:<id>`) from new money.
  */
 final class CaptureRecorder
 {

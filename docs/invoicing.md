@@ -257,9 +257,30 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   Finance refuses is asked again on the next sync and by the hourly check, the row keeping `hold_reason`
   `ledger_withdraw` until then); the package's
   own `PAYMENT_CHANGED` and `PAYMENT_REMOVED` stay, as they hold the final invoice, and a change of the day only is
-  `PAYMENT_CHANGED` alone. Payments recorded before the update keep the path above and are never reported to the
-  ledger, nor is any payment whose `fakturoid/payment` reference already names a Finance payment: the ledger could not
-  tell them from new money. A payment aFina adopted from the Fakturoid account (also one linked to a payment recorded in
+  `PAYMENT_CHANGED` alone. The decision of a person in the ledger's review comes before the package's own holds: a
+  payment that waits there and meets one of them (a cancelled order, say) stays held (`hold_reason` `external_money`)
+  until it is decided, with no second review from the package; counted there, it is `captured` and its Finance payment
+  is named on the row (also one a dismissed review of the package had marked `not_captured` before), and declined it
+  is `not_captured` (aFina 0.1.84 and later). The row's `ledger_kind` is the one of the Finance payment the ledger
+  counted or linked, also when a person counted it (aFina 0.1.84 and later; before, only for a capture the ledger made
+  by itself).
+- **Payments recorded before the ledger.** With aFina 0.1.84 and later, a bank payment the package captured into
+  Finance itself before the ledger (a row without `ledger_movement`, or a `fakturoid/payment` reference that names its
+  Finance payment) is imported into the ledger once, on the next sync of its proforma, as adopted for that Finance
+  payment (event `existing`): nothing is captured a second time and Finance still shows one payment. The import carries
+  the amount Finance captured; when Fakturoid shows another one by then, that is reported right after it as a
+  correction (`EXTERNAL_MONEY_CASH_CHANGED`). From then on its changes and removals are reported and withdrawn as for
+  any adopted payment, and the package's `PAYMENT_CHANGED` and `PAYMENT_REMOVED` still hold the final invoice. A
+  payment removed in Fakturoid since the last sync is imported first and then withdrawn as reversed. When the ledger
+  refuses the import (the Finance payment differs, belongs to another order or is linked to another movement; the
+  receipt names the code in `ledger_import_refused`), the payment keeps the path above and the import is tried again on
+  the next sync. Rows removed before the update (`capture_status` `removed`) are not imported. With an aFina from 0.1.82
+  to 0.1.83 such payments keep the path above and are never reported to the ledger: it could not tell them from new
+  money.
+- **Refund by hand of a linked bank payment.** `fakturoid:refund` also takes a Fakturoid bank payment the ledger linked
+  to a payment recorded in the shop (a cash-desk receipt, say), found through the row's `capture_ref`, with the same
+  limit of what that payment has left to refund.
+- A payment aFina adopted from the Fakturoid account (also one linked to a payment recorded in
   the shop) is never posted back to an invoice there: the delivery's receipt says `payment_skipped: from_connection`.
   Until aFina's migrations have made the ledger's tables, payments are captured as before, `POSSIBLE_DUPLICATE_PAYMENT`
   included. With an older aFina
