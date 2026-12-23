@@ -289,15 +289,14 @@ final class Corrections
     }
 
     /**
-     * CORRECTION_TOTAL_MISMATCH for a credit note whose total is beyond the tolerance, or whose amounts differ from its
-     * reservation and the ledger could not reissue that (LedgerCorrections::TARGET_TAKEN: the reservation is kept).
+     * CORRECTION_TOTAL_MISMATCH for a credit note whose total is beyond the tolerance, or which aFina's ledger refused
+     * to record, whatever the reason: the credit note is issued, nothing retries a refusal, so a person is asked.
      *
      * @return array<string, mixed>
      */
     private function totalReview(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, int $expectedMinor, ?string $ledgerError): array
     {
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
-        $taken = $ledgerError === LedgerCorrections::TARGET_TAKEN;
 
         // A person already closed the review of this very total: resolved, it stands accepted; dismissed, it is final.
         $closed = $this->reviews->lastClosed($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order));
@@ -308,14 +307,14 @@ final class Corrections
             return ['review_dismissed' => $decided->id];
         }
 
-        // Accepting the total did not accept a refusal of the ledger met only later.
-        if ($taken && ($decided?->details['ledger_error'] ?? null) !== $ledgerError) {
+        // Accepting the total, or one refusal of the ledger, does not accept another one met later.
+        if ($ledgerError !== null && ($decided?->details['ledger_error'] ?? null) !== $ledgerError) {
             $decided = null;
         }
 
-        if ($decided === null && ($taken || ($correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance))) {
+        if ($decided === null && ($ledgerError !== null || ($correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance))) {
             $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order),
-                ['correction_id' => $correction->id, 'expected_minor' => -$expectedMinor, 'total_minor' => $correction->totalMinor] + ($taken ? ['ledger_error' => $ledgerError] : []));
+                ['correction_id' => $correction->id, 'expected_minor' => -$expectedMinor, 'total_minor' => $correction->totalMinor] + array_filter(['ledger_error' => $ledgerError]));
 
             return ['review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'review_id' => $item->id];
         }
@@ -364,7 +363,7 @@ final class Corrections
         $receipt = $this->recordInLedger($original, self::operationKey($connection, $order, self::CANCEL), $issued->currency, [], $recorded['document_id'],
             $correction->issuedOn, 'cancel');
 
-        if (($receipt['ledger_error'] ?? null) === LedgerCorrections::TARGET_TAKEN) {
+        if (isset($receipt['ledger_error'])) {
             return $receipt + $this->totalReview($connection, $order, $correction, abs((int) $issued->totalMinor), $receipt['ledger_error']);
         }
 

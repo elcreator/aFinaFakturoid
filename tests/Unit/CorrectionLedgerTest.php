@@ -645,6 +645,23 @@ it('keeps the reservation and asks a person when the next key holds another corr
         ->and(($this->ours)()[1]->status)->toBe(CorrectionRecord::PENDING);
 })->with('reissue');
 
+it('keeps the reservation and asks a person when the ledger refuses the reissued credit note', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    // 25.40 of the invoice is left beside this one: the reserved 21.00 fits, the credit note's 25.41 does not.
+    ($this->reserveAs)(($this->key)('refund-fact-2'), -7901, -1659);
+
+    // The total is the expected one, so only the ledger's refusal raises the review.
+    $receipt = ($this->issue)($ledger, 2541);
+    ($this->issue)($ledger, 2541);
+    $reviews = $this->s['reviews']->open($this->s['connection']->id());
+
+    expect($receipt)->toMatchArray(['ledger_error' => 'exceeds_correctable', 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+        ->and(($this->states)())->toBe([[($this->key)('refund-fact-2'), CorrectionRecord::PENDING, false], [($this->key)(), CorrectionRecord::PENDING, false]])
+        ->and($reviews)->toHaveCount(1)
+        ->and($reviews[0]->details)->toMatchArray(['ledger_error' => 'exceeds_correctable', 'expected_minor' => -2541, 'total_minor' => -2541]);
+})->with('reissue');
+
 it('asks a person about a next key held by another correction also when the total was accepted before, but not after a dismissal', function (bool $dismissed) {
     fakturoidReissueCase($this);
     $review = $this->s['reviews']->find(($this->issue)()['review_id']);
@@ -670,7 +687,7 @@ it('asks a person about a next key held by another correction also when the tota
     expect(($this->issue)($ledger))->not->toHaveKey('review');
 })->with(['accepted' => false, 'dismissed' => true]);
 
-it('asks a person when a cancel correction met again cannot be reissued, and keeps its reservation', function () {
+it('asks a person when a cancel correction met again cannot be reissued, and keeps its reservation', function (string $other, string $error) {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
     $this->fake->advance(3600);
@@ -680,7 +697,8 @@ it('asks a person when a cancel correction met again cannot be reissued, and kee
     $issued = $this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder());
     $invoice = (array) $this->s['client']->get("invoices/{$issued->id}.json")->data;
 
-    foreach ([$key => [-9000, -1890], $key . '/2' => [-100, -21]] as $k => [$base, $vat]) {
+    // Another correction holds 1.21: under the next key, or elsewhere, where the whole credit note no longer fits.
+    foreach ([$key => [-9000, -1890], $key . $other => [-100, -21]] as $k => [$base, $vat]) {
         (new CorrectionLedger())->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, $k, 'CZK', [new CorrectionLine('21', $base, $vat)], reasonCode: 'cancel'));
     }
 
@@ -689,9 +707,12 @@ it('asks a person when a cancel correction met again cannot be reissued, and kee
     $receipt = $this->s['corrections']->recordCancelInLedger($this->s['connection'], fakturoidOrder(), $issued,
         $this->s['orderRefs']->correction($this->s['connection'], fakturoidOrder()), $correction, $invoice);
 
-    expect($receipt)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+    expect($receipt)->toMatchArray(['ledger_error' => $error, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
         ->and(array_map(fn (CorrectionRecord $r) => $r->status, ($this->ours)()))->toBe([CorrectionRecord::PENDING, CorrectionRecord::PENDING]);
-});
+})->with([
+    'the next key is taken' => ['/2', LedgerCorrections::TARGET_TAKEN],
+    'more than is left' => ['/other', 'exceeds_correctable'],
+]);
 
 it('reads the same credit note under the next key as done and keeps the reservation', function (bool $reissues) {
     fakturoidReissueCase($this);
