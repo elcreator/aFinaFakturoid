@@ -192,6 +192,21 @@ it('never reports a payment whose capture reference is there, even when its row 
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_movement' => null]);
 })->skip(fn () => method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina imports captures made before the ledger');
 
+it('does not schedule a withdrawal retry for a removed capture on a kernel that cannot import it', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['ledgerOn']['on'] = true;
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'ledger_movement' => null, 'hold_reason' => null])
+        ->and(($this->movements)())->toBe([])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+})->skip(fn () => method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina imports captures made before the ledger');
+
 it('imports a payment captured before the ledger once as adopted, then withdraws it as reversed when Fakturoid removes it', function () {
     ($this->setUp)([], false);
     ($this->issue)();

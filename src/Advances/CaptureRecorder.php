@@ -371,7 +371,8 @@ final class CaptureRecorder
                 if ($ledger !== null && $row->ledger_movement === null && ($row->capture_status === Advances::CAPTURED
                     || ($row->capture_status === Advances::REMOVED && $row->hold_reason === Advances::WITHDRAW_PENDING))) {
                     $row = $this->import($db, $ledger, $connection, $target, $row, ['id' => $id, 'variable_symbol' => null], $proforma, $receipt);
-                    $unimported = $row->ledger_movement === null;
+                    // Only a kernel that can import retries it: on an older one the retry would never end.
+                    $unimported = $row->ledger_movement === null && method_exists($ledger, 'adoptExisting');
                 }
 
                 // Gone from the proforma Fakturoid answered just now: the ledger keeps it as reversed (an open choice closes).
