@@ -68,7 +68,7 @@ it('offers the order\'s CORRECTION_EXISTS the outcomes of the rest it holds bloc
         ->and($this->actions->decisions($item))->toBe([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE])
         ->and(fn () => $this->actions->resolve($item->id, 'manager:7', 'done'))->toThrow(ReviewException::class, 'stays open')
         ->and(fn () => $this->actions->dismiss($item->id, 'manager:7', 'done'))->toThrow(ReviewException::class, 'stays open');
-});
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('records the rest issued by hand by the external route, applies it to the unpaid invoice and closes the review once', function () {
     ($this->cancel)();
@@ -111,7 +111,7 @@ it('records the rest issued by hand by the external route, applies it to the unp
         ->and($replay->receipt['cancellation']['invoice'])->toMatchArray(['skipped' => 'correction_documented'])
         ->and(($this->items)())->toBe([])
         ->and(($this->ours)())->toHaveCount(2);
-});
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('releases the held rest only with a reason when no correction is due, and keeps it released', function () {
     ($this->cancel)();
@@ -129,7 +129,7 @@ it('releases the held rest only with a reason when no correction is due, and kee
         ->and($replay->receipt['cancellation']['invoice'])->toMatchArray(['skipped' => 'correction_documented'])
         ->and(($this->items)())->toBe([])
         ->and(($this->ours)())->toHaveCount(2);
-});
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('closes the item without a second ledger change when the outcome reached the ledger and the item stayed open', function (string $action) {
     ($this->cancel)();
@@ -159,7 +159,7 @@ it('closes the item without a second ledger change when the outcome reached the 
         ->and($closed->status)->toBe($action === ReviewActions::RECORD_EXTERNAL ? 'resolved' : 'dismissed')
         ->and(($this->items)())->toBe([])
         ->and(array_map(fn (array $r) => [$r[0], $r[1]], $after))->toBe(array_map(fn (array $r) => [$r[0], $r[1]], $before));
-})->with([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE]);
+})->with([ReviewActions::RECORD_EXTERNAL, ReviewActions::NO_CORRECTION_DUE])->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('offers nothing for an order\'s CORRECTION_EXISTS whose details do not name its subject', function () {
     ($this->cancel)();
@@ -169,7 +169,7 @@ it('offers nothing for an order\'s CORRECTION_EXISTS whose details do not name i
 
     expect($this->s['adoptions']->blocked($item))->not->toBeNull()
         ->and($this->s['adoptions']->blocked($other))->toBeNull();
-});
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('applies a credit only to an invoice Fakturoid shows with an empty payments list', function () {
     expect(\Elcreator\aFinaFakturoid\Refunds\Corrections::unpaid(['status' => 'open', 'payments' => []]))->toBeTrue()
@@ -225,7 +225,7 @@ it('records the rest by hand and applies nothing when Fakturoid shows a payment 
     expect($closed->status)->toBe('resolved')
         ->and($closed->details)->not->toHaveKey('settlement_note')
         ->and(($this->rest)())->toMatchObject(['status' => CorrectionRecord::ISSUED, 'settlements' => []]);
-});
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('takes the document id of the rest issued by hand from aFina\'s Reviews tab', function () {
     ($this->cancel)();
@@ -240,4 +240,4 @@ it('takes the document id of the rest issued by hand from aFina\'s Reviews tab',
 
     expect($this->s['reviews']->find($item->id)->status)->toBe('resolved')
         ->and(($this->rest)()->status)->toBe(CorrectionRecord::ISSUED);
-})->skip(!interface_exists(\Elcreator\aFina\Review\ResolvesWithActionInputs::class), 'this aFina takes no action inputs');
+})->skip(!interface_exists(\Elcreator\aFina\Review\ResolvesWithActionInputs::class), 'this aFina takes no action inputs')->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');

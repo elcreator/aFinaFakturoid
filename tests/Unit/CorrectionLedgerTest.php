@@ -314,6 +314,26 @@ it('applies a cancelled order\'s correction of its unpaid invoice to that invoic
         ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED);
 })->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina has no applied settlement (ACC-12s)');
 
+it('issues a cancelled order\'s correction of its unpaid invoice and applies nothing on an aFina whose ledger applies no credit to the original', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
+    $this->fake->advance(3600);
+    $old = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), applies: false);
+    $corrections = new Corrections($this->s['issuer'], $this->s['issueIntents'], $this->s['orderRefs'], $this->s['recorder'], $this->s['queries'],
+        $this->s['registry'], $this->s['runner'], $this->s['reviews'], $this->s['settings'], $this->s['clock'], $old);
+    $cancellations = new \Elcreator\aFinaFakturoid\Refunds\Cancellations($this->s['runner'], $this->s['orderRefs'], $corrections, $this->s['queries'], $this->s['registry'],
+        $this->s['reviews'], $this->s['settings'], $this->s['clock'], $this->s['issueIntents'], $this->s['financePayments']);
+
+    $receipt = $cancellations->order($this->s['connection'], fakturoidOrder(['total' => 12100, 'status' => 9]), $this->s['client'], '2026-12-08');
+    [$record] = ($this->ours)();
+
+    expect($receipt['invoice'])->not->toHaveKey('ledger_applied_id')->not->toHaveKey('ledger_applied_error')
+        ->and($record)->toMatchObject(['status' => CorrectionRecord::ISSUED, 'netMinor' => -12100])
+        ->and($record->settlements)->toBe([])
+        ->and($old->apply($record->id, ($this->original)(), 'CZK', '2026-12-08'))->toBeNull()
+        ->and(($this->ours)()[0]->settlements)->toBe([]);
+});
+
 it('holds the rest of an unpaid invoice a cancelled order leaves after a partial correction, blocked, once', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
     $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
@@ -336,7 +356,7 @@ it('holds the rest of an unpaid invoice a cancelled order leaves after a partial
         ->and($items)->toHaveCount(1)
         ->and($items[0]->subjectKey)->toBe('order:' . FAKTUROID_TEST_SOURCE . ':1001')
         ->and(($this->position)()->duties(CorrectionDuty::ISSUE))->toHaveCount(1);
-});
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina holds no rest: its ledger applies no credit (ACC-12s, 0.1.84)');
 
 it('holds nothing for the rest of a cancelled order\'s invoice on an aFina without the ledger, and raises the review as before', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
