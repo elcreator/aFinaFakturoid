@@ -1160,6 +1160,26 @@ it('caps a refund by hand of a bank and gateway order at what the bank payments 
         ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('remedy_refund_exceeds_bank'))->toBeTrue();
 });
 
+// ACC-07fk-c: the ledger linked a Fakturoid bank payment to a receipt a person recorded in the shop (a cash desk).
+it('refunds by hand a bank payment the ledger linked to a cash-desk receipt, up to what the receipt has left', function (string $status, int $code) {
+    ($this->paid)();
+    $desk = '0192a4f0-7c1e-7d3a-9b1e-00000000desk';
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(12100, $desk, 'cash_desk', 'CZK', '1001', 2100)];
+    DB::table('fakturoid_advances')->insert(['connection_id' => $this->s['connection']->id(), 'environment' => $this->s['connection']->environment(),
+        'commerce_source' => FAKTUROID_TEST_SOURCE, 'order_local_id' => '1001', 'proforma_id' => 9001, 'payment_id' => 7001, 'amount_minor' => 12100, 'currency' => 'CZK',
+        'received_on' => '2026-12-07', 'due_on' => '2026-12-22', 'status' => 'not_required', 'origin' => 'bank', 'capture_status' => $status, 'capture_ref' => $desk,
+        'ledger_movement' => '0192a4f0-7c1e-7d3a-9b1e-0000000000aa', 'created_at' => '2026-12-08 10:00:00', 'updated_at' => '2026-12-08 10:00:00']);
+    $input = fn (string $amount) => ['order' => '1001', '--amount' => $amount, '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank'];
+
+    [$over, $overOut] = ($this->command)($input('100.01'));
+    [$refunded, $out] = ($this->command)($input('30.00'));
+
+    expect($over)->toBe(1)
+        ->and($overOut)->toContain($status === 'captured' ? \Elcreator\aFinaFakturoid\Exceptions\OrderRefused::REFUND_EXCEEDS_BANK : \Elcreator\aFinaFakturoid\Exceptions\OrderRefused::REFUND_NOT_BANK)
+        ->and($refunded)->toBe($code)
+        ->and(($this->corrections)())->toHaveCount($code === 0 ? 1 : 0);
+})->with(['captured through the ledger' => ['captured', 0], 'still held' => ['held', 1]]);
+
 it('takes two refunds by hand of the same amount and day with different --ref as two, and the same --ref again as a repeat', function () {
     ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']]);
     ($this->bankPaid)();
