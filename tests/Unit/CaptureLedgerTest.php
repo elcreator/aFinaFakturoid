@@ -219,6 +219,23 @@ it('imports a payment captured before the ledger once as adopted, then withdraws
         ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
 })->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
 
+it('imports a payment captured before the ledger and removed since the last sync first, then withdraws it as reversed', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['ledgerOn']['on'] = true;
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    [$movement] = ($this->movements)();
+
+    expect([$movement->state, $movement->code])->toBe(['reversed', ExternalMoneyLedger::CASH_REVERSED])
+        ->and(($this->events)())->toBe(['existing', 'reversed'])
+        ->and(DB::table('afina_payments')->count())->toBe(1)
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'ledger_movement' => $movement->uuid, 'hold_reason' => null])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
+
 it('imports a changed payment captured before the ledger with what Finance captured and reports the new amount after it, once', function () {
     ($this->setUp)([], false);
     ($this->issue)();
@@ -369,6 +386,28 @@ it('says captured for a row a dismissed package hold marked not captured while a
         ->and(($this->captures)())->toHaveCount(1);
 })->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
 
+it('closes a package hold left open from before while the payment waits in the ledger\'s review, and declines it there', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [5]]]);
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    // As a pass before ACC-07fk-c left it: the cancelled order's own review raised next to the ledger's.
+    $item = $this->s['reviews']->raise($this->s['connection']->id(), $this->s['connection']->environment(), CaptureRecorder::PAYMENT_NOT_CAPTURED,
+        'fakturoid_payment:' . $paymentId, ['reason' => 'order_refused']);
+    DB::table('fakturoid_advances')->update(['hold_reason' => 'order_refused', 'hold_review_id' => $item->id, 'held_fingerprint' => 'before']);
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 5]));
+    ($this->sync)();
+    $waiting = ($this->rows)()[0];
+    ($this->decide)(ExternalMoneyLedger::DECLINE);
+    ($this->sync)();
+
+    expect($this->s['reviews']->find($item->id)?->status)->toBe('resolved')
+        ->and($waiting)->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'external_money', 'hold_review_id' => null, 'held_fingerprint' => null])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'not_captured', 'hold_review_id' => null])
+        ->and(($this->reviews)(CaptureRecorder::PAYMENT_NOT_CAPTURED))->toBe([]);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
+
 it('keeps the holds only the package knows ahead of the ledger: nothing is reported for a cancelled order', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [5]]]);
     ($this->issue)();
@@ -476,6 +515,28 @@ it('links a bank payment to the receipt a person recorded in the shop with its v
         ->and(($this->rows)()[0]->ledger_kind)->toBe($same && property_exists(\Elcreator\aFina\Finance\External\AdoptionResult::class, 'ledgerKind') ? 'final' : null)
         ->and($this->s['origins']->mayExport($this->s['connection']->id(), $desk))->toBe(!$same);
 })->with(['the same symbol' => true, 'another reference' => false]);
+
+it('refunds by hand a bank payment the ledger linked to a cash-desk receipt', function () {
+    ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']]);
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $desk = (string) DB::table('afina_payments')->where('provider', 'cash_desk')->value('uuid');
+    $this->s['ledger']->recognise(fn (string $uuid): ?string => $uuid === $desk ? $this->symbol : null);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['financeHolder']['finance'] = [];
+    [$code, $out] = fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), ['order' => '1001', '--amount' => '24.20', '--refunded-on' => '2026-12-08',
+        '--reason' => 'sent back by bank'], $this->s['reader'], $this->s['connections'], $this->s['orderRefs'], $this->s['clients'], $this->s['refunds'], $this->s['reviews'],
+        $this->s['settings']);
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $desk])
+        ->and($out)->not->toContain(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::REFUND_NOT_BANK)
+        ->and($out)->not->toContain(\Elcreator\aFinaFakturoid\Exceptions\OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and(DB::table('fakturoid_refunds')->count())->toBe(1)
+        ->and($code)->toBe(0)
+        ->and(array_column(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'correction'), 'total'))->toBe([-24.2])
+        ->and(($this->reviews)(ReviewRequired::REFUND_NOT_IN_SHOP))->toHaveCount(1);
+});
 
 it('keeps an adopted movement as it is when the payment\'s variable symbol changes in Fakturoid', function () {
     ($this->issue)();

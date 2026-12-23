@@ -77,7 +77,8 @@ use Illuminate\Support\Facades\DB;
  *   and the row follows what it decided, read again on every pass. A changed amount is reported again (a corrected
  *   event), a removed payment is withdrawn as reversed (again on later passes while Finance refuses) and a restored one reported again, next to PAYMENT_CHANGED and
  *   PAYMENT_REMOVED, which still park the final invoice. A held row the ledger knows is read there first (find(),
- *   aFina 0.1.84+): adopted it is captured, declined not captured, and while its review is open a package hold waits.
+ *   aFina 0.1.84+): adopted it is captured, declined not captured, and while its review is open a package hold waits
+ *   (its open review closes); a dismissed package hold then decides nothing, as the ledger's review does.
  * - **Captures made before the ledger** (no `ledger_movement`, or a capture reference that names the Finance payment)
  *   are imported once as adopted for that payment (adoptExisting(), aFina 0.1.84+) and then follow the ledger like any
  *   other. On an older kernel, or while the ledger refuses the import, they keep the path above and are never
@@ -313,7 +314,9 @@ final class CaptureRecorder
                 // The ledger's review is open: a hold of the package (a cancelled order, say) waits for its decision
                 // instead of asking a second question; the next pass reads that decision.
                 if ($decided === Advances::HELD && $blocker !== null) {
-                    $this->advances->update($db, (int) $row->id, $common + ['hold_reason' => 'external_money'] + $this->money($connection, $payment, $currency));
+                    $this->handOver($row, $closes);
+                    $this->advances->update($db, (int) $row->id, $common + ['hold_reason' => 'external_money', 'hold_review_id' => null, 'held_fingerprint' => null]
+                        + $this->money($connection, $payment, $currency));
                     $receipt['held'][] = $payment['id'];
 
                     continue;
@@ -673,10 +676,8 @@ final class CaptureRecorder
             return 'finance_refused';
         }
 
-        // An earlier hold's review has nothing left to ask: the ledger decides from now on.
-        if ($row !== null && $row->hold_review_id !== null && $row->hold_reason !== 'proforma_held'
-            && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
-            $closes[(int) $row->hold_review_id] = 'The payment is decided in aFina\'s review of external money now.';
+        if ($row !== null) {
+            $this->handOver($row, $closes);
         }
 
         if ($result->status !== AdoptionResult::UNCHANGED) {
@@ -788,13 +789,11 @@ final class CaptureRecorder
         }
 
         if ($state->state === ExternalMoneyLedger::ADOPTED && $state->paymentId !== null) {
-            if ($row->hold_review_id !== null && $row->hold_reason !== 'proforma_held' && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
-                $closes[(int) $row->hold_review_id] = 'The payment is decided in aFina\'s review of external money now.';
-            }
-
+            $this->handOver($row, $closes);
+            // The amount the ledger last saw: a later one is reported right after (report()), and PAYMENT_CHANGED compares with it.
             $this->advances->update($db, (int) $row->id, $common + ['capture_status' => Advances::CAPTURED, 'capture_ref' => $state->paymentId,
                 'ledger_kind' => $row->ledger_kind ?? $state->ledgerKind, 'hold_reason' => null, 'hold_review_id' => null, 'held_fingerprint' => null]
-                + $this->money($connection, $payment, $currency));
+                + ['amount_minor' => $state->money->amount_minor] + $this->money($connection, $payment, $currency));
             $this->references->attach(new ReferenceBinding(self::captureQuery($connection, $target, $payment['id']), (string) $payment['id'],
                 ['finance_payment_id' => $state->paymentId, 'proforma_id' => $target->invoiceId, 'evidence' => 'fakturoid_payment', 'ledger_movement' => $state->movementId]));
 
@@ -803,13 +802,23 @@ final class CaptureRecorder
 
         if (in_array($state->state, [ExternalMoneyLedger::DECLINED, ExternalMoneyLedger::OWN_EXPORT], true)) {
             if ($row->capture_status !== Advances::NOT_CAPTURED) {
-                $this->advances->update($db, (int) $row->id, $common + ['capture_status' => Advances::NOT_CAPTURED, 'hold_reason' => null]);
+                $this->handOver($row, $closes);
+                $this->advances->update($db, (int) $row->id, $common + ['capture_status' => Advances::NOT_CAPTURED, 'hold_reason' => null, 'hold_review_id' => null,
+                    'held_fingerprint' => null]);
             }
 
             return Advances::NOT_CAPTURED;
         }
 
         return $state->state === ExternalMoneyLedger::REVIEW && $state->inReview() ? Advances::HELD : null;
+    }
+
+    /** An open review of an earlier package hold has nothing left to ask: the ledger decides from now on. */
+    private function handOver(object $row, array &$closes): void
+    {
+        if ($row->hold_review_id !== null && $row->hold_reason !== 'proforma_held' && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
+            $closes[(int) $row->hold_review_id] = 'The payment is decided in aFina\'s review of external money now.';
+        }
     }
 
     /** The ledger kind of the Finance payment a result names (aFina 0.1.84+), also of one it linked to; null when unknown. */

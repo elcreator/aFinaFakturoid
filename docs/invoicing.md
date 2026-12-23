@@ -259,9 +259,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   own `PAYMENT_CHANGED` and `PAYMENT_REMOVED` stay, as they hold the final invoice, and a change of the day only is
   `PAYMENT_CHANGED` alone. The decision of a person in the ledger's review comes before the package's own holds: a
   payment that waits there and meets one of them (a cancelled order, say) stays held (`hold_reason` `external_money`)
-  until it is decided, with no second review from the package; counted there, it is `captured` and its Finance payment
-  is named on the row (also one a dismissed review of the package had marked `not_captured` before), and declined it
-  is `not_captured` (aFina 0.1.84 and later). The row's `ledger_kind` is the one of the Finance payment the ledger
+  until it is decided, with no second review from the package (one still open from before is closed); counted there,
+  it is `captured` and its Finance payment is named on the row, and declined it is `not_captured` (aFina 0.1.84 and
+  later). For such a payment a dismissed review of the package decides nothing, unlike the rule above: one it had
+  marked `not_captured` before is `held` again while the ledger's review is open, or `captured` once counted there. The row's `ledger_kind` is the one of the Finance payment the ledger
   counted or linked, also when a person counted it (aFina 0.1.84 and later; before, only for a capture the ledger made
   by itself).
 - **Payments recorded before the ledger.** With aFina 0.1.84 and later, a bank payment the package captured into
