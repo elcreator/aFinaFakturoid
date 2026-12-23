@@ -316,7 +316,7 @@ final class CaptureRecorder
                 if ($decided === Advances::HELD && $blocker !== null) {
                     $this->handOver($row, $closes);
                     $this->advances->update($db, (int) $row->id, $common + ['hold_reason' => 'external_money', 'hold_review_id' => null, 'held_fingerprint' => null]
-                        + $this->money($connection, $payment, $currency));
+                        + $this->money($connection, $payment, $currency, $row));
                     $receipt['held'][] = $payment['id'];
 
                     continue;
@@ -693,7 +693,7 @@ final class CaptureRecorder
         $declined = in_array($result->state, [ExternalMoneyLedger::DECLINED, ExternalMoneyLedger::OWN_EXPORT], true);
         $values = $common + ['origin' => Advances::BANK, 'ledger_movement' => $result->movementId, 'hold_review_id' => null, 'held_fingerprint' => null,
             'capture_status' => $adopted ? Advances::CAPTURED : ($declined ? Advances::NOT_CAPTURED : Advances::HELD),
-            'hold_reason' => $adopted || $declined ? null : 'external_money'] + $this->money($connection, $payment, $currency);
+            'hold_reason' => $adopted || $declined ? null : 'external_money'] + $this->money($connection, $payment, $currency, $row);
 
         if ($adopted) {
             // The Finance payment's kind as the ledger tells it (aFina 0.1.84+): also of one a person adopted or one the
@@ -798,7 +798,7 @@ final class CaptureRecorder
             // The amount the ledger last saw: a later one is reported right after (report()), and PAYMENT_CHANGED compares with it.
             $this->advances->update($db, (int) $row->id, $common + ['capture_status' => Advances::CAPTURED, 'capture_ref' => $state->paymentId,
                 'ledger_kind' => $row->ledger_kind ?? $state->ledgerKind, 'hold_reason' => null, 'hold_review_id' => null, 'held_fingerprint' => null]
-                + ['amount_minor' => $state->money->amount_minor] + $this->money($connection, $payment, $currency));
+                + ['amount_minor' => $state->money->amount_minor] + $this->money($connection, $payment, $currency, $row));
             $this->references->attach(new ReferenceBinding(self::captureQuery($connection, $target, $payment['id']), (string) $payment['id'],
                 ['finance_payment_id' => $state->paymentId, 'proforma_id' => $target->invoiceId, 'evidence' => 'fakturoid_payment', 'ledger_movement' => $state->movementId]));
 
@@ -961,14 +961,21 @@ final class CaptureRecorder
     }
 
     /** The row's copy of the payment and the deadline derived from it, as last seen in Fakturoid. */
-    private function money(Connection $connection, array $payment, string $currency): array
+    private function money(Connection $connection, array $payment, string $currency, ?object $row = null): array
     {
-        return [
+        $money = [
             'amount_minor' => (int) $payment['amount_minor'],
             'currency' => substr($currency, 0, 3),
             'received_on' => $payment['paid_on'],
             'due_on' => $payment['paid_on'] === null ? null : Advances::dueOn($connection, $this->settings, $payment['paid_on']),
         ];
+
+        // The ledger keeps the day it first saw: a later day is PAYMENT_CHANGED once the row counts, not before.
+        if ($row !== null && $row->ledger_movement !== null && $row->received_on !== null) {
+            unset($money['received_on'], $money['due_on']);
+        }
+
+        return $money;
     }
 
     /** @return array{own: list<int>, foreign: list<int>} */

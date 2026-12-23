@@ -602,3 +602,23 @@ it('asks for the import again after the pass that saw the removal when the ledge
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null, 'ledger_movement' => $movement->uuid])
         ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
 })->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
+
+it('raises PAYMENT_CHANGED for a day Fakturoid changed while the ledger\'s review was open, once a person adopted the payment', function (bool $syncedBeforeDecision) {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-08']);
+
+    if ($syncedBeforeDecision) {
+        ($this->sync)();
+    }
+
+    ($this->decide)(ExternalMoneyLedger::ADOPT);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured'])
+        ->and(substr((string) ($this->rows)()[0]->received_on, 0, 10))->toBe('2026-12-07')
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1);
+})->with([[false], [true]])->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
