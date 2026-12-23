@@ -379,3 +379,22 @@ it('takes a correction another request reissued meanwhile as recorded', function
     expect($this->s['adoptions']->adopt($item, $stale, $document, 'manager:8', 'issued by hand', false)->status)->toBe('resolved')
         ->and(($this->ours)())->toHaveCount(3);
 });
+
+it('reissues a correction held under a next key under the one after it, counted from the refund\'s own key', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $held = ($this->ours)()[1];
+    $ledger = new \Elcreator\aFina\Documents\Corrections\CorrectionLedger();
+    $ledger->abandon($held->id, LedgerCorrections::ISSUER_REFUSED);
+    $again = $ledger->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, $held->key . '/2', 'CZK',
+        [new \Elcreator\aFina\Documents\Corrections\CorrectionLine('21', -2000, -420)], reasonCode: 'refund'));
+    $ledger->block($again->id, LedgerCorrections::SECOND_UNSUPPORTED);
+
+    expect(($this->record)($item->id, (string) ($this->byHand)('24.21'))->status)->toBe('resolved')
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->key, $r->status], array_slice(($this->ours)(), 1)))->toBe([
+            [$held->key, CorrectionRecord::ABANDONED],
+            [$held->key . '/2', CorrectionRecord::ABANDONED],
+            [$held->key . '/3', CorrectionRecord::ISSUED],
+        ]);
+});
