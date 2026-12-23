@@ -11,6 +11,7 @@ use Elcreator\aFinaFakturoid\Proforma\AdvanceScenario;
 use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -168,6 +169,29 @@ final class Advances
         return $this->db()->table(self::TABLE)->where(static fn ($q) => $q->where('capture_status', self::HELD)
             ->orWhere(static fn ($q) => $q->where('capture_status', self::REMOVED)->where('hold_reason', self::WITHDRAW_PENDING)))
             ->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    /**
+     * Captured bank payments removed in Fakturoid whose removal aFina's ledger was never told of nor is due to be
+     * (WITHDRAW_PENDING): removed before the import existed. Without what the import needs, a row is left out.
+     *
+     * @return list<object>
+     */
+    public function removedUnimported(int $afterId, int $limit): array
+    {
+        return self::whereRemovedUnimported($this->db()->table(self::TABLE))->where('id', '>', $afterId)->orderBy('id')->limit($limit)->get()->all();
+    }
+
+    /** The payment's row while it is one of removedUnimported(), read in the caller's transaction. */
+    public function findRemovedUnimported(string $connectionId, int $paymentId, ConnectionInterface $db): ?object
+    {
+        return self::whereRemovedUnimported($db->table(self::TABLE))->where('connection_id', $connectionId)->where('payment_id', $paymentId)->first();
+    }
+
+    private static function whereRemovedUnimported(Builder $query): Builder
+    {
+        return $query->where('origin', self::BANK)->where('capture_status', self::REMOVED)->whereNull('ledger_movement')->whereNull('hold_reason')
+            ->whereNotNull('capture_ref')->where('capture_ref', '!=', '')->whereNotNull('received_on')->where('amount_minor', '>', 0);
     }
 
     /** The last day for the payment's tax document under the rule of the account's country; null when there is none. */

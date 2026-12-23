@@ -5,6 +5,7 @@
 namespace Elcreator\aFinaFakturoid\Console;
 
 use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
+use Elcreator\aFinaFakturoid\Advances\RemovedImports;
 use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Illuminate\Console\Command;
@@ -13,7 +14,8 @@ use Illuminate\Console\Command;
  * The hourly pass over advances (spec §11.5): deadline alerts of tax documents, tax documents and held captures
  * tried again (AdvanceDeadlines). With `--issue-late`, the operator's action on one overdue tax document instead: it
  * is issued once although its deadline has passed (LB-CZ-VAT-28-8, LB-SK-VAT-73-1B). The same pass alerts on refunds
- * whose correction is due (RefundDeadlines).
+ * whose correction is due (RefundDeadlines), then hands payments removed before aFina's ledger could import them to it
+ * (RemovedImports).
  */
 class AdvancesCommand extends Command
 {
@@ -26,7 +28,7 @@ class AdvancesCommand extends Command
 
     protected $description = 'Check the tax document deadlines of Fakturoid proforma payments and retry what waits.';
 
-    public function handle(AdvanceDeadlines $deadlines, RefundDeadlines $refunds): int
+    public function handle(AdvanceDeadlines $deadlines, RefundDeadlines $refunds, ?RemovedImports $removed = null): int
     {
         if ($this->option('unlinked-refunds')) {
             foreach ($refunds->unlinked() as $row) {
@@ -75,6 +77,12 @@ class AdvancesCommand extends Command
         if ($payment === '') {
             $this->line(Lang::get('console_advances_done', $deadlines->run()));
             $this->line(Lang::get('console_refunds_done', $refunds->run()));
+            // Last: a failure of it must not keep the alerts above from running.
+            $imported = $removed?->run() ?? [];
+
+            if (array_filter($imported) !== []) {
+                $this->line(Lang::get('console_advances_removed', $imported));
+            }
 
             return self::SUCCESS;
         }

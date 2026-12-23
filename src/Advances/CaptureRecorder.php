@@ -82,7 +82,8 @@ use Illuminate\Support\Facades\DB;
  * - **Captures made before the ledger** (no `ledger_movement`, or a capture reference that names the Finance payment)
  *   are imported once as adopted for that payment (adoptExisting(), aFina 0.1.84+) and then follow the ledger like any
  *   other. On an older kernel, or while the ledger refuses the import, they keep the path above and are never
- *   reported: the ledger cannot tell those captures (`fakturoid:<account>:payment:<id>`) from new money.
+ *   reported: the ledger cannot tell those captures (`fakturoid:<account>:payment:<id>`) from new money. One removed
+ *   before that import existed is imported and withdrawn by importRemoved(), unless a person settled its removal.
  */
 final class CaptureRecorder
 {
@@ -91,6 +92,11 @@ final class CaptureRecorder
 
     public const PAYMENT_NOT_CAPTURED = 'PAYMENT_NOT_CAPTURED';
     public const FINANCE_MISSING = 'FINANCE_MISSING';
+
+    /** importRemoved(): the ledger took the payment as adopted and as reversed after it. */
+    public const WITHDRAWN = 'withdrawn';
+    /** importRemoved(): the ledger refused one of the two; nothing was written. */
+    public const REFUSED = 'refused';
 
     private const ACCEPTED = 'accepted';
 
@@ -417,6 +423,67 @@ final class CaptureRecorder
 
             return array_filter($receipt, static fn ($v) => $v !== []);
         });
+    }
+
+    /** Whether aFina's ledger is here and can import a capture made before it (aFina 0.1.84+). */
+    public function importsExisting(): bool
+    {
+        $ledger = $this->ledger === null ? null : ($this->ledger)();
+
+        return $ledger instanceof ExternalMoneyLedger && method_exists($ledger, 'adoptExisting');
+    }
+
+    /**
+     * A bank payment captured and removed in Fakturoid before its import existed: imported as adopted for its own
+     * capture and withdrawn as reversed in one transaction, so aFina's review asks a person about the money Finance
+     * still holds. Nothing is refunded and PAYMENT_REMOVED is not raised again. A payment whose PAYMENT_REMOVED a person
+     * closed is settled and left alone. The removal is the one Fakturoid showed when the row was marked; it is asked
+     * nothing here.
+     *
+     * @return string|null WITHDRAWN, REFUSED, or null when there is nothing to do
+     */
+    public function importRemoved(Connection $connection, int $paymentId): ?string
+    {
+        if (!$this->importsExisting()) {
+            return null;
+        }
+
+        $ledger = ($this->ledger)();
+
+        try {
+            return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $paymentId, $ledger): ?string {
+                $proformaId = $this->advances->find($connection->id(), $paymentId, $db)?->proforma_id;
+
+                if ($proformaId === null) {
+                    return null;
+                }
+
+                Locks::hold($db, DocumentSync::LOCK . $connection->id() . ':' . $proformaId);
+                $row = $this->advances->findRemovedUnimported($connection->id(), $paymentId, $db);
+                $subject = 'fakturoid_payment:' . $paymentId;
+
+                if ($row === null || ($this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_REMOVED, $subject) === null
+                    && $this->reviews->exists($connection->id(), ReviewRequired::PAYMENT_REMOVED, $subject))) {
+                    return null;
+                }
+
+                $target = new InboundTarget($connection->id(), $connection->environment(), (int) $row->proforma_id, OrderReferences::ROLE_PROFORMA,
+                    (string) $row->commerce_source, (string) $row->order_local_id, null, null);
+                $receipt = [];
+                $row = $this->import($db, $ledger, $connection, $target, $row, ['id' => $paymentId, 'variable_symbol' => null], ['total' => null, 'label' => ''], $receipt);
+
+                if ($row->ledger_movement === null) {
+                    return self::REFUSED;
+                }
+
+                $this->reverse($ledger, $connection, $paymentId);
+
+                return self::WITHDRAWN;
+            });
+        } catch (FinanceException) {
+            // The withdrawal was refused: the import is rolled back with it, and both are tried again.
+            return self::REFUSED;
+        }
     }
 
     /** @return array{source: string, entity_type: string, entity_id: string} */
@@ -866,12 +933,18 @@ final class CaptureRecorder
         }
     }
 
+    /** @throws FinanceException when Finance refused it */
+    private function reverse(ExternalMoneyLedger $ledger, Connection $connection, int $paymentId): AdoptionResult
+    {
+        return $ledger->withdraw($connection->environment(), $connection->id(), $connection->accountKey(), ExternalMovement::PAYMENT, (string) $paymentId, '',
+            ExternalMoneyLedger::REVERSED, 'fakturoid_payment_removed');
+    }
+
     /** False when Finance refused the withdrawal. */
     private function withdraw(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, int $paymentId, array &$receipt): bool
     {
         try {
-            $result = $db->transaction(fn () => $ledger->withdraw($connection->environment(), $connection->id(), $connection->accountKey(), ExternalMovement::PAYMENT,
-                (string) $paymentId, '', ExternalMoneyLedger::REVERSED, 'fakturoid_payment_removed'));
+            $result = $db->transaction(fn () => $this->reverse($ledger, $connection, $paymentId));
         } catch (FinanceException) {
             $receipt['ledger_refused'][] = $paymentId;
 
