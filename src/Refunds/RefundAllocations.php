@@ -106,7 +106,7 @@ final class RefundAllocations
      */
     public function recheck(Connection $connection, OrderSnapshot $order, object $row, array $invoice): ?array
     {
-        $stored = ($row->decision ?? null) === RefundLog::ALLOCATED && is_string($row->allocation ?? null) ? json_decode($row->allocation, true) : null;
+        $stored = is_string($row->allocation ?? null) ? json_decode($row->allocation, true) : null;
 
         if (!is_array($stored) || !is_array($stored['amounts'] ?? null)) {
             return null;
@@ -173,7 +173,7 @@ final class RefundAllocations
         return $this->log->transaction(function ($db) use ($row, $item, $stored, $actor, $reason, $requireReason): ReviewItem {
             // Still under this item: a concurrent close or a second confirmation changed nothing yet.
             $marked = $db->table(RefundLog::TABLE)->where('id', $row->id)->where('status', RefundLog::REVIEW)->where('review_id', $item->id)
-                ->update(['status' => RefundLog::PENDING, 'decision' => RefundLog::ALLOCATED, 'allocation' => $stored, 'updated_at' => Carbon::now()]);
+                ->update(['status' => RefundLog::PENDING, 'allocation' => $stored, 'updated_at' => Carbon::now()]);
 
             if ($marked !== 1) {
                 throw new ReviewException(Lang::get('review_not_open', ['id' => $item->id]));

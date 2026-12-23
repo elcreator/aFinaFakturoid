@@ -440,6 +440,7 @@ return [
     'review_adopt_own' => 'Fakturoid document :id is the correction the package issued for an earlier refund of this invoice, not one for this refund; nothing was recorded.',
     'review_adopt_amount' => 'Fakturoid document :id comes to :amount :currency, but :reserved :currency is held for this refund; nothing was recorded. Issue a correction for this refund\'s amount, or choose "No correction is due" with a reason.',
     'review_adopt_unmatched' => 'Correction recorded; its refund is not matched yet: :reason. The open settlement stays in aFina\'s Obligations.',
+    'review_adopt_not_applied' => 'Correction recorded; aFina did not apply it to the unpaid invoice: :reason. The open settlement stays in aFina\'s Obligations.',
     'review_adopt_refused' => 'aFina refuses to record the correction (:reason), for example because the document already stands for another correction; nothing was closed.',
     'review_outcome_recorded' => 'aFina\'s ledger already holds the outcome of review item :id (:action): give that action again to close the item.',
     'console_reviews_show_none' => 'Review item :id is not an open split of a refund.',

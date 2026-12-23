@@ -157,6 +157,31 @@ describe('through the refund\'s delivery', function () {
             [ReviewActions::INPUT_ALLOCATION => $split, ReviewActions::INPUT_CONFIRMATION => $code], false);
     });
 
+    it('keeps a refund resolved as both real when it is split, and clears only the split when it is asked again', function () {
+        ($this->refund)();
+        $item = ($this->item)();
+        // A legacy multi-order refund a person resolved as "both are real" before its split was asked.
+        DB::table(RefundLog::TABLE)->update(['decision' => RefundLog::BOTH_REAL]);
+        ($this->confirm)($item->id, '2=112.00; 3=60.50', ($this->propose)($item->id, '2=112.00; 3=60.50'));
+        $split = DB::table(RefundLog::TABLE)->first();
+        // Someone else credits half of the 12 % line meanwhile: the split is asked again.
+        (new CorrectionLedger())->reserve(new Correction(($this->original)(), 'manager', 'by-hand-1', 'CZK',
+            [new CorrectionLine('12', -5000, -600, lineKey: ($this->lineKey)(2), originalBaseMinor: 10000, originalVatMinor: 1200)]));
+        ($this->refund)();
+        $asked = DB::table(RefundLog::TABLE)->first();
+        $changed = ($this->item)(ReviewRequired::REFUND_ALLOCATION_CHANGED);
+        ($this->confirm)($changed->id, '2=56.00; 3=116.50', ($this->propose)($changed->id, '2=56.00; 3=116.50'));
+        $outcome = ($this->refund)();
+        $corrected = DB::table(RefundLog::TABLE)->first();
+
+        expect([$split->decision, $split->status])->toBe([RefundLog::BOTH_REAL, RefundLog::PENDING])
+            ->and(json_decode($split->allocation, true)['amounts'])->toBe([2 => 11200, 3 => 6050])
+            ->and([$asked->decision, $asked->allocation])->toBe([RefundLog::BOTH_REAL, null])
+            ->and($outcome->receipt)->toHaveKey('correction_id')
+            ->and([$corrected->decision, $corrected->status])->toBe([RefundLog::BOTH_REAL, RefundLog::CORRECTED])
+            ->and(json_decode($corrected->allocation, true)['amounts'])->toBe([2 => 5600, 3 => 11650]);
+    });
+
     it('parks the refund on a split review that shows the lines, and corrects what the person confirmed, once', function () {
         $parked = ($this->refund)();
         $item = ($this->item)();
@@ -178,7 +203,7 @@ describe('through the refund\'s delivery', function () {
         $row = DB::table(RefundLog::TABLE)->first();
 
         expect($closed->status)->toBe('resolved')
-            ->and($row)->toMatchObject(['decision' => RefundLog::ALLOCATED, 'status' => RefundLog::PENDING])
+            ->and($row)->toMatchObject(['decision' => null, 'status' => RefundLog::PENDING])
             ->and(json_decode($row->allocation, true))->toMatchArray(['amounts' => [2 => 11200, 3 => 6050], 'code' => $code, 'by' => 'manager:7'])
             // Confirmed twice: the item is closed and nothing changes.
             ->and(fn () => ($this->confirm)($item->id, '2=112.00; 3=60.50', $code))->toThrow(ReviewException::class);
@@ -219,6 +244,7 @@ describe('through the refund\'s delivery', function () {
             ->and($changed)->not->toBeNull()
             ->and($changed->details['lines'][1])->toBe('2. Book, 1 × at 12 %: 112.00, left 56.00')
             ->and(DB::table(RefundLog::TABLE)->value('decision'))->toBeNull()
+            ->and(DB::table(RefundLog::TABLE)->value('allocation'))->toBeNull()
             ->and($this->actions->decisions($changed))->toBe([ReviewActions::ALLOCATE, ReviewActions::BY_HAND])
             ->and(($this->propose)($changed->id, '2=112.00; 3=60.50'))->toContain('less left');
     });
@@ -304,7 +330,7 @@ describe('through the refund\'s delivery', function () {
         $source->resolveWithInputs((string) $item->id, ReviewActions::ALLOCATE, 'manager:7', '', ['allocation' => '1=121.00; 3=51.50', 'confirmation' => $code]);
 
         expect($this->s['reviews']->find($item->id)->isOpen())->toBeFalse()
-            ->and(DB::table(RefundLog::TABLE)->value('decision'))->toBe(RefundLog::ALLOCATED);
+            ->and(DB::table(RefundLog::TABLE)->value('allocation'))->not->toBeNull();
     });
 
     it('shows the case and takes the split in fakturoid:reviews', function () {

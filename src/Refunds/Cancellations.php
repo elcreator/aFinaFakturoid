@@ -56,7 +56,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   - a paid invoice: nothing (the refund decides); a partly paid one or a final invoice that settles advances:
  *     CANCEL_WITH_PAYMENTS;
  *   - an unpaid invoice corrected already: done when the correction is the cancel's or takes back the whole invoice;
- *     a partial refund's correction is CORRECTION_EXISTS (one correction per invoice: a person corrects the rest);
+ *     a partial refund's correction is CORRECTION_EXISTS (one correction per invoice: a person corrects the rest), and
+ *     aFina's ledger holds the rest blocked (Corrections::holdCancelRest()) until its outcome is documented;
  *   - an unpaid document of an order with a Finance payment: money captured (also in part) is CANCEL_WITH_PAYMENTS; one
  *     only pending or unknown, such as an abandoned checkout, is waited for (AWAITING_PAYMENT_OUTCOME), and once the
  *     wait is over without an outcome a person decides (CANCEL_PAYMENT_UNSETTLED).
@@ -323,12 +324,19 @@ final class Cancellations
         // Corrected already: its record (K44, PDF) is finished first, in case it stopped between the reference and the record.
         if (($correction = $this->references->correction($connection, $order)) !== null) {
             $recorded = $this->corrections->record($connection, $order, $correction, $client);
-            $recorded += $this->corrections->recordCancelInLedger($connection, $order, $issued, $correction, $recorded);
+            $recorded += $this->corrections->recordCancelInLedger($connection, $order, $issued, $correction, $recorded, $invoice);
 
-            // A partial refund's correction leaves the rest of an unpaid invoice due, and the invoice takes no second one.
+            // A partial refund's correction leaves the rest of an unpaid invoice due, and the invoice takes no second one:
+            // aFina's ledger holds the rest blocked, until a person documents its outcome (CorrectionAdoptions).
             if (!$paid && !$this->correctsAll($connection, $order, $issued, $invoice, $correction)) {
+                if ($this->corrections->holdCancelRest($connection, $order, $issued)) {
+                    return ['skipped' => 'correction_documented', 'invoice_id' => $issued->id] + $recorded;
+                }
+
                 throw new ReviewRequired(ReviewRequired::CORRECTION_EXISTS, "Order {$order->localId} is cancelled, but the correction {$correction->number} of its unpaid Fakturoid invoice {$issued->number} takes back only a part; "
-                    . 'one invoice takes one correction, so a person corrects the rest.', SubjectResolver::orderKey($order), ['invoice_id' => $issued->id, 'correction_id' => $correction->id]);
+                    . 'one invoice takes one correction, so a person corrects the rest.', SubjectResolver::orderKey($order),
+                    ['invoice_id' => $issued->id, 'correction_id' => $correction->id, 'order_source' => $order->source, 'order_local_id' => $order->localId,
+                        'currency' => $issued->currency]);
             }
 
             return ['skipped' => 'corrected', 'invoice_id' => $issued->id] + $recorded;

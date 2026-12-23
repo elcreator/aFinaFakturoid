@@ -63,6 +63,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_21_100001_add_fakturoid_refunds_allocation.php',
         '2026_12_22_100001_add_fakturoid_advances_ledger_movement.php',
         '2026_12_22_100002_add_fakturoid_payment_intents_export_unended.php',
+        '2026_12_22_100003_split_fakturoid_refunds_allocation_decision.php',
     ]);
 
     ($this->migration)()->up();
@@ -530,6 +531,30 @@ it('adds and drops fakturoid_refunds.decision, idempotently', function () {
 
     expect($has)->toBeTrue()->and($dropped)->toBeTrue()
         ->and(\Illuminate\Support\Facades\Schema::hasColumn('fakturoid_refunds', 'decision'))->toBeTrue();
+});
+
+it('keeps a refund\'s split apart from its decision, and every row its meaning', function () {
+    foreach (fakturoidMigrations() as $file) {
+        if (!str_contains($file, 'split_fakturoid_refunds_allocation_decision')) {
+            (require $file)->up();
+        }
+    }
+
+    $split = fn () => require fakturoidPath('database/migrations/2026_12_22_100003_split_fakturoid_refunds_allocation_decision.php');
+    $row = fn (string $fact, ?string $decision, ?string $allocation) => DB::table('fakturoid_refunds')->insertGetId(['connection_id' => 'c', 'environment' => 'live',
+        'order_source' => 'shop', 'order_local_id' => '1001', 'fact_ref' => $fact, 'refund_id' => $fact, 'amount_minor' => 100, 'currency' => 'CZK', 'refunded_on' => '2026-12-08',
+        'status' => 'pending', 'decision' => $decision, 'allocation' => $allocation, 'created_at' => '2026-12-08 10:00:00', 'updated_at' => '2026-12-08 10:00:00']);
+    $ids = [$row('allocated', 'allocated', '{"amounts":{"2":100}}'), $row('asked-again', null, '{"amounts":{"2":50}}'), $row('both', 'both_real', null),
+        $row('both-stale', 'both_real', '{"amounts":{"2":50}}'), $row('adopted', 'adopted', null)];
+    $state = fn () => DB::table('fakturoid_refunds')->whereIn('id', $ids)->orderBy('id')->get(['decision', 'allocation'])
+        ->map(fn ($r) => [$r->decision, $r->allocation])->all();
+
+    $split()->up();
+    $up = $state();
+    $split()->down();
+
+    expect($up)->toBe([[null, '{"amounts":{"2":100}}'], [null, null], ['both_real', null], ['both_real', null], ['adopted', null]])
+        ->and($state())->toBe([['allocated', '{"amounts":{"2":100}}'], [null, null], ['both_real', null], ['both_real', null], ['adopted', null]]);
 });
 
 it('adds and drops the claim columns of fakturoid_subject_updates, idempotently', function () {

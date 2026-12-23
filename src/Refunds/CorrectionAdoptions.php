@@ -9,18 +9,21 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
+use Elcreator\aFina\Events\CurrencyTable;
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Elcreator\aFinaFakturoid\Support\Settings;
@@ -39,6 +42,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *
  * One document stands for one correction: the ledger refuses it for a second refund. A refund documented either way
  * is skipped when its delivery runs again (Refunds::handle()).
+ *
+ * The same for the rest of an unpaid invoice a cancelled order leaves after a partial correction (Corrections::
+ * holdCancelRest(), the order's CORRECTION_EXISTS): adopted, the document `cancels` the invoice in aFina and its credit
+ * is applied to the invoice while it is unpaid; either outcome closes the item alone, as there is no refund row.
  */
 final class CorrectionAdoptions
 {
@@ -57,19 +64,23 @@ final class CorrectionAdoptions
     }
 
     /**
-     * The refund row of an open CORRECTION_EXISTS item and the correction the ledger holds blocked for it; null when
-     * there is none (no ledger, an item of a cancellation, or one recorded meanwhile). When a person's outcome reached
+     * The refund row of an open CORRECTION_EXISTS item (null for a cancelled order's item) and the correction the ledger
+     * holds blocked for it; null when there is none (no ledger, or one recorded meanwhile). When a person's outcome reached
      * the ledger but the item was not closed (a stop or a failure in between), that record is returned instead, so the
      * same action can be given again to close the item.
      *
-     * @return array{row: object, record: CorrectionRecord, original: string, connection: Connection}|null
+     * @return array{row: ?object, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot}|null
      */
     public function blocked(ReviewItem $item): ?array
     {
         $ledger = $this->corrections->ledger();
 
-        if ($ledger === null || $item->code !== ReviewRequired::CORRECTION_EXISTS || preg_match('~^fakturoid_refund:([1-9]\d{0,18})$~', $item->subjectKey, $m) !== 1) {
+        if ($ledger === null || $item->code !== ReviewRequired::CORRECTION_EXISTS) {
             return null;
+        }
+
+        if (preg_match('~^fakturoid_refund:([1-9]\d{0,18})$~', $item->subjectKey, $m) !== 1) {
+            return $this->cancelled($item, $ledger);
         }
 
         $row = $this->log->byId((int) $m[1]);
@@ -84,19 +95,46 @@ final class CorrectionAdoptions
         $key = Corrections::operationKey($connection, $order, (string) $row->fact_ref, (bool) $row->split);
         $record = $original === null ? null : $ledger->pending($original, $key) ?? $ledger->documented($original, $key, self::NOT_DUE);
 
-        return $record === null ? null : ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection];
+        return $record === null ? null : ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection, 'order' => $order];
+    }
+
+    /**
+     * The rest of a cancelled order's unpaid invoice held blocked for the order's item; the order as the item names it
+     * in its details, and only when that is the item's subject.
+     *
+     * @return array{row: null, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot}|null
+     */
+    private function cancelled(ReviewItem $item, LedgerCorrections $ledger): ?array
+    {
+        ['order_source' => $source, 'order_local_id' => $localId, 'currency' => $currency] = $item->details + ['order_source' => null, 'order_local_id' => null, 'currency' => null];
+        $connection = $this->connections->get($item->connectionId);
+
+        if (!is_string($source) || !is_string($localId) || !is_string($currency) || CurrencyTable::exponent($currency) === null || $connection === null) {
+            return null;
+        }
+
+        $order = self::snapshot($connection, $source, $localId, $currency);
+
+        if (SubjectResolver::orderKey($order) !== $item->subjectKey || $this->references->invoice($connection, $order)?->currency !== $currency
+            || ($original = $this->references->documentId($connection, $order)) === null) {
+            return null;
+        }
+
+        $key = Corrections::operationKey($connection, $order, Corrections::CANCEL_REST);
+        $record = $ledger->pending($original, $key) ?? $ledger->documented($original, $key, self::NOT_DUE);
+
+        return $record === null ? null : ['row' => null, 'record' => $record, 'original' => $original, 'connection' => $connection, 'order' => $order];
     }
 
     /**
      * Takes the Fakturoid document `$document` (its id) as the correction the person issued by hand.
      *
-     * @param array{row: object, record: CorrectionRecord, original: string, connection: Connection} $blocked
+     * @param array{row: ?object, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot} $blocked
      * @throws ReviewException
      */
     public function adopt(ReviewItem $item, array $blocked, string $document, string $actor, string $reason, bool $requireReason): ReviewItem
     {
-        ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection] = $blocked;
-        $order = self::order($connection, $row);
+        ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection, 'order' => $order] = $blocked;
         $client = $this->clients->forConnection($connection);
         self::refuseOther($item, $record, CorrectionRecord::ABANDONED, self::NOT_DUE);
 
@@ -111,7 +149,7 @@ final class CorrectionAdoptions
         }
 
         $invoice = $this->references->invoice($connection, $order);
-        $currency = (string) $row->currency;
+        $currency = $record->currency;
         $total = Decimal::minor($doc['total'] ?? null, $currency);
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
         $own = $this->references->correction($connection, $order);
@@ -135,19 +173,25 @@ final class CorrectionAdoptions
         $unmatched = null;
 
         try {
-            $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id);
+            $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id, $record->relation);
             $adopted = $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
-                mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64));
-            // The refund already paid the customer: the correction is settled against it now, as a refund's own correction is.
-            $this->corrections->linkRefund($recorded['document_id'], (string) $row->refund_id);
+                mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64), $record->relation,
+                $row === null ? 'cancel' : 'refund');
 
-            try {
-                if ($adopted !== null) {
-                    $this->corrections->settleAdopted($adopted['id'], $row, $issued);
+            if ($row === null) {
+                $unmatched = $adopted === null ? null : $this->applyRest($client, $invoice, $adopted['id'], $original, $currency, $issued);
+            } else {
+                // The refund already paid the customer: the correction is settled against it now, as a refund's own correction is.
+                $this->corrections->linkRefund($recorded['document_id'], (string) $row->refund_id);
+
+                try {
+                    if ($adopted !== null) {
+                        $this->corrections->settleAdopted($adopted['id'], $row, $issued);
+                    }
+                } catch (CorrectionException|\InvalidArgumentException $e) {
+                    // aFina does not know the refund (or it is not for this order): the settlement stays due in the ledger for a person, and the adoption stands.
+                    $unmatched = Lang::get('review_adopt_unmatched', ['reason' => $e instanceof CorrectionException ? $e->reason : mb_substr($e->getMessage(), 0, 120)]);
                 }
-            } catch (CorrectionException|\InvalidArgumentException $e) {
-                // aFina does not know the refund (or it is not for this order): the settlement stays due in the ledger for a person, and the adoption stands.
-                $unmatched = Lang::get('review_adopt_unmatched', ['reason' => $e instanceof CorrectionException ? $e->reason : mb_substr($e->getMessage(), 0, 120)]);
             }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
@@ -155,9 +199,14 @@ final class CorrectionAdoptions
             throw new ReviewException(Lang::get('review_adopt_unreadable', ['reason' => $e->deliveryReason()]));
         }
 
-        $closed = $this->close($row, $item, ['status' => RefundLog::CORRECTED, 'decision' => RefundLog::ADOPTED, 'correction_id' => $issued->id, 'invoice_id' => $invoice->id],
-            fn () => $unmatched === null ? $this->reviews->resolve($item->id, $actor, $reason, $requireReason)
-                : $this->reviews->resolveNoted($item->id, $actor, $reason, $requireReason, ['settlement_note' => $unmatched]));
+        $close = fn () => $unmatched === null ? $this->reviews->resolve($item->id, $actor, $reason, $requireReason)
+            : $this->reviews->resolveNoted($item->id, $actor, $reason, $requireReason, ['settlement_note' => $unmatched]);
+
+        if ($row === null) {
+            return $close();
+        }
+
+        $closed = $this->close($row, $item, ['status' => RefundLog::CORRECTED, 'decision' => RefundLog::ADOPTED, 'correction_id' => $issued->id, 'invoice_id' => $invoice->id], $close);
         $this->deadlines?->close($connection, $this->log->byId((int) $row->id) ?? $row, 'The refund is corrected by hand in Fakturoid.');
 
         return $closed;
@@ -166,7 +215,7 @@ final class CorrectionAdoptions
     /**
      * No correction is due for the refund after all: the reservation is abandoned, with the person's reason.
      *
-     * @param array{row: object, record: CorrectionRecord, original: string, connection: Connection} $blocked
+     * @param array{row: ?object, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot} $blocked
      * @throws ReviewException
      */
     public function abandon(ReviewItem $item, array $blocked, string $actor, string $reason): ReviewItem
@@ -181,6 +230,10 @@ final class CorrectionAdoptions
             }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
+        }
+
+        if ($blocked['row'] === null) {
+            return $this->reviews->dismiss($item->id, $actor, $reason);
         }
 
         return $this->close($blocked['row'], $item, ['status' => RefundLog::RESOLVED, 'decision' => RefundLog::NOT_DUE, 'resolution_reason' => mb_substr($reason, 0, 191), 'resolved_by' => mb_substr($actor, 0, 64),
@@ -221,11 +274,29 @@ final class CorrectionAdoptions
         }
     }
 
+    /**
+     * The adopted rest of a cancelled order's invoice applied to that invoice while Fakturoid shows it unpaid, as the
+     * package's own cancel correction is (Corrections::applyToOriginal()). What aFina refuses is noted, and the adoption stands.
+     */
+    private function applyRest(FakturoidClient $client, IssuedInvoice $invoice, string $ledgerId, string $original, string $currency, IssuedInvoice $issued): ?string
+    {
+        if (!Corrections::unpaid((array) $client->get("invoices/{$invoice->id}.json")->data)) {
+            return null;
+        }
+
+        $applied = $this->corrections->applyToOriginal($ledgerId, $original, $currency, $issued->issuedOn);
+
+        return isset($applied['ledger_applied_error']) ? Lang::get('review_adopt_not_applied', ['reason' => $applied['ledger_applied_error']]) : null;
+    }
+
     private static function order(Connection $connection, object $row): OrderSnapshot
     {
-        $currency = (string) $row->currency;
+        return self::snapshot($connection, (string) $row->order_source, (string) $row->order_local_id, (string) $row->currency);
+    }
 
-        return new OrderSnapshot((string) $row->order_source, (string) $row->order_local_id, null, 0, $connection->environment(), null, null, [], [], 0, 0, '', '',
+    private static function snapshot(Connection $connection, string $source, string $localId, string $currency): OrderSnapshot
+    {
+        return new OrderSnapshot($source, $localId, null, 0, $connection->environment(), null, null, [], [], 0, 0, '', '',
             $currency, new Money(0, $currency), [], true);
     }
 }

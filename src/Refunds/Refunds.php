@@ -195,7 +195,7 @@ final class Refunds
                     $e->details + ['order_local_id' => $refund->orderLocalId, 'fact_ref' => $refund->factRef] + ($onResolve !== null ? ['on_resolve' => $onResolve] : []))->id;
             // A split that no longer fits is asked for again.
             $this->log->update((int) $row->id, ['status' => RefundLog::REVIEW, 'review_code' => $e->errorCode, 'review_id' => $id]
-                + ($onResolve === self::ON_RESOLVE_ALLOCATE ? ['decision' => null] : []), $db);
+                + ($onResolve === self::ON_RESOLVE_ALLOCATE ? ['allocation' => null] : []), $db);
 
             return $id;
         });
@@ -215,7 +215,7 @@ final class Refunds
     /** The refund's split review was closed by a person without a split (`by_hand`, or Resolve and Dismiss before 0.1.x). */
     private function allocationClosed(object $row): bool
     {
-        if (!in_array($row->review_code ?? null, RefundAllocations::CODES, true) || ($row->decision ?? null) === RefundLog::ALLOCATED) {
+        if (!in_array($row->review_code ?? null, RefundAllocations::CODES, true) || ($row->allocation ?? null) !== null) {
             return false;
         }
 

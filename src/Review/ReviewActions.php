@@ -36,8 +36,9 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * with that code, stored and resolved, which wakes the refund's delivery; and `by_hand`, which dismisses it and issues
  * nothing (the person corrects it in Fakturoid).
  *
- * A refund's correction Fakturoid does not take as a second one (CORRECTION_EXISTS with a correction the ledger holds
- * blocked, CorrectionAdoptions) stays open until its outcome is documented: `record_external` takes the Fakturoid
+ * A refund's correction Fakturoid does not take as a second one, or the rest of a cancelled order's unpaid invoice
+ * after a partial correction (CORRECTION_EXISTS with a correction the ledger holds blocked, CorrectionAdoptions), stays
+ * open until its outcome is documented: `record_external` takes the Fakturoid
  * document a person issued by hand (its id as input), `no_correction_due` abandons the reservation with a reason.
  * Resolve and Dismiss are refused for it.
  */

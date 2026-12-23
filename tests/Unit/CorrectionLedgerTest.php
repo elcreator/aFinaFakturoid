@@ -295,6 +295,62 @@ it('records a cancelled order\'s correction of its unpaid invoice in full', func
         ->and(($this->position)()->remainingMinor)->toBe(0);
 });
 
+it('applies a cancelled order\'s correction of its unpaid invoice to that invoice, so no settlement stays due', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
+    $this->fake->advance(3600);
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+
+    $outcome = $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9));
+    $again = $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9));
+    [$record] = ($this->ours)();
+    $position = ($this->position)();
+
+    expect($outcome->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($record)->toMatchObject(['status' => CorrectionRecord::ISSUED, 'netMinor' => -12100])
+        ->and(array_map(fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $record->settlements))->toBe([[Settlement::APPLIED, ($this->original)(), 12100]])
+        ->and($position->remainingMinor)->toBe(0)
+        ->and($position->duties(CorrectionDuty::SETTLE))->toBe([])
+        ->and($again->kind)->toBe(DeliveryOutcome::SUCCEEDED);
+})->skip(!defined(Settlement::class . '::APPLIED'), 'this aFina has no applied settlement (ACC-12s)');
+
+it('holds the rest of an unpaid invoice a cancelled order leaves after a partial correction, blocked, once', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
+    $this->fake->advance(3600);
+    $refund = ($this->refund)(['amount' => 2420]);
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 9]));
+    $cancel = fn () => $this->s['delivery']->order($this->s['connection']->id(), fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9));
+
+    $first = $cancel();
+    $second = $cancel();
+    $rest = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->relation === Correction::CANCELS));
+    $items = array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::CORRECTION_EXISTS));
+
+    expect($refund->receipt)->toHaveKey('correction_id')
+        ->and($first->receipt['cancellation']['invoice']['review'] ?? null)->toBe(ReviewRequired::CORRECTION_EXISTS)
+        ->and($second->receipt['cancellation']['invoice']['review_id'] ?? null)->toBe($first->receipt['cancellation']['invoice']['review_id'])
+        ->and($rest)->toHaveCount(1)
+        ->and($rest[0])->toMatchObject(['status' => CorrectionRecord::PENDING, 'blockedCode' => LedgerCorrections::SECOND_UNSUPPORTED, 'netMinor' => -9680, 'reasonCode' => 'cancel',
+            'key' => Corrections::operationKey($this->s['connection'], fakturoidOrder(), Corrections::CANCEL_REST)])
+        ->and($items)->toHaveCount(1)
+        ->and($items[0]->subjectKey)->toBe('order:' . FAKTUROID_TEST_SOURCE . ':1001')
+        ->and(($this->position)()->duties(CorrectionDuty::ISSUE))->toHaveCount(1);
+});
+
+it('holds nothing for the rest of a cancelled order\'s invoice on an aFina without the ledger, and raises the review as before', function () {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
+    $this->fake->advance(3600);
+    ($this->refund)(['amount' => 2420]);
+    $without = new Corrections($this->s['issuer'], $this->s['issueIntents'], $this->s['orderRefs'], $this->s['recorder'], $this->s['queries'],
+        $this->s['registry'], $this->s['runner'], $this->s['reviews'], $this->s['settings'], $this->s['clock']);
+    $issued = $this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder());
+
+    expect($without->holdCancelRest($this->s['connection'], fakturoidOrder(), $issued))->toBeFalse()
+        ->and(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->relation === Correction::CANCELS))->toBe([]);
+});
+
 it('settles a bank transfer sent back by hand as an external refund once Fakturoid recorded its payment back', function (bool $ledger) {
     ($this->setUp)(['advance' => ['scenario' => 'final_on_payment']]);
     // ACC-07: the same for a bank payment the external money ledger adopted.
@@ -345,6 +401,12 @@ it('issues the reservation of a cancel correction its delivery left between the 
         ->and($position->duties(CorrectionDuty::ISSUE))->toBe([])
         ->and($position->duties(CorrectionDuty::REVIEW))->toBe([])
         ->and($position->remainingMinor)->toBe(0);
+
+    // The credit of the unpaid invoice is applied to it, as on the delivery's first pass.
+    if (defined(Settlement::class . '::APPLIED')) {
+        expect(array_map(fn ($s) => [$s->kind, $s->amountMinor], ($this->ours)()[0]->settlements))->toBe([[Settlement::APPLIED, 12100]])
+            ->and($position->duties(CorrectionDuty::SETTLE))->toBe([]);
+    }
 });
 
 it('works as before on an aFina without the correction ledger', function () {
