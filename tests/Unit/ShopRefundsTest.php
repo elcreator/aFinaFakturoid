@@ -24,7 +24,7 @@ use Illuminate\Support\Facades\DB;
 
 // ACC-15fk: refunds of payments recorded in the shop (aFina 0.1.85, ACC-15b), as aFina's Finance publishes them.
 
-if (!class_exists(InternalRefund::class) || !class_exists(CorrectionQueries::class)) {
+if (!class_exists(InternalRefund::class) || !property_exists(InternalCapture::class, 'shopRecorded') || !class_exists(CorrectionQueries::class)) {
     it('needs an aFina with internal refunds and the correction ledger')->skip('this aFina records no internal refunds');
 
     return;
@@ -151,7 +151,14 @@ it('takes the refund of a shop payment never exported the way of a gateway refun
 
         if ($shop) {
             ($this->received)();
-            $outcome = ($this->deliver)(($this->returned)(3000));
+            $refund = ($this->returned)(3000);
+            $outcome = ($this->deliver)($refund);
+
+            if ($invoiced) {
+                expect(($this->position)()->corrections[0]->settlements)->toHaveCount(1)
+                    ->and(($this->position)()->corrections[0]->settlements[0]->ref)->toBe($refund->refundId)
+                    ->and(($this->position)()->duties(CorrectionDuty::SETTLE))->toBe([]);
+            }
         } else {
             $outcome = $this->s['delivery']->refund($this->s['connection']->id(), fakturoidRefunded(['amount' => 3000, 'refundedAt' => '2026-12-08T11:30:00.000Z']));
         }

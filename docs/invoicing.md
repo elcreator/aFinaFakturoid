@@ -463,7 +463,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     **Both refunds are real** goes on as a second refund. A return of another amount is taken as another refund.
   - *Known limits.* Do not run `fakturoid:refund` for money whose return the shop has recorded already: the command
     takes it for another refund. aFina's ledger has no way to say that a refund is the external one that settled a
-    correction, so after **Duplicate** it may still list the shop's refund as one without a correction.
+    correction, so after **Duplicate** it still lists the shop's refund as one without a correction: the correction of the refund by
+    hand is its document, and no other is to be issued.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then
