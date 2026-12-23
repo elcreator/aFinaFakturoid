@@ -11,6 +11,8 @@ use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
@@ -701,4 +703,40 @@ it('reads the same credit note under the next key as done and keeps the reservat
 
     expect($receipt)->toMatchArray(['ledger_correction_id' => $done->id])->not->toHaveKey('ledger_error')
         ->and(($this->states)())->toBe([[($this->key)() . '/2', CorrectionRecord::ISSUED, true], [($this->key)(), CorrectionRecord::PENDING, false]]);
+})->with('reissue');
+
+it('finds the corrections under the next keys of an operation key close to the length limit', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $document = ($this->issue)()['document_id'];
+    $key = str_pad('afinafakturoid/long/', 191, 'k');
+    $next = InvoiceIssuer::key($key . '/2');
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    $adopt = fn () => $ledger->adopt(($this->original)(), $key, 'CZK', $document, '2026-12-08', 'by hand', 'manager:7');
+    ($this->reserveAs)($key, -1736, -364);
+
+    $adopted = $adopt();
+
+    // A stale repeat still names the first key.
+    expect($adopt())->toBe($adopted)
+        ->and(($this->states)())->toBe([[$key, CorrectionRecord::ABANDONED, false], [$next, CorrectionRecord::ISSUED, true]])
+        ->and($ledger->documented(($this->original)(), $key, CorrectionAdoptions::NOT_DUE)?->id)->toBe($adopted['id'])
+        ->and($ledger->prior(($this->original)(), $key))->toBe([])
+        ->and($ledger->taken(($this->original)(), $key))->toBe(['taken' => [], 'unknown' => false]);
+})->with('reissue');
+
+it('adopts a reservation held under a next key and finds it by the operation\'s own key', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $document = ($this->issue)()['document_id'];
+    $key = str_pad('afinafakturoid/long/', 191, 'k');
+    $next = InvoiceIssuer::key($key . '/2');
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    $ledger->abandon(($this->reserveAs)($key, -1736, -364)->id, LedgerCorrections::ISSUER_REFUSED);
+    ($this->reserveAs)($next, -1736, -364);
+
+    expect($ledger->pending(($this->original)(), $key)?->key)->toBe($next);
+
+    $adopted = $ledger->adopt(($this->original)(), $next, 'CZK', $document, '2026-12-08', 'by hand', 'manager:7', base: $key);
+
+    expect($ledger->documented(($this->original)(), $key, CorrectionAdoptions::NOT_DUE)?->id)->toBe($adopted['id'])
+        ->and(($this->ours)()[2]->key)->toBe(InvoiceIssuer::key($key . '/3'));
 })->with('reissue');
