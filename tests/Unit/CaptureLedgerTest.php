@@ -578,3 +578,27 @@ it('leaves a receipt Fakturoid refused because a bank payment of another day pai
         ->and([$movement->state, $movement->code, $movement->payment_uuid])->toBeIn([['review', ExternalMoneyLedger::EXCESS, null], ['adopted', null, $desk]])
         ->and(($this->captures)())->toBe([]);
 });
+
+// ACC-07fk-c review round 1.
+it('asks for the import again after the pass that saw the removal when the ledger refused it, then withdraws the payment', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $capture = ($this->captures)()[0];
+    DB::table('afina_payments')->where('uuid', $capture->uuid)->update(['captured_minor' => 12000]);
+    $this->s['ledgerOn']['on'] = true;
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    $refused = [($this->rows)()[0], ($this->movements)()];
+    DB::table('afina_payments')->where('uuid', $capture->uuid)->update(['captured_minor' => 12100]);
+    ($this->sync)();
+    ($this->sync)();
+    [$movement] = ($this->movements)();
+
+    expect($refused[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => 'ledger_withdraw', 'ledger_movement' => null])
+        ->and($refused[1])->toBe([])
+        ->and([$movement->state, $movement->code])->toBe(['reversed', ExternalMoneyLedger::CASH_REVERSED])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'removed', 'hold_reason' => null, 'ledger_movement' => $movement->uuid])
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');

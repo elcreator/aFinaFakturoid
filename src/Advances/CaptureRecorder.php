@@ -364,9 +364,14 @@ final class CaptureRecorder
                     continue;
                 }
 
-                // Captured before the ledger and gone now: imported first, so the removal is withdrawn like any other.
-                if ($ledger !== null && $row->ledger_movement === null && $row->capture_status === Advances::CAPTURED) {
+                // Captured before the ledger and gone now: imported first, so the removal is withdrawn like any other. An
+                // import the ledger refused (or could not be asked) is asked again on later passes, as a pending withdrawal.
+                $unimported = false;
+
+                if ($ledger !== null && $row->ledger_movement === null && ($row->capture_status === Advances::CAPTURED
+                    || ($row->capture_status === Advances::REMOVED && $row->hold_reason === Advances::WITHDRAW_PENDING))) {
                     $row = $this->import($db, $ledger, $connection, $target, $row, ['id' => $id, 'variable_symbol' => null], $proforma, $receipt);
+                    $unimported = $row->ledger_movement === null;
                 }
 
                 // Gone from the proforma Fakturoid answered just now: the ledger keeps it as reversed (an open choice closes).
@@ -380,7 +385,7 @@ final class CaptureRecorder
                 }
 
                 if ($row->capture_status === Advances::CAPTURED) {
-                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED] + ($withdrawn ? [] : ['hold_reason' => Advances::WITHDRAW_PENDING]));
+                    $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::REMOVED] + ($withdrawn && !$unimported ? [] : ['hold_reason' => Advances::WITHDRAW_PENDING]));
                     $receipt['reviews'][] = $this->raise($connection, $target, ReviewRequired::PAYMENT_REMOVED, ['id' => $id, 'amount_minor' => (int) $row->amount_minor,
                         'paid_on' => substr((string) $row->received_on, 0, 10)], ['finance_payment_id' => $row->capture_ref])->code;
                 }
@@ -729,7 +734,7 @@ final class CaptureRecorder
     private function import(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, InboundTarget $target, object $row, array $payment,
         array $proforma, array &$receipt): object
     {
-        if (!method_exists($ledger, 'adoptExisting') || $row->ledger_movement !== null || $row->origin !== Advances::BANK || $row->capture_status !== Advances::CAPTURED
+        if (!method_exists($ledger, 'adoptExisting') || $row->ledger_movement !== null || $row->origin !== Advances::BANK || !in_array($row->capture_status, [Advances::CAPTURED, Advances::REMOVED], true)
             || (string) $row->capture_ref === '' || (int) $row->amount_minor <= 0 || $row->received_on === null || strlen((string) $row->currency) !== 3) {
             return $row;
         }
