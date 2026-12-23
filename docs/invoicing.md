@@ -460,7 +460,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   - *After `fakturoid:refund`.* When the shop payment stands for a linked Fakturoid bank payment and the same amount of
     the order was already refunded by hand, the return is probably that refund, recorded in the shop as
     `REFUND_NOT_IN_SHOP` asks. Its delivery parks on `POSSIBLE_DUPLICATE_REFUND`: **Duplicate** corrects nothing,
-    **Both refunds are real** goes on as a second refund. A return of another amount is taken as another refund.
+    **Both refunds are real** goes on as a second refund. So it is also when the refund by hand cancelled a non-VAT
+    payer's invoice. A return of another amount is taken as another refund.
     What is left to refund by hand counts the return and the refund by hand once after **Duplicate**, and both until
     the review is decided. Running a completed `fakturoid:refund` again stays a repeat; one that never completed is
     checked against what is left again (`REFUND_EXCEEDS_BANK`).

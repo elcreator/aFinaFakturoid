@@ -176,15 +176,18 @@ it('takes the refund of a shop payment never exported the way of a gateway refun
 })->with(['invoiced, unpaid' => true, 'no invoice yet' => false]);
 
 // A cash receipt of 121.00 in the shop that the ledger linked to a bank payment in Fakturoid, on a paid follow-up invoice.
-function fakturoidLinkedShopReceipt(object $t): object
+// A non-VAT payer's receipt is of 100.00.
+function fakturoidLinkedShopReceipt(object $t, bool $vatPayer = true): object
 {
     fakturoidBoot();
-    ($t->setUp)(true, ['advance' => ['scenario' => 'final_on_payment']]);
+    ($t->setUp)($vatPayer, ['advance' => ['scenario' => 'final_on_payment']]);
     $t->s['ledgerOn']['on'] = true;
-    $proforma = $t->s['proformas']->issue($t->s['connection'], ($t->order)(), $t->s['client'], \Elcreator\aFinaFakturoid\Proforma\ProformaExporter::MANUAL, 'console');
-    $capture = ($t->received)();
+    $order = $vatPayer ? ($t->order)() : $t->s['orders']->put(fakturoidOrder(['total' => 10000, 'lines' => [fakturoidLine(['taxRate' => '0'])]]));
+    $amount = $vatPayer ? 12100 : 10000;
+    $proforma = $t->s['proformas']->issue($t->s['connection'], $order, $t->s['client'], \Elcreator\aFinaFakturoid\Proforma\ProformaExporter::MANUAL, 'console');
+    $capture = ($t->received)($amount);
     $t->s['ledger']->recognise(fn (string $uuid): ?string => $uuid === $capture->paymentId ? $proforma['variable_symbol'] : null);
-    $t->fake->merchant()->bankTransfer($proforma['variable_symbol'], 121.00, '2026-12-08');
+    $t->fake->merchant()->bankTransfer($proforma['variable_symbol'], $amount / 100, '2026-12-08');
     $t->s['inboundQueue']->enqueue($t->s['connection'], $proforma['proforma_id']);
     fakturoidWork($t->s);
     fakturoidTravel($t->fake, 7200);
@@ -340,3 +343,29 @@ it('completes an unfinished refund by hand once its return in the shop is called
         ->and($code)->toBe(0)
         ->and(array_column(($this->corrections)(), 'total'))->toBe([-121.0]);
 });
+
+// The full refund of a non-VAT payer cancels the invoice; 29.00 of a second bank transfer stays to be refunded.
+it('asks about a return recorded in the shop also when the refund by hand cancelled the invoice', function (string $action) {
+    fakturoidLinkedShopReceipt($this, false);
+    $this->s['financeHolder']['finance'] = [fakturoidFinancePayment(2900, '0192a4f0-7c1e-7d3a-9b1e-00000000c0de', 'fakturoid')];
+    [$code] = fakturoidByHand($this, '100.00');
+    $status = DB::table(RefundLog::TABLE)->value('status');
+    $refund = ($this->returned)(10000);
+    $parked = ($this->deliver)($refund);
+    $item = array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND));
+
+    expect([$code, $status, $parked->kind])->toBe([0, RefundLog::CANCELLED, DeliveryOutcome::PARKED])
+        ->and($item)->toHaveCount(1)
+        ->and($item[0]->details)->toMatchArray(['by_hand' => true, 'amount_minor' => 10000]);
+
+    (new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']))->decide($item[0]->id, $action, 'manager:3', 'checked');
+    $after = ($this->deliver)($refund);
+    [, $out] = fakturoidByHand($this, '29.00');
+
+    expect($after->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and($after->receipt)->toHaveKey($action === ReviewActions::DUPLICATE ? 'skipped' : 'cancelled')
+        ->and($this->fake->calls('POST', 'accounts/*/invoices/*/fire.json'))->toHaveCount(1)
+        ->and(($this->corrections)())->toBe([])
+        // Once for a duplicate, so the second transfer is left; both real, more went back than the transfers brought.
+        ->and(str_contains($out, OrderRefused::REFUND_EXCEEDS_BANK))->toBe($action === ReviewActions::BOTH_REAL);
+})->with(['a duplicate' => ReviewActions::DUPLICATE, 'both real' => ReviewActions::BOTH_REAL]);
