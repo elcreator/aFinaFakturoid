@@ -150,6 +150,8 @@ final class CaptureRecorder
         $ledger = $ledger instanceof ExternalMoneyLedger ? $ledger : null;
 
         return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $target, $invoice, $currency, $payments, $context, $receipt, $ledger): array {
+            // What an import of a capture made before the ledger names (it needs no read of the order).
+            $proforma = ['total' => $currency === '' ? null : Decimal::minor($invoice['total'] ?? null, $currency), 'label' => self::label($invoice)];
             Locks::hold($db, DocumentSync::lockName($target));
             $rows = self::keyed($this->advances->forProforma($connection->id(), $target->invoiceId, $db));
             $classes = $this->classify($connection, $target, $currency, $payments);
@@ -201,6 +203,24 @@ final class CaptureRecorder
                     $wake = true;
                 }
 
+                // Marked not captured by a dismissed package hold before the package read the ledger: adopted there, Finance
+                // holds the money and the row says captured; still in its review, the row waits for it again.
+                if ($ledger !== null && $row !== null && $row->capture_status === Advances::NOT_CAPTURED && $row->ledger_movement !== null) {
+                    $repaired = $this->decided($db, $ledger, $connection, $target, $row, $payment, $currency, $common, $closes);
+
+                    if ($repaired === Advances::HELD) {
+                        $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::HELD, 'hold_reason' => 'external_money']);
+                    }
+
+                    if ($repaired === Advances::CAPTURED) {
+                        $receipt['captured'][] = $payment['id'];
+                        $wake = true;
+                        $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
+                    }
+
+                    $row = $this->advances->find($connection->id(), $payment['id'], $db);
+                }
+
                 if ($row !== null && $row->capture_status !== Advances::HELD) {
                     $changed =hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
 
@@ -210,6 +230,10 @@ final class CaptureRecorder
                         $item = $this->raise($connection, $target, ReviewRequired::PAYMENT_CHANGED, $payment, ['captured_minor' => (int) $row->amount_minor]);
                         $this->advances->update($db, (int) $row->id, ['held_fingerprint' => $changed, 'hold_review_id' => $item->id]);
                         $receipt['reviews'][] = $item->code;
+                    }
+
+                    if ($ledger !== null && $row->ledger_movement === null) {
+                        $row = $this->import($db, $ledger, $connection, $target, $row, $payment, $proforma, $receipt);
                     }
 
                     if ($ledger !== null && $row->ledger_movement !== null && $row->capture_status === Advances::CAPTURED) {
@@ -226,8 +250,26 @@ final class CaptureRecorder
                     continue;
                 }
 
+                // What the ledger decided on a row it knows comes before any hold of the package.
+                $decided = $ledger === null || $row === null ? null : $this->decided($db, $ledger, $connection, $target, $row, $payment, $currency, $common, $closes);
+
+                if ($decided === Advances::CAPTURED) {
+                    $this->report($db, $ledger, $connection, $this->advances->find($connection->id(), $payment['id'], $db), $payment, $currency, $receipt);
+                    $receipt['captured'][] = $payment['id'];
+                    $wake = true;
+                    $this->queueTaxDocument($connection, $target, $scenario, $status, $payment);
+
+                    continue;
+                }
+
+                if ($decided === Advances::NOT_CAPTURED) {
+                    $receipt['not_captured'][] = $payment['id'];
+
+                    continue;
+                }
+
                 // Dismissed by a person: never captured, even when the cause of the hold is gone meanwhile.
-                if ($row !== null && $row->hold_reason !== 'proforma_held' && $row->hold_review_id !== null
+                if ($decided === null && $row !== null && $row->hold_reason !== 'proforma_held' && $row->hold_review_id !== null
                     && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::DISMISSED) {
                     $this->advances->update($db, (int) $row->id, ['capture_status' => Advances::NOT_CAPTURED]);
                     $receipt['not_captured'][] = $payment['id'];
@@ -247,6 +289,11 @@ final class CaptureRecorder
                     }
 
                     $receipt['already_captured'][] = $payment['id'];
+                    $imported = $this->import($db, $ledger, $connection, $target, $this->advances->find($connection->id(), $payment['id'], $db), $payment, $proforma, $receipt);
+
+                    if ($imported->ledger_movement !== null) {
+                        $this->report($db, $ledger, $connection, $imported, $payment, $currency, $receipt);
+                    }
 
                     // A row recreated or released from a hold: its money is in now, as after a capture of this pass.
                     if ($row === null || $row->capture_status !== Advances::CAPTURED) {
@@ -258,8 +305,18 @@ final class CaptureRecorder
                 }
 
                 $finance ??= $context === null ? null : $this->financeState($context);
-                $outcome = $this->gate($db, $connection, $target, $row, $payment, $currency, $common,
-                    $this->blocker($connection, $currency, $payment, $context, $finance, $sum, $ledger !== null));
+                $blocker = $this->blocker($connection, $currency, $payment, $context, $finance, $sum, $ledger !== null);
+
+                // The ledger's review is open: a hold of the package (a cancelled order, say) waits for its decision
+                // instead of asking a second question; the next pass reads that decision.
+                if ($decided === Advances::HELD && $blocker !== null) {
+                    $this->advances->update($db, (int) $row->id, $common + ['hold_reason' => 'external_money'] + $this->money($connection, $payment, $currency));
+                    $receipt['held'][] = $payment['id'];
+
+                    continue;
+                }
+
+                $outcome = $this->gate($db, $connection, $target, $row, $payment, $currency, $common, $blocker);
 
                 if ($outcome !== null) {
                     $receipt[$outcome === Advances::NOT_CAPTURED ? 'not_captured' : 'held'][] = $payment['id'];
@@ -299,6 +356,11 @@ final class CaptureRecorder
             foreach ($rows as $id => $row) {
                 if (isset($payments[$id]) || $row->origin !== Advances::BANK) {
                     continue;
+                }
+
+                // Captured before the ledger and gone now: imported first, so the removal is withdrawn like any other.
+                if ($ledger !== null && $row->ledger_movement === null && $row->capture_status === Advances::CAPTURED) {
+                    $row = $this->import($db, $ledger, $connection, $target, $row, ['id' => $id, 'variable_symbol' => null], $proforma, $receipt);
                 }
 
                 // Gone from the proforma Fakturoid answered just now: the ledger keeps it as reversed (an open choice closes).
@@ -360,7 +422,7 @@ final class CaptureRecorder
     private function context(Connection $connection, InboundTarget $target, array $invoice, FakturoidClient $client, string $currency): array
     {
         $context = ['order' => null, 'refused' => null, 'attribution' => null, 'gate' => null, 'proforma_total' => null,
-            'label' => is_string($invoice['number'] ?? null) && strlen($invoice['number']) <= 191 ? $invoice['number'] : ''];
+            'label' => self::label($invoice)];
         $context['proforma_total'] = $currency === '' ? null : Decimal::minor($invoice['total'] ?? null, $currency);
         $proformas = array_filter($this->references->reverse(new ExternalIdentity(OrderReferences::PROVIDER, OrderReferences::ENTITY, (string) $target->invoiceId,
             $connection->id(), $connection->environment())), static fn ($r) => $r->local->role === OrderReferences::ROLE_PROFORMA && $r->local->localType === 'order');
@@ -625,9 +687,9 @@ final class CaptureRecorder
             'hold_reason' => $adopted || $declined ? null : 'external_money'] + $this->money($connection, $payment, $currency);
 
         if ($adopted) {
-            // The kind is known only for a capture made now: one a person adopted or the ledger linked to a payment
-            // recorded in the shop was made elsewhere.
-            $values += ['capture_ref' => $result->paymentId, 'ledger_kind' => $result->status === AdoptionResult::ADOPTED ? $kind : null];
+            // The Finance payment's kind as the ledger tells it (aFina 0.1.84+): also of one a person adopted or one the
+            // ledger linked to a payment recorded in the shop. An older kernel tells it for none, so only for a capture made now.
+            $values += ['capture_ref' => $result->paymentId, 'ledger_kind' => self::kindOf($result) ?? ($result->status === AdoptionResult::ADOPTED ? $kind : null)];
         }
 
         if ($row === null) {
@@ -650,6 +712,117 @@ final class CaptureRecorder
         return ['finance_payment_id' => $result->paymentId];
     }
 
+    /**
+     * A bank payment captured here before the ledger, recorded there once as adopted for its Finance payment (aFina
+     * 0.1.84+, ExternalMoneyLedger::adoptExisting()), so its later changes and removals take the ledger path. The
+     * movement carries what Finance captured (the row's amount); a later amount is reported after it. Answers the row as
+     * it is now: without `ledger_movement` when the ledger refused it or cannot be asked, and it keeps the path before
+     * the ledger (asked again on the next pass).
+     *
+     * @param array{id: int, variable_symbol: ?string} $payment
+     * @param array{total: ?int, label: string} $proforma
+     */
+    private function import(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, InboundTarget $target, object $row, array $payment,
+        array $proforma, array &$receipt): object
+    {
+        if (!method_exists($ledger, 'adoptExisting') || $row->ledger_movement !== null || $row->origin !== Advances::BANK || $row->capture_status !== Advances::CAPTURED
+            || (string) $row->capture_ref === '' || (int) $row->amount_minor <= 0 || $row->received_on === null || strlen((string) $row->currency) !== 3) {
+            return $row;
+        }
+
+        $candidate = new AdoptionTarget(new OrderIdentity($connection->environment(), $target->orderSource, $target->orderLocalId, 'order'), $connection->accountKey(),
+            (string) $row->currency, $proforma['total'] !== null && $proforma['total'] >= 0 ? $proforma['total'] : null,
+            new ExternalIdentity(OrderReferences::PROVIDER, OrderReferences::ENTITY, (string) $target->invoiceId, $connection->id(), $connection->environment()), $proforma['label']);
+        $captured = ['id' => (int) $row->payment_id, 'amount_minor' => (int) $row->amount_minor, 'variable_symbol' => $payment['variable_symbol']];
+
+        try {
+            // A savepoint: a refused import must not abort the rest of the pass.
+            $result = $db->transaction(fn () => $ledger->adoptExisting($this->movement($connection, $captured, (string) $row->currency, [$candidate],
+                (string) ($row->ledger_kind ?? 'final'), $this->occurredAt($connection, substr((string) $row->received_on, 0, 10))), (string) $row->capture_ref));
+        } catch (QueryException $e) {
+            if (!LedgerCorrections::missingTable($e)) {
+                throw $e;
+            }
+
+            return $row;
+        } catch (FinanceException) {
+            $receipt['ledger_import_refused'][$captured['id']] = 'finance_refused';
+
+            return $row;
+        }
+
+        if ($result->state !== ExternalMoneyLedger::ADOPTED || $result->paymentId !== (string) $row->capture_ref) {
+            $receipt['ledger_import_refused'][$captured['id']] = $result->code ?? $result->status;
+
+            return $row;
+        }
+
+        $this->advances->update($db, (int) $row->id, ['ledger_movement' => $result->movementId, 'ledger_kind' => $row->ledger_kind ?? self::kindOf($result)]);
+        $receipt['ledger_imported'][] = $captured['id'];
+
+        return $this->advances->find($connection->id(), $captured['id'], $db) ?? $row;
+    }
+
+    /**
+     * What the ledger decided on a row it knows (aFina 0.1.84+, ExternalMoneyLedger::find()), read before any hold of the
+     * package: Advances::CAPTURED once it was adopted (by a person in aFina's review, say; the row is captured now),
+     * NOT_CAPTURED when declined, HELD while its review is open, null when the ledger has nothing to say (an older
+     * kernel, a movement it never saw or withdrew).
+     *
+     * @param array<int, string> $closes
+     */
+    private function decided(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, InboundTarget $target, object $row, array $payment, string $currency,
+        array $common, array &$closes): ?string
+    {
+        if ($row->ledger_movement === null || $row->origin !== Advances::BANK || !method_exists($ledger, 'find')) {
+            return null;
+        }
+
+        $state = $ledger->find($connection->environment(), $connection->id(), $connection->accountKey(), ExternalMovement::PAYMENT, (string) $payment['id']);
+
+        if ($state === null || $state->movementId !== (string) $row->ledger_movement) {
+            return null;
+        }
+
+        if ($state->state === ExternalMoneyLedger::ADOPTED && $state->paymentId !== null) {
+            if ($row->hold_review_id !== null && $row->hold_reason !== 'proforma_held' && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
+                $closes[(int) $row->hold_review_id] = 'The payment is decided in aFina\'s review of external money now.';
+            }
+
+            $this->advances->update($db, (int) $row->id, $common + ['capture_status' => Advances::CAPTURED, 'capture_ref' => $state->paymentId,
+                'ledger_kind' => $row->ledger_kind ?? $state->ledgerKind, 'hold_reason' => null, 'hold_review_id' => null, 'held_fingerprint' => null]
+                + $this->money($connection, $payment, $currency));
+            $this->references->attach(new ReferenceBinding(self::captureQuery($connection, $target, $payment['id']), (string) $payment['id'],
+                ['finance_payment_id' => $state->paymentId, 'proforma_id' => $target->invoiceId, 'evidence' => 'fakturoid_payment', 'ledger_movement' => $state->movementId]));
+
+            return Advances::CAPTURED;
+        }
+
+        if (in_array($state->state, [ExternalMoneyLedger::DECLINED, ExternalMoneyLedger::OWN_EXPORT], true)) {
+            if ($row->capture_status !== Advances::NOT_CAPTURED) {
+                $this->advances->update($db, (int) $row->id, $common + ['capture_status' => Advances::NOT_CAPTURED, 'hold_reason' => null]);
+            }
+
+            return Advances::NOT_CAPTURED;
+        }
+
+        return $state->state === ExternalMoneyLedger::REVIEW && $state->inReview() ? Advances::HELD : null;
+    }
+
+    /** The ledger kind of the Finance payment a result names (aFina 0.1.84+), also of one it linked to; null when unknown. */
+    private static function kindOf(object $result): ?string
+    {
+        $kind = property_exists($result, 'ledgerKind') ? $result->ledgerKind : null;
+
+        return is_string($kind) && $kind !== '' && strlen($kind) <= 16 ? $kind : null;
+    }
+
+    /** How a person recognises the proforma: its number when it fits. */
+    private static function label(array $invoice): string
+    {
+        return is_string($invoice['number'] ?? null) && strlen($invoice['number']) <= 191 ? $invoice['number'] : '';
+    }
+
     /** A payment the ledger adopted, met again: its amount now (a corrected event, or back at what Finance captured). */
     private function report(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, object $row, array $payment, string $currency, array &$receipt): void
     {
@@ -667,6 +840,11 @@ final class CaptureRecorder
 
         if ($result->status !== AdoptionResult::UNCHANGED) {
             $receipt['ledger'][$payment['id']] = $result->code ?? $result->status;
+        }
+
+        // Adopted before the kernel told the kind (a person's adoption, a linked receipt): filled in now.
+        if ($row->ledger_kind === null && ($kind = self::kindOf($result)) !== null && $result->paymentId === $row->capture_ref) {
+            $this->advances->update($db, (int) $row->id, ['ledger_kind' => $kind]);
         }
     }
 

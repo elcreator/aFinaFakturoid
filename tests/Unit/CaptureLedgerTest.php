@@ -14,6 +14,9 @@ use Illuminate\Support\Facades\DB;
 
 // ACC-07: bank payments met on a proforma go through aFina's external money ledger.
 
+// ACC-07fk-c: aFina 0.1.84 imports captures made before the ledger, tells a movement's state and a payment's ledger kind.
+const FAKTUROID_LEDGER_API = 'adoptExisting';
+
 if (!class_exists(ExternalMoneyLedger::class)) {
     it('needs an aFina with the external money ledger')->skip('this aFina has no Finance\\External');
 
@@ -118,7 +121,8 @@ it('holds money beyond what the order owes in the ledger\'s review instead of PO
         ->and($code)->toBe(ExternalMoneyLedger::EXCESS)
         ->and(($this->reviews)(ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT))->toBe([])
         ->and(($this->rows)()[0]->capture_status)->toBe($status)
-        ->and(($this->rows)()[0]->ledger_kind)->toBeNull()
+        // The kind of the payment a person adopted, as the ledger tells it.
+        ->and(($this->rows)()[0]->ledger_kind)->toBe($captured === 1 && method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API) ? 'final' : null)
         ->and(($this->captures)())->toHaveCount($captured)
         ->and(($this->movements)())->toHaveCount(1);
 })->with([[ExternalMoneyLedger::ADOPT, 'captured', 1], [ExternalMoneyLedger::DECLINE, 'not_captured', 0]]);
@@ -171,7 +175,7 @@ it('never reports a payment captured before the ledger, even when it changes, is
         ->and(($this->rows)()[0]->capture_status)->toBe('captured')
         ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1)
         ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toBe([]);
-});
+})->skip(fn () => method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina imports captures made before the ledger');
 
 it('never reports a payment whose capture reference is there, even when its row is gone', function () {
     ($this->setUp)([], false);
@@ -186,7 +190,88 @@ it('never reports a payment whose capture reference is there, even when its row 
     expect(DB::table('afina_payments')->count())->toBe(1)
         ->and(($this->movements)())->toBe([])
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_movement' => null]);
-});
+})->skip(fn () => method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina imports captures made before the ledger');
+
+it('imports a payment captured before the ledger once as adopted, then withdraws it as reversed when Fakturoid removes it', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    [$capture] = ($this->captures)();
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+    $imported = ($this->movements)();
+    $row = ($this->rows)()[0];
+    $this->fake->merchant()->removePayment($this->proformaId, $paymentId);
+    ($this->sync)();
+    ($this->sync)();
+    [$removed] = ($this->movements)();
+
+    expect($imported)->toHaveCount(1)
+        ->and((array) $imported[0])->toMatchArray(['source' => 'fakturoid', 'remote_id' => (string) $paymentId, 'state' => 'adopted', 'code' => null,
+            'payment_uuid' => $capture->uuid, 'amount_minor' => 12100, 'order_local_id' => '1001'])
+        ->and($row)->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_movement' => $imported[0]->uuid, 'ledger_kind' => 'final'])
+        ->and([$removed->state, $removed->code])->toBe(['reversed', ExternalMoneyLedger::CASH_REVERSED])
+        ->and(($this->events)())->toBe(['existing', 'reversed'])
+        ->and(DB::table('afina_payments')->count())->toBe(1)
+        ->and(($this->rows)()[0]->capture_status)->toBe('removed')
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
+
+it('imports a changed payment captured before the ledger with what Finance captured and reports the new amount after it, once', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['ledgerOn']['on'] = true;
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 120.00]);
+    ($this->sync)();
+    ($this->sync)();
+    [$movement] = ($this->movements)();
+
+    expect([$movement->state, $movement->code, (int) $movement->amount_minor])->toBe(['adopted', ExternalMoneyLedger::CASH_CHANGED, 12000])
+        ->and(($this->events)())->toBe(['existing', 'corrected'])
+        ->and(($this->captures)())->toHaveCount(1)
+        ->and(($this->captures)()[0]->amount_minor)->toBe(12100)
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
+
+it('imports a capture whose row is gone once its row is back, from the capture reference', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $capture = ($this->captures)()[0];
+    DB::table('fakturoid_advances')->delete();
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(DB::table('afina_payments')->count())->toBe(1)
+        ->and(array_column(($this->movements)(), 'state'))->toBe(['adopted'])
+        ->and(($this->events)())->toBe(['existing'])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => $capture->uuid, 'ledger_movement' => ($this->movements)()[0]->uuid]);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
+
+it('keeps a capture made before the ledger on its old path when the ledger refuses the import, and asks again on the next pass', function () {
+    ($this->setUp)([], false);
+    ($this->issue)();
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $capture = ($this->captures)()[0];
+    // Finance holds another amount than the row: the ledger refuses it (EXTERNAL_MONEY_EXISTING_DIFFERS).
+    DB::table('afina_payments')->where('uuid', $capture->uuid)->update(['captured_minor' => 12000]);
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    $refused = [($this->movements)(), ($this->rows)()[0]->ledger_movement];
+    DB::table('afina_payments')->where('uuid', $capture->uuid)->update(['captured_minor' => 12100]);
+    ($this->sync)();
+
+    expect($refused)->toBe([[], null])
+        ->and(array_column(($this->movements)(), 'state'))->toBe(['adopted'])
+        ->and(($this->rows)()[0]->ledger_movement)->toBe(($this->movements)()[0]->uuid);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
 
 it('wakes deliveries parked on the order when a capture made before the ledger gets its row back', function () {
     ($this->setUp)([], false);
@@ -242,6 +327,47 @@ it('closes the ledger\'s open choice when the held payment is removed, and asks 
         ->and(($this->rows)()[0]->capture_status)->toBe('held')
         ->and(($this->captures)())->toBe([]);
 });
+
+it('keeps a row waiting in the ledger\'s review held when its order is cancelled, until the review is decided', function (string $action, string $status, int $captured) {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [5]]]);
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 5]));
+    ($this->sync)();
+    $waiting = ($this->rows)()[0];
+    $questions = ($this->reviews)(CaptureRecorder::PAYMENT_NOT_CAPTURED);
+    ($this->decide)($action);
+    ($this->sync)();
+    $row = ($this->rows)()[0];
+
+    expect($waiting)->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'external_money', 'hold_review_id' => null])
+        ->and($questions)->toBe([])
+        ->and($row->capture_status)->toBe($status)
+        ->and(($this->captures)())->toHaveCount($captured)
+        ->and($row->capture_ref)->toBe($captured === 1 ? ($this->captures)()[0]->uuid : null)
+        ->and($row->ledger_kind)->toBe($captured === 1 ? 'final' : null)
+        ->and(($this->reviews)(CaptureRecorder::PAYMENT_NOT_CAPTURED))->toBe([]);
+})->with([[ExternalMoneyLedger::ADOPT, 'captured', 1], [ExternalMoneyLedger::DECLINE, 'not_captured', 0]])
+    ->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
+
+it('says captured for a row a dismissed package hold marked not captured while a person adopted it in the ledger\'s review', function () {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    ($this->bank)(121.00);
+    ($this->sync)();
+    // As a pass before ACC-07fk-c left it: the package's own hold dismissed, the ledger's review still open.
+    DB::table('fakturoid_advances')->update(['capture_status' => 'not_captured', 'hold_reason' => 'order_refused']);
+    ($this->sync)();
+    $waiting = ($this->rows)()[0];
+    ($this->decide)(ExternalMoneyLedger::ADOPT);
+    ($this->sync)();
+
+    expect($waiting)->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'external_money'])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'capture_ref' => ($this->captures)()[0]->uuid, 'hold_reason' => null])
+        ->and(($this->captures)())->toHaveCount(1);
+})->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
 
 it('keeps the holds only the package knows ahead of the ledger: nothing is reported for a cancelled order', function () {
     ($this->setUp)(['orders' => ['cancelled_statuses' => [5]]]);
@@ -346,6 +472,8 @@ it('links a bank payment to the receipt a person recorded in the shop with its v
         ->and($movement->payment_uuid)->toBe($same ? $desk : null)
         ->and(($this->captures)())->toBe([])
         ->and(($this->rows)()[0]->capture_status)->toBe($same ? 'captured' : 'held')
+        // The kind of the receipt it was linked to, as the ledger tells it.
+        ->and(($this->rows)()[0]->ledger_kind)->toBe($same && property_exists(\Elcreator\aFina\Finance\External\AdoptionResult::class, 'ledgerKind') ? 'final' : null)
         ->and($this->s['origins']->mayExport($this->s['connection']->id(), $desk))->toBe(!$same);
 })->with(['the same symbol' => true, 'another reference' => false]);
 
