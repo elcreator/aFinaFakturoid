@@ -275,7 +275,14 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   payment removed in Fakturoid since the last sync is imported first and then withdrawn as reversed. When the ledger
   refuses the import (the Finance payment differs, belongs to another order or is linked to another movement; the
   receipt names the code in `ledger_import_refused`), the payment keeps the path above and the import is tried again on
-  the next sync. Rows removed before the update (`capture_status` `removed`) are not imported. With an aFina from 0.1.82
+  the next sync. A payment that was already removed when the import came (`capture_status` `removed`, no
+  `ledger_movement`) has no change left to report, so the hourly `fakturoid:advances` imports it from its row, up to
+  200 rows at a time and without a request to Fakturoid, and withdraws it as reversed in the same transaction (events
+  `existing` and `reversed`, evidence `fakturoid_payment_removed`): both are written or neither, and what the ledger
+  refuses is tried again on the next run. aFina then asks in its own review (`EXTERNAL_MONEY_CASH_REVERSED`) what
+  becomes of the money Finance still holds; the package refunds nothing and raises no second `PAYMENT_REMOVED`. A
+  payment whose `PAYMENT_REMOVED` a person has resolved or dismissed is settled: it is neither imported nor asked about
+  again. With an aFina from 0.1.82
   to 0.1.83 such payments keep the path above and are never reported to the ledger: it could not tell them from new
   money.
 - **Refund by hand of a linked bank payment.** `fakturoid:refund` also takes a Fakturoid bank payment the ledger linked

@@ -32,6 +32,7 @@ use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
 use Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand;
+use Elcreator\aFinaFakturoid\Advances\RemovedImports;
 use Elcreator\aFinaFakturoid\Advances\TaxDocumentJob;
 use Elcreator\aFinaFakturoid\Console\AdvancesCommand;
 use Elcreator\aFina\Jobs\JobHandlerRegistry;
@@ -307,6 +308,11 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(IssueIntents::class),
+        ));
+        $this->app->singleton(RemovedImports::class, static fn ($app) => new RemovedImports(
+            $app->make(Advances::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(CaptureRecorder::class),
         ));
         $this->app->singleton(InboundJob::class, static fn ($app) => new InboundJob(
             $app->make(ConnectionRepository::class),
