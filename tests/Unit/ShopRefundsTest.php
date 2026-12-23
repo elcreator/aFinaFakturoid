@@ -192,9 +192,9 @@ function fakturoidLinkedShopReceipt(object $t): object
     return $capture;
 }
 
-function fakturoidByHand(object $t, string $amount): array
+function fakturoidByHand(object $t, string $amount, string $ref = ''): array
 {
-    return fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), ['order' => '1001', '--amount' => $amount, '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank'],
+    return fakturoidRun(new \Elcreator\aFinaFakturoid\Console\RefundCommand(), ['order' => '1001', '--amount' => $amount, '--refunded-on' => '2026-12-08', '--reason' => 'sent back by bank', '--ref' => $ref],
         $t->s['reader'], $t->s['connections'], $t->s['orderRefs'], $t->s['clients'], $t->s['refunds'], $t->s['reviews'], $t->s['settings']);
 }
 
@@ -280,3 +280,63 @@ it('checks what is left again for a refund by hand that never completed', functi
     'pending' => [fn () => Fault::serverError(), RefundLog::PENDING],
     'under review' => [fn () => Fault::refused('correction_id', 'has already been corrected'), RefundLog::REVIEW],
 ]);
+
+// A return recorded in the shop that asks whether it repeats a refund by hand; `$action` decides it, null leaves it open.
+function fakturoidReturnAsked(object $t, int $amount, string $row, ?string $action = ReviewActions::DUPLICATE): void
+{
+    ($t->deliver)(($t->returned)($amount, $row));
+    $items = array_values(array_filter($t->s['reviews']->open($t->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND));
+    expect($items)->toHaveCount(1);
+
+    if ($action !== null) {
+        (new ReviewActions($t->s['reviews'], $t->s['refundLog'], $t->s['allocations'], $t->s['adoptions']))->decide($items[0]->id, $action, 'manager:3', 'checked');
+    }
+}
+
+// Of 121.00: 24.20 sent back by hand and recorded in the shop leaves 96.80 once a person says it is the same money.
+it('counts a return a person called a duplicate once in what is left to refund by hand', function (?string $action, string $over, string $left) {
+    fakturoidLinkedShopReceipt($this);
+    fakturoidByHand($this, '24.20');
+    fakturoidReturnAsked($this, 2420, '12', $action);
+    [, $refused] = fakturoidByHand($this, $over);
+    [, $taken] = fakturoidByHand($this, $left);
+
+    // One invoice takes one correction, so the refund within the limit is a person's.
+    expect($refused)->toContain(OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and($taken)->not->toContain(OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and($taken)->toContain(ReviewRequired::CORRECTION_EXISTS);
+})->with(['a duplicate' => [ReviewActions::DUPLICATE, '96.81', '96.80'], 'both real' => [ReviewActions::BOTH_REAL, '72.61', '72.60'], 'not decided yet' => [null, '72.61', '72.60']]);
+
+it('takes back no more duplicates than there are refunds by hand of that amount', function (array $refs) {
+    fakturoidLinkedShopReceipt($this);
+
+    foreach ($refs as $ref) {
+        fakturoidByHand($this, '24.20', $ref);
+    }
+
+    fakturoidReturnAsked($this, 2420, '12');
+    fakturoidReturnAsked($this, 2420, '13');
+    [, $refused] = fakturoidByHand($this, '72.61');
+    [, $taken] = fakturoidByHand($this, '72.60');
+
+    // Two refunds of 24.20 either way: two by hand recorded in the shop, or one by hand and one more in the shop.
+    expect($refused)->toContain(OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and($taken)->not->toContain(OrderRefused::REFUND_EXCEEDS_BANK);
+})->with(['two by hand, both recorded' => [['TX-1', 'TX-2']], 'one by hand, two returns' => [['TX-1']]]);
+
+it('completes an unfinished refund by hand once its return in the shop is called a duplicate of it', function () {
+    fakturoidLinkedShopReceipt($this);
+    $this->fake->inject(Fault::refused('correction_id', 'has already been corrected'), 'POST', 'accounts/*/invoices.json');
+    fakturoidByHand($this, '121.00');
+    fakturoidReturnAsked($this, 12100, '12', null);
+    [, $undecided] = fakturoidByHand($this, '121.00');
+    $before = ($this->corrections)();
+    $item = array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::POSSIBLE_DUPLICATE_REFUND))[0];
+    (new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']))->decide($item->id, ReviewActions::DUPLICATE, 'manager:3', 'the same money');
+    [$code] = fakturoidByHand($this, '121.00');
+
+    expect($undecided)->toContain(OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and($before)->toBe([])
+        ->and($code)->toBe(0)
+        ->and(array_column(($this->corrections)(), 'total'))->toBe([-121.0]);
+});

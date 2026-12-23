@@ -23,6 +23,7 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Issuers\OrderClaims;
 use Elcreator\aFinaFakturoid\Orders\OrderReader;
+use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
@@ -404,7 +405,9 @@ final class Refunds
         $fact = 'manual-' . substr(hash('sha256', implode('|', $ref === '' ? $key : [...$key, 'ref:' . $ref])), 0, 24);
         // What the bank transfers have left: refunded in Finance or by hand here before (a replay of this very refund aside).
         $left = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $bank))
-            - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact);
+            - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact)
+            // One both refunded by hand and recorded in the shop is in both sums above; never more than Finance refunded.
+            + min($this->recordedTwice($connection, $order, $money->currency, $fact), array_sum(array_map(static fn (PaymentRecord $p) => $p->refundedMinor, $bank)));
 
         // A completed refund run again corrects nothing more, and its return may have been recorded in the shop since and
         // count in Finance too. One that never completed is checked again: another refund may have used what was left.
@@ -431,6 +434,31 @@ final class Refunds
                 'reason' => $reason === null ? null : mb_substr($reason, 0, 191)]));
 
         return $receipt + ['review' => ReviewRequired::REFUND_NOT_IN_SHOP, 'review_id' => $item->id];
+    }
+
+    /**
+     * What the returns recorded in the shop that a person called duplicates of a refund by hand add up to. A duplicate has
+     * the amount of its refund by hand, and each of those (`$fact`, the one being made, among them) takes one at most.
+     */
+    private function recordedTwice(Connection $connection, OrderSnapshot $order, string $currency, string $fact): int
+    {
+        $duplicates = [];
+
+        foreach ($this->log->askedAsDuplicate($connection->id(), $order->source, $order->localId, $currency) as $row) {
+            $item = $this->reviews->find((int) $row->review_id);
+
+            if ($item !== null && $item->status === ReviewItem::DISMISSED && ($item->details['by_hand'] ?? null) === true) {
+                $duplicates[(int) $row->amount_minor] = ($duplicates[(int) $row->amount_minor] ?? 0) + 1;
+            }
+        }
+
+        $sum = 0;
+
+        foreach ($duplicates as $amount => $count) {
+            $sum += $amount * min($count, $this->log->manualCount($connection->id(), $order->source, $order->localId, $currency, $amount, $fact));
+        }
+
+        return $sum;
     }
 
     /** @return array<string, true> the Finance payments the order's captured bank payments stand for, by uuid */

@@ -461,6 +461,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     the order was already refunded by hand, the return is probably that refund, recorded in the shop as
     `REFUND_NOT_IN_SHOP` asks. Its delivery parks on `POSSIBLE_DUPLICATE_REFUND`: **Duplicate** corrects nothing,
     **Both refunds are real** goes on as a second refund. A return of another amount is taken as another refund.
+    What is left to refund by hand counts the return and the refund by hand once after **Duplicate**, and both until
+    the review is decided. Running a completed `fakturoid:refund` again stays a repeat; one that never completed is
+    checked against what is left again (`REFUND_EXCEEDS_BANK`).
   - *Known limits.* Do not run `fakturoid:refund` for money whose return the shop has recorded already: the command
     takes it for another refund. aFina's ledger has no way to say that a refund is the external one that settled a
     correction, so after **Duplicate** it still lists the shop's refund as one without a correction: the correction of the refund by
