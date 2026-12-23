@@ -11,6 +11,8 @@ use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
+use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
@@ -565,3 +567,197 @@ it('multiplies a unit price finer than the currency by its quantity before round
         ['quantity' => '-1000', 'unit_price' => '0.0042', 'vat_rate' => '21'],
     ], 'without_vat', 'CZK'))->toBe(['0' => [-100, 0], '21' => [-420, -88]]);
 });
+
+// ACC-12fk-x: a reservation reissued as the credit note Fakturoid issued.
+
+/** The refund's correction reserved with 21.00 while its credit note comes to 25.41, and another correction under the next key. */
+function fakturoidReissueCase(object $t): object
+{
+    ($t->paid)();
+    $t->fake->advance(3600);
+    $t->fake->switch('correction_ignores_price_mode');
+    $t->issued = $t->s['orderRefs']->invoice($t->s['connection'], fakturoidOrder());
+    $t->issue = fn (?LedgerCorrections $ledger = null, int $expected = 2100) => (new Corrections($t->s['issuer'], $t->s['issueIntents'], $t->s['orderRefs'], $t->s['recorder'], $t->s['queries'],
+        $t->s['registry'], $t->s['runner'], $t->s['reviews'], $t->s['settings'], $t->s['clock'], $ledger))->issue($t->s['connection'], fakturoidOrder(), $t->issued,
+            (array) $t->s['client']->get("invoices/{$t->issued->id}.json")->data, 'refund-fact-1', [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']],
+            Corrections::GROSS, '2026-12-08', 'refunds.reason', $expected, $t->s['client']);
+    $t->reserveAs = fn (string $key, int $base, int $vat) => (new CorrectionLedger())->reserve(new Correction(($t->original)(), LedgerCorrections::SOURCE, $key, 'CZK',
+        [new CorrectionLine('21', $base, $vat)], reasonCode: 'refund'));
+    $t->states = fn () => array_map(fn (CorrectionRecord $r) => [$r->key, $r->status, $r->documentId !== null], ($t->ours)());
+
+    return $t;
+}
+
+dataset('reissue', [
+    'reissue()' => fn () => method_exists(CorrectionLedger::class, 'reissue') ? true : test()->markTestSkipped('this aFina has no reissue() (0.1.85)'),
+    'an aFina without it' => fn () => false,
+]);
+
+it('reissues the reservation as the credit note, and a repeat finds it', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+
+    $receipt = ($this->issue)($ledger);
+    $again = ($this->issue)($ledger);
+    $records = ($this->ours)();
+
+    expect(($this->states)())->toBe([[($this->key)(), CorrectionRecord::ABANDONED, false], [($this->key)() . '/2', CorrectionRecord::ISSUED, true]])
+        ->and($receipt['ledger_correction_id'])->toBe($records[1]->id)
+        ->and($again['ledger_correction_id'])->toBe($records[1]->id)
+        ->and($records[0]->reissuedAs ?? null)->toBe($reissues ? $records[1]->id : null)
+        ->and(($this->corrections)())->toHaveCount(1);
+})->with('reissue');
+
+it('keeps the reservation when the credit note cannot be recorded, and records it on the next delivery', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    DB::unprepared("CREATE TRIGGER acc12_stop BEFORE INSERT ON afina_document_corrections WHEN NEW.status = 'issued' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+
+    expect(fn () => ($this->issue)($ledger))->toThrow(Exception::class, 'stopped')
+        ->and(($this->states)())->toBe([[($this->key)(), CorrectionRecord::PENDING, false]]);
+
+    DB::unprepared('DROP TRIGGER acc12_stop');
+
+    expect(($this->issue)($ledger))->toHaveKey('ledger_correction_id')
+        ->and(($this->states)())->toBe([[($this->key)(), CorrectionRecord::ABANDONED, false], [($this->key)() . '/2', CorrectionRecord::ISSUED, true]])
+        ->and(($this->corrections)())->toHaveCount(1);
+})->with('reissue');
+
+it('keeps the reservation and asks a person when the next key holds another correction', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    ($this->reserveAs)(($this->key)() . '/2', -100, -21);
+
+    // The total is the expected one, so only the ledger's refusal raises the review.
+    $receipt = ($this->issue)($ledger, 2541);
+    ($this->issue)($ledger, 2541);
+    $reviews = $this->s['reviews']->open($this->s['connection']->id());
+
+    expect($receipt)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+        ->and(($this->states)())->toBe([[($this->key)() . '/2', CorrectionRecord::PENDING, false], [($this->key)(), CorrectionRecord::PENDING, false]])
+        ->and($reviews)->toHaveCount(1)
+        ->and($reviews[0]->details)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'expected_minor' => -2541, 'total_minor' => -2541]);
+
+    // Once a person closed it, a repeat asks nothing again and the reservation still stands.
+    $this->s['reviews']->resolve($reviews[0]->id, 'manager:7', 'checked');
+    expect(($this->issue)($ledger, 2541))->not->toHaveKey('review')
+        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([])
+        ->and(($this->ours)()[1]->status)->toBe(CorrectionRecord::PENDING);
+})->with('reissue');
+
+it('keeps the reservation and asks a person when the ledger refuses the reissued credit note', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    // 25.40 of the invoice is left beside this one: the reserved 21.00 fits, the credit note's 25.41 does not.
+    ($this->reserveAs)(($this->key)('refund-fact-2'), -7901, -1659);
+
+    // The total is the expected one, so only the ledger's refusal raises the review.
+    $receipt = ($this->issue)($ledger, 2541);
+    ($this->issue)($ledger, 2541);
+    $reviews = $this->s['reviews']->open($this->s['connection']->id());
+
+    expect($receipt)->toMatchArray(['ledger_error' => 'exceeds_correctable', 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+        ->and(($this->states)())->toBe([[($this->key)('refund-fact-2'), CorrectionRecord::PENDING, false], [($this->key)(), CorrectionRecord::PENDING, false]])
+        ->and($reviews)->toHaveCount(1)
+        ->and($reviews[0]->details)->toMatchArray(['ledger_error' => 'exceeds_correctable', 'expected_minor' => -2541, 'total_minor' => -2541]);
+})->with('reissue');
+
+it('asks a person about a next key held by another correction also when the total was accepted before, but not after a dismissal', function (bool $dismissed) {
+    fakturoidReissueCase($this);
+    $review = $this->s['reviews']->find(($this->issue)()['review_id']);
+    $this->s['reviews']->{$dismissed ? 'dismiss' : 'resolve'}($review->id, 'manager:7', 'total checked');
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries());
+    ($this->reserveAs)(($this->key)(), -1736, -364);
+    ($this->reserveAs)(($this->key)() . '/2', -100, -21);
+
+    $receipt = ($this->issue)($ledger);
+
+    if ($dismissed) {
+        // Final: no refund payment is recorded, whatever the ledger says.
+        expect($receipt)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'review_dismissed' => $review->id])->not->toHaveKey('review');
+
+        return;
+    }
+
+    expect($receipt)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+        ->and($receipt['review_id'])->not->toBe($review->id);
+
+    // Accepted with the conflict on it, it is not asked again.
+    $this->s['reviews']->resolve($receipt['review_id'], 'manager:7', 'conflict checked');
+    expect(($this->issue)($ledger))->not->toHaveKey('review');
+})->with(['accepted' => false, 'dismissed' => true]);
+
+it('asks a person when a cancel correction met again cannot be reissued, and keeps its reservation', function (string $other, string $error) {
+    ($this->setUp)(['orders' => ['cancelled_statuses' => [9]]]);
+    $this->s['exporter']->export($this->s['connection'], ($this->order)(), $this->s['client'], \Elcreator\aFinaFakturoid\Export\InvoiceExporter::MANUAL);
+    $this->fake->advance(3600);
+    $key = Corrections::operationKey($this->s['connection'], fakturoidOrder(), Corrections::CANCEL);
+    $without = new Corrections($this->s['issuer'], $this->s['issueIntents'], $this->s['orderRefs'], $this->s['recorder'], $this->s['queries'],
+        $this->s['registry'], $this->s['runner'], $this->s['reviews'], $this->s['settings'], $this->s['clock']);
+    $issued = $this->s['orderRefs']->invoice($this->s['connection'], fakturoidOrder());
+    $invoice = (array) $this->s['client']->get("invoices/{$issued->id}.json")->data;
+
+    // Another correction holds 1.21: under the next key, or elsewhere, where the whole credit note no longer fits.
+    foreach ([$key => [-9000, -1890], $key . $other => [-100, -21]] as $k => [$base, $vat]) {
+        (new CorrectionLedger())->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, $k, 'CZK', [new CorrectionLine('21', $base, $vat)], reasonCode: 'cancel'));
+    }
+
+    $correction = $without->issue($this->s['connection'], fakturoidOrder(), $issued, $invoice, Corrections::CANCEL, Corrections::cancelLines($invoice),
+        (string) $invoice['vat_price_mode'], '2026-12-08', 'orders.cancel_reason', 12100, $this->s['client']);
+    $receipt = $this->s['corrections']->recordCancelInLedger($this->s['connection'], fakturoidOrder(), $issued,
+        $this->s['orderRefs']->correction($this->s['connection'], fakturoidOrder()), $correction, $invoice);
+
+    expect($receipt)->toMatchArray(['ledger_error' => $error, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
+        ->and(array_map(fn (CorrectionRecord $r) => $r->status, ($this->ours)()))->toBe([CorrectionRecord::PENDING, CorrectionRecord::PENDING]);
+})->with([
+    'the next key is taken' => ['/2', LedgerCorrections::TARGET_TAKEN],
+    'more than is left' => ['/other', 'exceeds_correctable'],
+]);
+
+it('reads the same credit note under the next key as done and keeps the reservation', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $document = ($this->issue)()['document_id'];
+    $done = (new CorrectionLedger())->record(new Correction(($this->original)(), LedgerCorrections::SOURCE, ($this->key)() . '/2', 'CZK', [], documentId: $document, issuedOn: '2026-12-08', reasonCode: 'refund'));
+    ($this->reserveAs)(($this->key)(), -1736, -364);
+
+    $receipt = ($this->issue)(new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues));
+
+    expect($receipt)->toMatchArray(['ledger_correction_id' => $done->id])->not->toHaveKey('ledger_error')
+        ->and(($this->states)())->toBe([[($this->key)() . '/2', CorrectionRecord::ISSUED, true], [($this->key)(), CorrectionRecord::PENDING, false]]);
+})->with('reissue');
+
+it('finds the corrections under the next keys of an operation key close to the length limit', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $document = ($this->issue)()['document_id'];
+    $key = str_pad('afinafakturoid/long/', 191, 'k');
+    $next = InvoiceIssuer::key($key . '/2');
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    $adopt = fn () => $ledger->adopt(($this->original)(), $key, 'CZK', $document, '2026-12-08', 'by hand', 'manager:7');
+    ($this->reserveAs)($key, -1736, -364);
+
+    $adopted = $adopt();
+
+    // A stale repeat still names the first key.
+    expect($adopt())->toBe($adopted)
+        ->and(($this->states)())->toBe([[$key, CorrectionRecord::ABANDONED, false], [$next, CorrectionRecord::ISSUED, true]])
+        ->and($ledger->documented(($this->original)(), $key, CorrectionAdoptions::NOT_DUE)?->id)->toBe($adopted['id'])
+        ->and($ledger->prior(($this->original)(), $key))->toBe([])
+        ->and($ledger->taken(($this->original)(), $key))->toBe(['taken' => [], 'unknown' => false]);
+})->with('reissue');
+
+it('adopts a reservation held under a next key and finds it by the operation\'s own key', function (bool $reissues) {
+    fakturoidReissueCase($this);
+    $document = ($this->issue)()['document_id'];
+    $key = str_pad('afinafakturoid/long/', 191, 'k');
+    $next = InvoiceIssuer::key($key . '/2');
+    $ledger = new LedgerCorrections(new CorrectionLedger(), new CorrectionQueries(), reissues: $reissues);
+    $ledger->abandon(($this->reserveAs)($key, -1736, -364)->id, LedgerCorrections::ISSUER_REFUSED);
+    ($this->reserveAs)($next, -1736, -364);
+
+    expect($ledger->pending(($this->original)(), $key)?->key)->toBe($next);
+
+    $adopted = $ledger->adopt(($this->original)(), $next, 'CZK', $document, '2026-12-08', 'by hand', 'manager:7', base: $key);
+
+    expect($ledger->documented(($this->original)(), $key, CorrectionAdoptions::NOT_DUE)?->id)->toBe($adopted['id'])
+        ->and(($this->ours)()[2]->key)->toBe(InvoiceIssuer::key($key . '/3'));
+})->with('reissue');

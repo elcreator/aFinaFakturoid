@@ -32,14 +32,21 @@ final class LedgerCorrections
     public const TYPE_UNSUPPORTED = 'correction_type_unsupported';
     public const ISSUER_REFUSED = 'issuer_refused';
     public const TOTAL_DIFFERS = 'issued_total_differs';
+    /** The next key a credit note would be reissued under holds another correction: the reservation stays. */
+    public const TARGET_TAKEN = 'reissue_target_exists';
     private const MAX_KEYS = 20;
     private bool $installed = false;
     private readonly bool $applies;
+    private readonly bool $reissues;
 
-    /** @param bool|null $applies whether the ledger takes a credit applied to the original itself (aFina's ACC-12s); null: asked */
-    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries, ?bool $applies = null)
+    /**
+     * @param bool|null $applies whether the ledger takes a credit applied to the original itself (aFina's ACC-12s); null: asked
+     * @param bool|null $reissues whether the ledger has reissue() (aFina 0.1.85); null: asked
+     */
+    public function __construct(private readonly CorrectionLedger $ledger, private readonly CorrectionQueries $queries, ?bool $applies = null, ?bool $reissues = null)
     {
         $this->applies = $applies ?? defined(Settlement::class . '::APPLIED');
+        $this->reissues = $reissues ?? method_exists(CorrectionLedger::class, 'reissue');
     }
 
     /** The ledger of this aFina, or null when it has none (before 0.1.81). */
@@ -54,9 +61,17 @@ final class LedgerCorrections
         return $this->applies;
     }
 
-    /** Whether aFina's migrations made the ledger's tables: asked through the ledger, until they are there. */
+    /**
+     * Whether aFina's migrations made the ledger's tables, asked until they are there. The kernel's own installed()
+     * (0.1.85) answers false also when the database cannot be asked, so only its yes is final: a no, like an aFina
+     * without it, is settled by reading the ledger, which tells a missing table from a failure.
+     */
     public function installed(): bool
     {
+        if (!$this->installed && method_exists($this->queries, 'installed')) {
+            $this->installed = $this->queries->installed();
+        }
+
         if (!$this->installed) {
             try {
                 $this->queries->find('00000000-0000-0000-0000-000000000000');
@@ -116,7 +131,7 @@ final class LedgerCorrections
 
     /**
      * Records the issued correction with its credit note. A reservation whose amount the credit note does not match is
-     * abandoned, and the credit note is recorded under the next key with what it says.
+     * reissued: abandoned, with the credit note recorded under the next key with what it says.
      *
      * @param array<string, array{0: int, 1: int}> $rates the reserved amounts, used only when the credit note tells none
      * @return array{id: string, status: string}
@@ -129,19 +144,14 @@ final class LedgerCorrections
             documentId: $documentId, issuedOn: $issuedOn, reasonCode: $reason);
 
         try {
-            $stored = $this->ledger->record($record($live, []));
+            // The next key counts from the operation's own, so a retry finds the credit note where it is recorded now.
+            $stored = $this->issueReserved($originalId, $live, $key, static fn (string $key) => $record($key, []));
         } catch (CorrectionException $e) {
-            $pending = $this->find($originalId, $live);
-
-            if ($e->reason === 'lines_required' && $pending === null) {
-                $stored = $this->ledger->record($record($live, $lines === null ? self::lines($rates) : self::keyed($lines)));
-            } elseif ($e->reason === 'document_mismatch' && $pending?->status === CorrectionRecord::PENDING) {
-                $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
-                // From the operation's own key, so a retry finds the credit note where it is recorded now.
-                $stored = $this->ledger->record($record($this->liveKey($originalId, $key), []));
-            } else {
+            if ($e->reason !== 'lines_required' || $this->find($originalId, $live) !== null) {
                 throw $e;
             }
+
+            $stored = $this->ledger->record($record($live, $lines === null ? self::lines($rates) : self::keyed($lines)));
         }
 
         return ['id' => $stored->id, 'status' => $stored->status];
@@ -150,33 +160,19 @@ final class LedgerCorrections
     /**
      * Issues the reserved correction under `$key` by the external route: a person issued it outside the API (in
      * Fakturoid's own screens), and `$evidence` names the document. `$relation` is the reservation's.
+     * `$base` is the operation's own key when `$key` is one of its next keys.
      *
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
     public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor,
-        string $relation = Correction::CORRECTS, string $reason = 'refund'): array
+        string $relation = Correction::CORRECTS, string $reason = 'refund', ?string $base = null): array
     {
         $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], $relation, documentId: $documentId, issuedOn: $issuedOn,
             route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $reason);
 
-        // One transaction, so a failure between letting the reservation go and recording the document never leaves it
-        // released and unrecorded. Its first statement is the ledger's lock of the original (record() takes it before it
-        // reads), so what the steps after read is what other workers committed.
-        $stored = DB::connection()->transaction(function () use ($originalId, $key, $record): CorrectionRecord {
-            try {
-                return $this->ledger->record($record($key));
-            } catch (CorrectionException $e) {
-                if ($e->reason !== 'document_mismatch' || ($pending = $this->find($originalId, $key))?->status !== CorrectionRecord::PENDING) {
-                    throw $e;
-                }
-
-                // A document within the rounding tolerance of the reservation: it counts with what it says, as record() does.
-                $this->ledger->abandon($pending->id, self::TOTAL_DIFFERS);
-
-                return $this->ledger->record($record($this->liveKey($originalId, $key)));
-            }
-        });
+        // A document within the rounding tolerance of the reservation counts with what it says, as in record().
+        $stored = $this->issueReserved($originalId, $key, $base ?? $key, $record);
 
         return ['id' => $stored->id, 'status' => $stored->status];
     }
@@ -185,7 +181,7 @@ final class LedgerCorrections
     public function pending(string $originalId, string $key): ?CorrectionRecord
     {
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->source === self::SOURCE && $r->status === CorrectionRecord::PENDING && ($r->key === $key || str_starts_with($r->key, $key . '/'))) {
+            if ($r->status === CorrectionRecord::PENDING && self::under($r, $key)) {
                 return $r;
             }
         }
@@ -202,7 +198,7 @@ final class LedgerCorrections
         $found = null;
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
+            if (self::under($r, $key)
                 && (($r->status === CorrectionRecord::ISSUED && $r->route === Correction::EXTERNAL) || ($r->status === CorrectionRecord::ABANDONED && $r->reasonCode === $notDue))) {
                 $found = $r;
             }
@@ -294,7 +290,7 @@ final class LedgerCorrections
         $unknown = false;
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->status === CorrectionRecord::ABANDONED || ($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+            if ($r->status === CorrectionRecord::ABANDONED || self::under($r, $exceptKey)) {
                 continue;
             }
 
@@ -324,7 +320,7 @@ final class LedgerCorrections
         $out = [];
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if (!($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+            if (!self::under($r, $exceptKey)) {
                 $out[] = ['source' => $r->source, 'key' => $r->key, 'status' => $r->status, 'net_minor' => $r->netMinor, 'blocked' => $r->blockedCode,
                     'route' => $r->route, 'issued_on' => $r->issuedOn];
             }
@@ -333,8 +329,37 @@ final class LedgerCorrections
         return $out;
     }
 
-    /** The first key of the correction that is free or not abandoned. */
-    private function liveKey(string $originalId, string $key): string
+    /** The `$n`th key of the operation `$key`: its own, then `/2`, `/3` and so on. */
+    private static function nthKey(string $key, int $n): string
+    {
+        return $n === 1 ? $key : InvoiceIssuer::key($key . '/' . $n);
+    }
+
+    /**
+     * Whether the correction is recorded under `$key` or one of its next keys. A next key past the length limit ends in
+     * a hash instead of its number, so the prefix alone does not tell it.
+     */
+    private static function under(CorrectionRecord $r, string $key): bool
+    {
+        if ($r->source !== self::SOURCE) {
+            return false;
+        }
+
+        if ($r->key === $key || str_starts_with($r->key, $key . '/')) {
+            return true;
+        }
+
+        for ($n = 2; $n <= self::MAX_KEYS; $n++) {
+            if ($r->key === self::nthKey($key, $n)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** The first key of the correction that is free or not abandoned, `$except` left out. */
+    private function liveKey(string $originalId, string $key, ?string $except = null): string
     {
         $ours = [];
 
@@ -345,14 +370,93 @@ final class LedgerCorrections
         }
 
         for ($n = 1; $n <= self::MAX_KEYS; $n++) {
-            $candidate = $n === 1 ? $key : InvoiceIssuer::key($key . '/' . $n);
+            $candidate = self::nthKey($key, $n);
 
-            if (($ours[$candidate] ?? null) !== CorrectionRecord::ABANDONED) {
+            if ($candidate !== $except && ($ours[$candidate] ?? null) !== CorrectionRecord::ABANDONED) {
                 return $candidate;
             }
         }
 
         throw new CorrectionException('conflict', "Correction {$key} was abandoned " . self::MAX_KEYS . ' times.');
+    }
+
+    /**
+     * Records the issued correction under `$live`. When its document says another amount than is reserved there, the
+     * reservation is reissued under the next key of `$base`, both in one transaction, so the amount is never free in
+     * between and a refusal leaves the reservation as it was. A document recorded under one of those keys already (a
+     * repeat, or another worker's) is that correction.
+     *
+     * @param \Closure(string): Correction $correction the correction under a key
+     * @throws CorrectionException TARGET_TAKEN when the next key holds another correction, and what the ledger refuses
+     */
+    private function issueReserved(string $originalId, string $live, string $base, \Closure $correction): CorrectionRecord
+    {
+        try {
+            return $this->ledger->record($correction($live));
+        } catch (CorrectionException $e) {
+            if (($done = $this->recorded($originalId, $base, $correction($live))) !== null) {
+                return $done;
+            }
+
+            $pending = $this->find($originalId, $live);
+
+            if ($e->reason !== 'document_mismatch' || $pending?->status !== CorrectionRecord::PENDING) {
+                throw $e;
+            }
+        }
+
+        $next = $this->liveKey($originalId, $base, $live);
+
+        try {
+            return $this->reissues ? $this->ledger->reissue($pending->id, self::TOTAL_DIFFERS, $correction($next))[1]
+                : $this->swap($originalId, $pending->id, $correction($live), $correction($next));
+        } catch (CorrectionException $e) {
+            // Another worker may have reissued it meanwhile.
+            if (($done = $this->recorded($originalId, $base, $correction($next))) !== null) {
+                return $done;
+            }
+
+            throw $e->reason === 'conflict' && $this->find($originalId, $next) !== null
+                ? new CorrectionException(self::TARGET_TAKEN, "Correction {$next} is recorded already; the reservation {$live} is kept.") : $e;
+        }
+    }
+
+    /**
+     * reissue() for an aFina without it (before 0.1.85). The first statement of the transaction is the ledger's lock of
+     * the original (record() takes it before it reads), so what the steps after read is what other workers committed.
+     */
+    private function swap(string $originalId, string $pendingId, Correction $reserved, Correction $next): CorrectionRecord
+    {
+        return DB::connection()->transaction(function () use ($originalId, $pendingId, $reserved, $next): CorrectionRecord {
+            try {
+                return $this->ledger->record($reserved);
+            } catch (CorrectionException $e) {
+                if ($e->reason !== 'document_mismatch') {
+                    throw $e;
+                }
+            }
+
+            if ($this->find($originalId, $next->key) !== null) {
+                throw new CorrectionException('conflict', "Correction {$next->key} is recorded already.");
+            }
+
+            $this->ledger->abandon($pendingId, self::TOTAL_DIFFERS);
+
+            return $this->ledger->record($next);
+        });
+    }
+
+    /** The issued correction the document of `$c` stands for under `$base` or one of its next keys, if any. */
+    private function recorded(string $originalId, string $base, Correction $c): ?CorrectionRecord
+    {
+        foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
+            if ($r->status === CorrectionRecord::ISSUED && $r->documentId === $c->documentId && $r->relation === $c->relation
+                && $r->currency === $c->currency && self::under($r, $base)) {
+                return $r;
+            }
+        }
+
+        return null;
     }
 
     private function find(string $originalId, string $key): ?CorrectionRecord
