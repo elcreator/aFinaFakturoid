@@ -406,10 +406,11 @@ final class Refunds
         $left = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $bank))
             - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact);
 
-        // A repeat passed the limit before; its return may have been recorded in the shop since and count in Finance too.
-        $known = $this->log->find($connection->id(), $fact);
+        // A completed refund run again corrects nothing more, and its return may have been recorded in the shop since and
+        // count in Finance too. One that never completed is checked again: another refund may have used what was left.
+        $done = in_array($this->log->find($connection->id(), $fact)?->status, [RefundLog::CORRECTED, RefundLog::CANCELLED], true);
 
-        if (($known === null || $known->status === RefundLog::SKIPPED) && $money->amount_minor > $left) {
+        if (!$done && $money->amount_minor > $left) {
             throw new OrderRefused(OrderRefused::REFUND_EXCEEDS_BANK, "The refund of order {$order->localId} is larger than what its bank transfers captured from Fakturoid have left to refund ("
                 . max(0, $left) . " minor units of {$money->currency}).");
         }

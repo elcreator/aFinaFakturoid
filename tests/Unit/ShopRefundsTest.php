@@ -19,6 +19,7 @@ use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
+use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\DB;
 
@@ -260,3 +261,22 @@ it('still repeats a refund by hand after its return was recorded in the shop, an
         ->and($out)->toContain(OrderRefused::REFUND_EXCEEDS_BANK)
         ->and(($this->corrections)())->toHaveCount(1);
 });
+
+it('checks what is left again for a refund by hand that never completed', function (Fault $fault, string $status) {
+    fakturoidLinkedShopReceipt($this);
+    $this->fake->inject($fault, 'POST', 'accounts/*/invoices.json');
+    [$first] = fakturoidByHand($this, '96.80');
+    $row = DB::table(RefundLog::TABLE)->first();
+    // Another refund, of another amount, takes a part of what the unfinished one counted on.
+    ($this->returned)(3000);
+    [$retry, $out] = fakturoidByHand($this, '96.80');
+
+    expect($first)->toBe(1)
+        ->and($row->status)->toBe($status)
+        ->and($retry)->toBe(1)
+        ->and($out)->toContain(OrderRefused::REFUND_EXCEEDS_BANK)
+        ->and(($this->corrections)())->toBe([]);
+})->with([
+    'pending' => [fn () => Fault::serverError(), RefundLog::PENDING],
+    'under review' => [fn () => Fault::refused('correction_id', 'has already been corrected'), RefundLog::REVIEW],
+]);
