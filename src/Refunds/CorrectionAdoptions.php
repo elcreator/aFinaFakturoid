@@ -69,7 +69,7 @@ final class CorrectionAdoptions
      * the ledger but the item was not closed (a stop or a failure in between), that record is returned instead, so the
      * same action can be given again to close the item.
      *
-     * @return array{row: ?object, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot}|null
+     * @return array{row: ?object, record: CorrectionRecord, key: string, original: string, connection: Connection, order: OrderSnapshot}|null
      */
     public function blocked(ReviewItem $item): ?array
     {
@@ -95,14 +95,14 @@ final class CorrectionAdoptions
         $key = Corrections::operationKey($connection, $order, (string) $row->fact_ref, (bool) $row->split);
         $record = $original === null ? null : $ledger->pending($original, $key) ?? $ledger->documented($original, $key, self::NOT_DUE);
 
-        return $record === null ? null : ['row' => $row, 'record' => $record, 'original' => $original, 'connection' => $connection, 'order' => $order];
+        return $record === null ? null : ['row' => $row, 'record' => $record, 'key' => $key, 'original' => $original, 'connection' => $connection, 'order' => $order];
     }
 
     /**
      * The rest of a cancelled order's unpaid invoice held blocked for the order's item; the order as the item names it
      * in its details, and only when that is the item's subject.
      *
-     * @return array{row: null, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot}|null
+     * @return array{row: null, record: CorrectionRecord, key: string, original: string, connection: Connection, order: OrderSnapshot}|null
      */
     private function cancelled(ReviewItem $item, LedgerCorrections $ledger): ?array
     {
@@ -123,13 +123,13 @@ final class CorrectionAdoptions
         $key = Corrections::operationKey($connection, $order, Corrections::CANCEL_REST);
         $record = $ledger->pending($original, $key) ?? $ledger->documented($original, $key, self::NOT_DUE);
 
-        return $record === null ? null : ['row' => null, 'record' => $record, 'original' => $original, 'connection' => $connection, 'order' => $order];
+        return $record === null ? null : ['row' => null, 'record' => $record, 'key' => $key, 'original' => $original, 'connection' => $connection, 'order' => $order];
     }
 
     /**
      * Takes the Fakturoid document `$document` (its id) as the correction the person issued by hand.
      *
-     * @param array{row: ?object, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot} $blocked
+     * @param array{row: ?object, record: CorrectionRecord, key: string, original: string, connection: Connection, order: OrderSnapshot} $blocked
      * @throws ReviewException
      */
     public function adopt(ReviewItem $item, array $blocked, string $document, string $actor, string $reason, bool $requireReason): ReviewItem
@@ -176,7 +176,7 @@ final class CorrectionAdoptions
             $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id, $record->relation);
             $adopted = $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
                 mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64), $record->relation,
-                $row === null ? 'cancel' : 'refund');
+                $row === null ? 'cancel' : 'refund', $blocked['key']);
 
             if ($row === null) {
                 $unmatched = $adopted === null ? null : $this->applyRest($client, $invoice, $adopted['id'], $original, $currency, $issued);
@@ -215,7 +215,7 @@ final class CorrectionAdoptions
     /**
      * No correction is due for the refund after all: the reservation is abandoned, with the person's reason.
      *
-     * @param array{row: ?object, record: CorrectionRecord, original: string, connection: Connection, order: OrderSnapshot} $blocked
+     * @param array{row: ?object, record: CorrectionRecord, key: string, original: string, connection: Connection, order: OrderSnapshot} $blocked
      * @throws ReviewException
      */
     public function abandon(ReviewItem $item, array $blocked, string $actor, string $reason): ReviewItem

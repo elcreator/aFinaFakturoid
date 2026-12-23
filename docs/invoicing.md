@@ -488,8 +488,8 @@ invoice has left. The ledger moves no money and the package changes nothing else
 | Before the correction is sent | Reserved (`pending`) with its amounts per VAT rate, keyed by the correction's operation key |
 | aFina refuses it: more than is left, what is left unknown, another worker holds the rest | The review `CORRECTION_NOT_CORRECTABLE` with the reason; nothing is sent to Fakturoid |
 | Fakturoid issued it | Recorded (`issued`) with its credit note and date of issue; a repeat changes nothing |
-| The credit note's total differs from the reservation (as with `CORRECTION_TOTAL_MISMATCH`) | The reservation is abandoned (`issued_total_differs`) and the credit note recorded as Fakturoid issued it, under the next key, in one step (aFina's `reissue()` from 0.1.85), so the amount is never free in between; a repeat finds the credit note there. When aFina refuses the record, the reservation stays |
-| The next key holds another correction already | Nothing changes in the ledger and the reservation stays; the receipt says `ledger_error: reissue_target_exists` and the review `CORRECTION_TOTAL_MISMATCH` asks a person, also for a total within the tolerance. When that key holds the same credit note, it counts as recorded |
+| The credit note's total differs from the reservation (as with `CORRECTION_TOTAL_MISMATCH`) | The reservation is abandoned (`issued_total_differs`) and the credit note recorded as Fakturoid issued it, under the next key, in one step (aFina's `reissue()` from 0.1.85), so the amount is never free in between; a repeat finds the credit note there. When aFina refuses the record, the reservation stays and a person is asked (see the bullet on a refusal below) |
+| The next key holds another correction already | Nothing changes in the ledger and the reservation stays; the receipt says `ledger_error: reissue_target_exists` and the review `CORRECTION_TOTAL_MISMATCH` asks a person, also for a total within the tolerance or accepted before (a dismissed review stays final: no refund payment). When that key holds the same credit note, it counts as recorded |
 | The invoice has a correction already (`CORRECTION_EXISTS`), or Fakturoid refuses a second one | Reserved and blocked (`second_correction_unsupported`): it stays due until a person issues it in Fakturoid and records it in aFina by the external route. One with nothing left to take back is not held; the review stays `CORRECTION_EXISTS` |
 | Fakturoid offers no correction to a non-payer's partial refund (`PARTIAL_REFUND_NON_VAT`) | Reserved and blocked (`correction_type_unsupported`) |
 | Fakturoid refused it for sure (a validation error) | Abandoned (`issuer_refused`); asked again, it is reserved afresh under the next key |
@@ -531,8 +531,12 @@ invoice has left. The ledger moves no money and the package changes nothing else
 - A correction issued before the update is recorded from its credit note the next time its delivery meets it. A
   cancelled order's correction whose delivery stopped between Fakturoid's answer and the record is recorded when the
   next event of the order finds it; its credit is then applied to the invoice while it is unpaid.
-- A failure of the ledger after the correction was issued does not fail the delivery: the receipt carries
-  `ledger_error` or `ledger_settlement_error` with the ledger's reason, and aFina lists the correction's duty.
+- A refusal of the ledger after the correction was issued does not fail the delivery: the receipt carries
+  `ledger_error` or `ledger_settlement_error` with the ledger's reason, and aFina lists the correction's duty. When
+  the credit note itself is not recorded (`ledger_error`, for example `exceeds_correctable` by a few minor units
+  within the rounding tolerance), the review `CORRECTION_TOTAL_MISMATCH` also asks a person and the refund payment
+  waits, whatever the total. A review closed before counts only for the reason named on it; a dismissed one stays
+  final.
 - **Known limits.** The package records no VAT breakdown of its documents yet, so aFina checks a correction against
   the invoice in total. A refund's credit of an invoice before it was paid stays `settlement_due` in aFina; only a
   cancelled order's credit is applied to its unpaid invoice. With an aFina before 0.1.84 every credit of an unpaid

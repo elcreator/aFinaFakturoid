@@ -160,18 +160,19 @@ final class LedgerCorrections
     /**
      * Issues the reserved correction under `$key` by the external route: a person issued it outside the API (in
      * Fakturoid's own screens), and `$evidence` names the document. `$relation` is the reservation's.
+     * `$base` is the operation's own key when `$key` is one of its next keys.
      *
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
     public function adopt(string $originalId, string $key, string $currency, string $documentId, ?string $issuedOn, string $evidence, string $actor,
-        string $relation = Correction::CORRECTS, string $reason = 'refund'): array
+        string $relation = Correction::CORRECTS, string $reason = 'refund', ?string $base = null): array
     {
         $record = static fn (string $key) => new Correction($originalId, self::SOURCE, $key, $currency, [], $relation, documentId: $documentId, issuedOn: $issuedOn,
             route: Correction::EXTERNAL, evidence: $evidence, actor: $actor, reasonCode: $reason);
 
         // A document within the rounding tolerance of the reservation counts with what it says, as in record().
-        $stored = $this->issueReserved($originalId, $key, $key, $record);
+        $stored = $this->issueReserved($originalId, $key, $base ?? $key, $record);
 
         return ['id' => $stored->id, 'status' => $stored->status];
     }
@@ -180,7 +181,7 @@ final class LedgerCorrections
     public function pending(string $originalId, string $key): ?CorrectionRecord
     {
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->source === self::SOURCE && $r->status === CorrectionRecord::PENDING && ($r->key === $key || str_starts_with($r->key, $key . '/'))) {
+            if ($r->status === CorrectionRecord::PENDING && self::under($r, $key)) {
                 return $r;
             }
         }
@@ -197,7 +198,7 @@ final class LedgerCorrections
         $found = null;
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->source === self::SOURCE && ($r->key === $key || str_starts_with($r->key, $key . '/'))
+            if (self::under($r, $key)
                 && (($r->status === CorrectionRecord::ISSUED && $r->route === Correction::EXTERNAL) || ($r->status === CorrectionRecord::ABANDONED && $r->reasonCode === $notDue))) {
                 $found = $r;
             }
@@ -289,7 +290,7 @@ final class LedgerCorrections
         $unknown = false;
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->status === CorrectionRecord::ABANDONED || ($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+            if ($r->status === CorrectionRecord::ABANDONED || self::under($r, $exceptKey)) {
                 continue;
             }
 
@@ -319,13 +320,42 @@ final class LedgerCorrections
         $out = [];
 
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if (!($r->source === self::SOURCE && ($r->key === $exceptKey || str_starts_with($r->key, $exceptKey . '/')))) {
+            if (!self::under($r, $exceptKey)) {
                 $out[] = ['source' => $r->source, 'key' => $r->key, 'status' => $r->status, 'net_minor' => $r->netMinor, 'blocked' => $r->blockedCode,
                     'route' => $r->route, 'issued_on' => $r->issuedOn];
             }
         }
 
         return $out;
+    }
+
+    /** The `$n`th key of the operation `$key`: its own, then `/2`, `/3` and so on. */
+    private static function nthKey(string $key, int $n): string
+    {
+        return $n === 1 ? $key : InvoiceIssuer::key($key . '/' . $n);
+    }
+
+    /**
+     * Whether the correction is recorded under `$key` or one of its next keys. A next key past the length limit ends in
+     * a hash instead of its number, so the prefix alone does not tell it.
+     */
+    private static function under(CorrectionRecord $r, string $key): bool
+    {
+        if ($r->source !== self::SOURCE) {
+            return false;
+        }
+
+        if ($r->key === $key || str_starts_with($r->key, $key . '/')) {
+            return true;
+        }
+
+        for ($n = 2; $n <= self::MAX_KEYS; $n++) {
+            if ($r->key === self::nthKey($key, $n)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** The first key of the correction that is free or not abandoned, `$except` left out. */
@@ -340,7 +370,7 @@ final class LedgerCorrections
         }
 
         for ($n = 1; $n <= self::MAX_KEYS; $n++) {
-            $candidate = $n === 1 ? $key : InvoiceIssuer::key($key . '/' . $n);
+            $candidate = self::nthKey($key, $n);
 
             if ($candidate !== $except && ($ours[$candidate] ?? null) !== CorrectionRecord::ABANDONED) {
                 return $candidate;
@@ -420,8 +450,8 @@ final class LedgerCorrections
     private function recorded(string $originalId, string $base, Correction $c): ?CorrectionRecord
     {
         foreach ($this->queries->position($originalId)?->corrections ?? [] as $r) {
-            if ($r->source === self::SOURCE && $r->status === CorrectionRecord::ISSUED && $r->documentId === $c->documentId && $r->relation === $c->relation
-                && $r->currency === $c->currency && ($r->key === $base || str_starts_with($r->key, $base . '/'))) {
+            if ($r->status === CorrectionRecord::ISSUED && $r->documentId === $c->documentId && $r->relation === $c->relation
+                && $r->currency === $c->currency && self::under($r, $base)) {
                 return $r;
             }
         }
