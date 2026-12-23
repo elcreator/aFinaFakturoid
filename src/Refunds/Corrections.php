@@ -284,22 +284,38 @@ final class Corrections
                 $receipt += $this->applyToOriginal($receipt['ledger_correction_id'], $original, $issued->currency, $correction->issuedOn ?? $day);
             }
         }
+
+        return $receipt + $this->totalReview($connection, $order, $correction, $expectedMinor, $receipt['ledger_error'] ?? null);
+    }
+
+    /**
+     * CORRECTION_TOTAL_MISMATCH for a credit note whose total is beyond the tolerance, or whose amounts differ from its
+     * reservation and the ledger could not reissue that (LedgerCorrections::TARGET_TAKEN: the reservation is kept).
+     *
+     * @return array<string, mixed>
+     */
+    private function totalReview(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, int $expectedMinor, ?string $ledgerError): array
+    {
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
+        $taken = $ledgerError === LedgerCorrections::TARGET_TAKEN;
 
         // A person already closed the review of this very total: resolved, it stands accepted; dismissed, it is final.
         $closed = $this->reviews->lastClosed($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order));
         $decided = $closed !== null && (int) ($closed->details['correction_id'] ?? 0) === $correction->id
-            && (int) ($closed->details['total_minor'] ?? 0) === $correction->totalMinor ? $closed : null;
+            && (int) ($closed->details['total_minor'] ?? 0) === (int) $correction->totalMinor ? $closed : null;
 
         if ($decided?->status === ReviewItem::DISMISSED) {
-            $receipt += ['review_dismissed' => $decided->id];
-        } elseif ($decided === null && $correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance) {
-            $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order),
-                ['correction_id' => $correction->id, 'expected_minor' => -$expectedMinor, 'total_minor' => $correction->totalMinor]);
-            $receipt += ['review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'review_id' => $item->id];
+            return ['review_dismissed' => $decided->id];
         }
 
-        return $receipt;
+        if ($decided === null && ($taken || ($correction->totalMinor !== null && abs($correction->totalMinor + $expectedMinor) > $tolerance))) {
+            $item = $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, SubjectResolver::orderKey($order),
+                ['correction_id' => $correction->id, 'expected_minor' => -$expectedMinor, 'total_minor' => $correction->totalMinor] + ($taken ? ['ledger_error' => $ledgerError] : []));
+
+            return ['review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH, 'review_id' => $item->id];
+        }
+
+        return [];
     }
 
     /**
@@ -330,7 +346,7 @@ final class Corrections
      *
      * @param array{document_id: string} $recorded what record() answered
      * @param array<string, mixed>|null $invoice
-     * @return array<string, string>
+     * @return array<string, mixed>
      */
     public function recordCancelInLedger(Connection $connection, OrderSnapshot $order, IssuedInvoice $issued, IssuedInvoice $correction, array $recorded, ?array $invoice = null): array
     {
@@ -342,6 +358,10 @@ final class Corrections
 
         $receipt = $this->recordInLedger($original, self::operationKey($connection, $order, self::CANCEL), $issued->currency, [], $recorded['document_id'],
             $correction->issuedOn, 'cancel');
+
+        if (($receipt['ledger_error'] ?? null) === LedgerCorrections::TARGET_TAKEN) {
+            return $receipt + $this->totalReview($connection, $order, $correction, abs((int) $issued->totalMinor), $receipt['ledger_error']);
+        }
 
         return $receipt + (isset($receipt['ledger_correction_id']) && $invoice !== null && self::unpaid($invoice)
             ? $this->applyToOriginal($receipt['ledger_correction_id'], $original, $issued->currency, $correction->issuedOn) : []);

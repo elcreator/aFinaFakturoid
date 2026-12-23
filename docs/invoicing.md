@@ -467,7 +467,8 @@ invoice has left. The ledger moves no money and the package changes nothing else
 | Before the correction is sent | Reserved (`pending`) with its amounts per VAT rate, keyed by the correction's operation key |
 | aFina refuses it: more than is left, what is left unknown, another worker holds the rest | The review `CORRECTION_NOT_CORRECTABLE` with the reason; nothing is sent to Fakturoid |
 | Fakturoid issued it | Recorded (`issued`) with its credit note and date of issue; a repeat changes nothing |
-| The credit note's total differs from the reservation (as with `CORRECTION_TOTAL_MISMATCH`) | The reservation is abandoned (`issued_total_differs`) and the credit note recorded as Fakturoid issued it, under the next key |
+| The credit note's total differs from the reservation (as with `CORRECTION_TOTAL_MISMATCH`) | The reservation is abandoned (`issued_total_differs`) and the credit note recorded as Fakturoid issued it, under the next key, in one step (aFina's `reissue()` from 0.1.85), so the amount is never free in between; a repeat finds the credit note there. When aFina refuses the record, the reservation stays |
+| The next key holds another correction already | Nothing changes in the ledger and the reservation stays; the receipt says `ledger_error: reissue_target_exists` and the review `CORRECTION_TOTAL_MISMATCH` asks a person, also for a total within the tolerance. When that key holds the same credit note, it counts as recorded |
 | The invoice has a correction already (`CORRECTION_EXISTS`), or Fakturoid refuses a second one | Reserved and blocked (`second_correction_unsupported`): it stays due until a person issues it in Fakturoid and records it in aFina by the external route. One with nothing left to take back is not held; the review stays `CORRECTION_EXISTS` |
 | Fakturoid offers no correction to a non-payer's partial refund (`PARTIAL_REFUND_NON_VAT`) | Reserved and blocked (`correction_type_unsupported`) |
 | Fakturoid refused it for sure (a validation error) | Abandoned (`issuer_refused`); asked again, it is reserved afresh under the next key |
@@ -489,6 +490,8 @@ invoice has left. The ledger moves no money and the package changes nothing else
   reservation is abandoned as `issued_total_differs`). One document stands for one correction: the ledger refuses it
   for a second refund. The second releases the held amount (`no_correction_due`) and always needs a reason, kept on
   the refund's row. A refund documented either way is skipped when its delivery runs again (`correction_documented`).
+  When the next key holds another correction, the action is refused (`reissue_target_exists`), and the reservation and
+  the item stay.
   When the ledger took the outcome but the item did not close (a stop or a failure in between), the item stays open:
   give the same action again (the same document for `record_external`) to close it; the other action is refused.
   When aFina does not match the refund (unknown, unrelated, exhausted or in another currency), the adoption still stands and the item closes; the reason is kept as `settlement_note` in the item's details, and the open settlement stays in aFina's Obligations.

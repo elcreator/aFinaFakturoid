@@ -348,3 +348,34 @@ it('lets a person record a correction within the tolerance again when the item w
             [CorrectionRecord::ISSUED, Correction::EXTERNAL, -2421],
         ]);
 });
+
+it('keeps the item and the reservation when the next key holds another correction', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $key = ($this->ours)()[1]->key;
+    (new \Elcreator\aFina\Documents\Corrections\CorrectionLedger())->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, $key . '/2', 'CZK',
+        [new \Elcreator\aFina\Documents\Corrections\CorrectionLine('21', -100, -21)]));
+
+    expect(fn () => ($this->record)($item->id, (string) ($this->byHand)('24.21')))->toThrow(ReviewException::class, LedgerCorrections::TARGET_TAKEN)
+        ->and(($this->items)())->toHaveCount(1)
+        ->and(array_map(fn (CorrectionRecord $r) => [$r->key, $r->status, $r->blockedCode], array_slice(($this->ours)(), 1)))->toBe([
+            [$key, CorrectionRecord::PENDING, LedgerCorrections::SECOND_UNSUPPORTED],
+            [$key . '/2', CorrectionRecord::PENDING, null],
+        ]);
+});
+
+it('takes a correction another request reissued meanwhile as recorded', function () {
+    ($this->refund)('refund-fact-1');
+    ($this->refund)('refund-fact-2');
+    [$item] = ($this->items)();
+    $document = (string) ($this->byHand)('24.21');
+    $row = DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first();
+    $stale = $this->s['adoptions']->blocked($item);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
+    expect(fn () => $this->s['adoptions']->adopt($item, $stale, $document, 'manager:7', 'issued by hand', false))->toThrow(ReviewException::class);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+
+    expect($this->s['adoptions']->adopt($item, $stale, $document, 'manager:8', 'issued by hand', false)->status)->toBe('resolved')
+        ->and(($this->ours)())->toHaveCount(3);
+});
