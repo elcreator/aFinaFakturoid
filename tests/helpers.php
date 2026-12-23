@@ -805,7 +805,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
     $s['refunds'] = new \Elcreator\aFinaFakturoid\Refunds\Refunds($s['reader'], $s['orderRefs'], $s['corrections'], $s['cancellations'], $s['issueIntents'], $s['router'],
         $s['reviews'], $s['settings'], $s['financePayments'], $s['refundLog'], $s['refundDeadlines'], $s['claims'],
         $s['allocations'] = new \Elcreator\aFinaFakturoid\Refunds\RefundAllocations($s['connections'], $s['clients'], $s['orderRefs'], $s['corrections'], $s['reviews'],
-            $s['refundLog'], $s['settings']));
+            $s['refundLog'], $s['settings']), $s['advances']);
     $s['adoptions'] = new \Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions($s['connections'], $s['clients'], $s['orderRefs'], $s['corrections'], $s['reviews'],
         $s['refundLog'], $s['settings'], $s['refundDeadlines']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],

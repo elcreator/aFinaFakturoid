@@ -513,6 +513,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(RefundDeadlines::class),
             $app->make(OrderClaims::class),
             $app->make(RefundAllocations::class),
+            $app->make(Advances::class),
         ));
         // ACC-13: a person splits a refund over the invoice's lines.
         $this->app->singleton(RefundAllocations::class, static fn ($app) => new RefundAllocations(

@@ -17,6 +17,7 @@ use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Exceptions\WaitingFor;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
+use Elcreator\aFinaFakturoid\Advances\Advances;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
@@ -69,6 +70,7 @@ final class Refunds
         private readonly ?RefundDeadlines $deadlines = null,
         private readonly OrderClaims $claims = new OrderClaims(),
         private readonly ?RefundAllocations $allocations = null,
+        private readonly ?Advances $advances = null,
     ) {
     }
 
@@ -353,7 +355,8 @@ final class Refunds
 
     /**
      * A bank transfer refunded outside Finance (`fakturoid:refund`, until KR-17): the order must hold a Finance capture
-     * of a Fakturoid payment; the refund goes the same way as one from Finance, and REFUND_NOT_IN_SHOP is raised once
+     * of a Fakturoid payment, or a payment aFina's ledger linked a Fakturoid bank payment to (a receipt recorded in the
+     * shop, named by the advance row's `capture_ref`); the refund goes the same way as one from Finance, and REFUND_NOT_IN_SHOP is raised once
      * Fakturoid has it (a correction or a cancel), since the shop learns nothing of it. A review instead is thrown.
      * The refund is known by its order, amount, day and the operator's `$ref` (a bank transfer number): the same values
      * again are a repeat, another ref is another refund.
@@ -364,7 +367,8 @@ final class Refunds
     public function bankRefund(Connection $connection, OrderSnapshot $order, Money $money, \DateTimeImmutable $refundedAt, FakturoidClient $client, ?string $reason = null, ?string $ref = null): array
     {
         $payments = ($this->financePayments)($order) ?? [];
-        $bank = array_values(array_filter($payments, static fn (PaymentRecord $p) => $p->provider === 'fakturoid' && $p->currency === $money->currency));
+        $linked = $this->linkedPayments($connection, $order);
+        $bank = array_values(array_filter($payments, static fn (PaymentRecord $p) => ($p->provider === 'fakturoid' || isset($linked[$p->id])) && $p->currency === $money->currency));
 
         if ($bank === []) {
             throw new OrderRefused(OrderRefused::REFUND_NOT_BANK, "Order {$order->localId} has no bank transfer captured from Fakturoid; a gateway payment is refunded through aFina, which issues the correction itself.");
@@ -399,6 +403,20 @@ final class Refunds
                 'reason' => $reason === null ? null : mb_substr($reason, 0, 191)]));
 
         return $receipt + ['review' => ReviewRequired::REFUND_NOT_IN_SHOP, 'review_id' => $item->id];
+    }
+
+    /** @return array<string, true> the Finance payments the order's captured bank payments stand for, by uuid */
+    private function linkedPayments(Connection $connection, OrderSnapshot $order): array
+    {
+        $linked = [];
+
+        foreach ($this->advances?->forOrder($connection->environment(), $order->source, $order->localId) ?? [] as $row) {
+            if ($row->connection_id === $connection->id() && $row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && (string) $row->capture_ref !== '') {
+                $linked[(string) $row->capture_ref] = true;
+            }
+        }
+
+        return $linked;
     }
 
     /** @return array<string, mixed> */
