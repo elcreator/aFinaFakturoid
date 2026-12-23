@@ -23,6 +23,8 @@ use Elcreator\aFinaFakturoid\Export\Capture;
  * - `refundId`: what the K44 correction links as its refund payment: the Finance refund uuid, else the fact;
  * - `refundedAt`: `refunded_at`, else the event's `occurred_at`; the day of the correction (LB-CZ-VAT-42-3);
  * - `lines`: the order lines the refund names, only when it refunds one order (Finance sends none yet);
+ * - `shopPaymentId`: the Finance payment a refund of no connection returns money of: one recorded in the shop itself, not
+ *   a gateway's;
  * - `reason`: the operator's reason for a refund recorded by hand, kept and stated on the correction.
  */
 final readonly class Refund
@@ -41,6 +43,7 @@ final readonly class Refund
         public ?string $reason = null,
         public bool $split = false,
         public ?string $legacyRef = null,
+        public ?string $shopPaymentId = null,
     ) {
     }
 
@@ -48,7 +51,7 @@ final readonly class Refund
     public function legacy(): self
     {
         return new self($this->commerceSource, $this->orderLocalId, $this->money, $this->provider, $this->refundedAt, $this->legacyRef ?? $this->factRef,
-            $this->refundId, $this->lines, $this->manual, $this->reason);
+            $this->refundId, $this->lines, $this->manual, $this->reason, shopPaymentId: $this->shopPaymentId);
     }
 
     /**
@@ -82,6 +85,7 @@ final readonly class Refund
         $at = is_string($fact->details['refunded_at'] ?? null) ? $fact->details['refunded_at'] : $event->occurred_at;
         $refundedAt = Timestamp::parse($at) ?? Timestamp::parse($event->occurred_at) ?? new \DateTimeImmutable($event->occurred_at);
         $count = count($fact->allocations);
+        $shopPaymentId = $event->source === 'afina' && $event->source_entity_type === 'payment' && $event->connection_id === null ? $event->source_entity_id : null;
         $refunds = [];
 
         foreach ($fact->allocations as $allocation) {
@@ -102,6 +106,7 @@ final readonly class Refund
                 $count === 1 ? $fact->lines : [],
                 split: $count > 1,
                 legacyRef: $count === 1 ? null : Capture::ref($factRef . ':' . rawurlencode($allocation->commerceSource) . ':' . rawurlencode($allocation->orderLocalId)),
+                shopPaymentId: $shopPaymentId,
             );
         }
 

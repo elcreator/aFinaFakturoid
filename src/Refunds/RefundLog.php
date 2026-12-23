@@ -110,6 +110,17 @@ final class RefundLog
             ->where('status', '!=', self::SKIPPED)->where('fact_ref', '!=', substr($exceptFact, 0, 191))->sum('amount_minor');
     }
 
+    /**
+     * A refund by hand of the same order, amount and currency recorded before row `$row`; not a skipped one, nor one
+     * that cancelled the invoice (its cancel is found again, and nothing is corrected twice).
+     */
+    public function byHandBefore(object $row): ?object
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $row->connection_id)->where('order_source', $row->order_source)
+            ->where('order_local_id', $row->order_local_id)->where('currency', $row->currency)->where('amount_minor', $row->amount_minor)->where('manual', true)
+            ->whereNotIn('status', [self::SKIPPED, self::CANCELLED])->where('id', '<', $row->id)->orderBy('id')->first();
+    }
+
     /** @param array<string, mixed> $values */
     public function update(int $id, array $values, ?ConnectionInterface $db = null): void
     {

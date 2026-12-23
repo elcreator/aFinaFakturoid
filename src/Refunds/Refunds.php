@@ -47,6 +47,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *
  * A bank transfer captured from Fakturoid (provider `fakturoid`) cannot be refunded through Finance yet (KR-17):
  * bankRefund() takes the operator's word and reason for it and raises REFUND_NOT_IN_SHOP once Fakturoid has it.
+ *
+ * A payment recorded in the shop (its events name no connection) that a person gives back there comes as any refund of Finance.
+ * When it stands for a linked bank payment already refunded by hand for the same amount, it is probably that very
+ * refund, recorded in the shop as REFUND_NOT_IN_SHOP asks: POSSIBLE_DUPLICATE_REFUND.
  */
 final class Refunds
 {
@@ -106,6 +110,10 @@ final class Refunds
         // correction is this refund's, so nothing of it is touched.
         if (!RefundLog::holds($row, $refund)) {
             throw $this->duplicate($connection, $refund, $shop, $row);
+        }
+
+        if ($foreign === null && ($byHand = $this->recordedByHand($connection, $refund, $shop, $row)) !== null) {
+            $foreign = $this->duplicate($connection, $refund, $shop, $byHand, true);
         }
 
         // A person resolved this refund's duplicate review as "both are real" (ReviewActions): it is corrected under its own key.
@@ -230,10 +238,26 @@ final class Refunds
         return $item !== null && !$item->isOpen() && $item->code === $row->review_code;
     }
 
-    private function duplicate(Connection $connection, Refund $refund, ?OrderSnapshot $shop, object $row): ReviewRequired
+    /**
+     * The refund by hand (`fakturoid:refund`) a return recorded in the shop may repeat: the shop payment it returns
+     * stands for a bank payment of Fakturoid, and that much was already sent back by hand. Never for a gateway refund.
+     */
+    private function recordedByHand(Connection $connection, Refund $refund, ?OrderSnapshot $shop, object $row): ?object
     {
-        return new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_REFUND, "Refund ref {$row->fact_ref} is held by another refund (of order {$row->order_local_id}); the refund of order {$refund->orderLocalId} is not corrected until a person decides.",
-            SubjectResolver::orderKey($shop ?? self::standIn($connection, $refund)), ['fact_ref' => $refund->factRef, 'held_by' => (int) $row->id, 'amount_minor' => $refund->money->amount_minor]);
+        if ($refund->shopPaymentId === null || ($byHand = $this->log->byHandBefore($row)) === null) {
+            return null;
+        }
+
+        return isset($this->linkedPayments($connection, $shop ?? self::standIn($connection, $refund))[$refund->shopPaymentId]) ? $byHand : null;
+    }
+
+    private function duplicate(Connection $connection, Refund $refund, ?OrderSnapshot $shop, object $row, bool $byHand = false): ReviewRequired
+    {
+        return new ReviewRequired(ReviewRequired::POSSIBLE_DUPLICATE_REFUND, $byHand
+            ? "The same amount of order {$refund->orderLocalId} was already refunded by hand ({$row->fact_ref}); the refund recorded in the shop is not corrected until a person decides."
+            : "Refund ref {$row->fact_ref} is held by another refund (of order {$row->order_local_id}); the refund of order {$refund->orderLocalId} is not corrected until a person decides.",
+            SubjectResolver::orderKey($shop ?? self::standIn($connection, $refund)), ['fact_ref' => $refund->factRef, 'held_by' => (int) $row->id, 'amount_minor' => $refund->money->amount_minor]
+            + ($byHand ? ['by_hand' => true] : []));
     }
 
     /**
@@ -371,7 +395,7 @@ final class Refunds
         $bank = array_values(array_filter($payments, static fn (PaymentRecord $p) => ($p->provider === 'fakturoid' || isset($linked[$p->id])) && $p->currency === $money->currency));
 
         if ($bank === []) {
-            throw new OrderRefused(OrderRefused::REFUND_NOT_BANK, "Order {$order->localId} has no bank transfer captured from Fakturoid; a gateway payment is refunded through aFina, which issues the correction itself.");
+            throw new OrderRefused(OrderRefused::REFUND_NOT_BANK, "Order {$order->localId} has no bank transfer captured from Fakturoid; a gateway payment is refunded through aFina, and a payment recorded in the shop on its order there; the correction follows by itself.");
         }
 
         $key = [$order->source, $order->localId, $money->amount_minor, $money->currency, $refundedAt->format('Y-m-d')];
@@ -382,7 +406,10 @@ final class Refunds
         $left = array_sum(array_map(static fn (PaymentRecord $p) => max(0, $p->capturedMinor - $p->refundedMinor), $bank))
             - $this->log->manualSum($connection->id(), $order->source, $order->localId, $money->currency, $fact);
 
-        if ($money->amount_minor > $left) {
+        // A repeat passed the limit before; its return may have been recorded in the shop since and count in Finance too.
+        $known = $this->log->find($connection->id(), $fact);
+
+        if (($known === null || $known->status === RefundLog::SKIPPED) && $money->amount_minor > $left) {
             throw new OrderRefused(OrderRefused::REFUND_EXCEEDS_BANK, "The refund of order {$order->localId} is larger than what its bank transfers captured from Fakturoid have left to refund ("
                 . max(0, $left) . " minor units of {$money->currency}).");
         }

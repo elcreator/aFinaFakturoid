@@ -133,7 +133,8 @@ aFina's **Reviews** tab (source *Fakturoid*), its daily digest and health, each 
 - `php artisan fakturoid:reviews --resolve=<id> --reason="…"` or `--dismiss=<id> --reason="…"`: closes one, exactly
   as the tab does, with the actor `console`.
 
-A `POSSIBLE_DUPLICATE_REFUND` the package can correct itself shows two decisions instead of **Resolve** and
+A `POSSIBLE_DUPLICATE_REFUND` the package can correct itself (an order of a refund of several, or a return recorded in
+the shop that may repeat a `fakturoid:refund`) shows two decisions instead of **Resolve** and
 **Dismiss** (aFina review actions; the generic buttons are refused for it):
 
 - **Both refunds are real** (`both_real`, asks for a confirmation): the refund is corrected in Fakturoid under its

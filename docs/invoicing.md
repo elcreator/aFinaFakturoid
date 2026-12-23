@@ -451,6 +451,19 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     (`delivery.park.max_days`, 90 days, or `max_days_by_consumer`) raises the same review when it is earlier.
   - *Why 10 days.* A Czech VAT payer's correction is due within 15 days (LB-CZ-VAT-42), so the default leaves five
     for the person. No other alert watches a cancellation that waits, so keep a higher limit inside your own deadline.
+- **Refunds recorded in the shop** (aFina 0.1.85 and later). Money of a payment recorded in the shop (cash, a transfer)
+  that a person gives back and records there with sCommerce's "Record return" comes as a `PaymentRefunded` of the
+  provider `scommerce` and is handled as any other refund: the same correction, cancel, review or wait, under the same
+  settings, settled in aFina's correction ledger by that refund, once however often the event is delivered. The
+  package calls no payment provider for it. A payment that was never sent to Fakturoid is treated as a gateway payment
+  it does not know: the refund goes by the order's invoice, and an unpaid invoice is corrected without a payment back.
+  - *After `fakturoid:refund`.* When the shop payment stands for a linked Fakturoid bank payment and the same amount of
+    the order was already refunded by hand, the return is probably that refund, recorded in the shop as
+    `REFUND_NOT_IN_SHOP` asks. Its delivery parks on `POSSIBLE_DUPLICATE_REFUND`: **Duplicate** corrects nothing,
+    **Both refunds are real** goes on as a second refund. A return of another amount is taken as another refund.
+  - *Known limits.* Do not run `fakturoid:refund` for money whose return the shop has recorded already: the command
+    takes it for another refund. aFina's ledger has no way to say that a refund is the external one that settled a
+    correction, so after **Duplicate** it may still list the shop's refund as one without a correction.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then
