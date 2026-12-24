@@ -179,3 +179,18 @@ it('keeps the decision and logs the error class when the read cannot be queued',
     expect(DB::table(ExternalMoneyLedger::TABLE)->value('state'))->toBe('adopted')
         ->and(json_encode($log))->toContain('RuntimeException')->not->toContain('secret detail');
 });
+
+it('queues a read only while the row still waits for what the ledger says', function (array $row, bool $queued) {
+    ($this->decide)(ExternalMoneyLedger::ADOPT);
+    DB::table('fakturoid_advances')->where('payment_id', $this->paymentId)->update($row);
+    fakturoidDecisionsProvider()->dispatch(FAKTUROID_DECIDED, [($this->event)(['decision' => 'take_out', 'state' => 'deallocated'])]);
+
+    expect(($this->queued)())->toBe($queued ? 1 : 0);
+})->with([
+    'captured already' => [['capture_status' => 'captured', 'hold_reason' => null], false],
+    'marked not captured before' => [['capture_status' => 'not_captured', 'hold_reason' => null], true],
+    'removed, its withdrawal due' => [['capture_status' => 'removed', 'hold_reason' => 'ledger_withdraw'], true],
+    'removed and withdrawn' => [['capture_status' => 'removed', 'hold_reason' => null], false],
+    'not in the ledger' => [['ledger_movement' => null], false],
+    'another movement' => [['ledger_movement' => '00000000-0000-4000-8000-000000000000'], false],
+]);
