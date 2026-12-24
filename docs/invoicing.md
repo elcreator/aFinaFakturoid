@@ -251,8 +251,11 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   decisions **Count it for the order** and **Does not count**. That review takes the place of
   `POSSIBLE_DUPLICATE_PAYMENT` for bank payments; one such review still open from before is closed when the ledger takes
   the payment over. An adopted payment is recorded in Finance as `fakturoid` with method `bank_transfer`, as before,
-  and is never exported back to Fakturoid; one the ledger links to a payment already recorded in the shop adds no money. The decision is read on the next sync of the proforma (at the latest by the
-  hourly check of held payments). A recorded payment whose amount changes, that is removed or comes back is also
+  and is never exported back to Fakturoid; one the ledger links to a payment already recorded in the shop adds no money. The decision is taken over by the next read of the
+  proforma. aFina 0.1.86 and later tells the package at once (event `afina.ExternalMoneyDecided.fakturoid`): it queues
+  that read, which records the decision, queues the tax document and wakes the parked deliveries. The event only names
+  the payment: the package reads the decision from the ledger, sends no request to Fakturoid in the manager's request,
+  and a repeated event changes nothing. A lost event, or an older aFina, leaves it to the hourly check of held payments. A recorded payment whose amount changes, that is removed or comes back is also
   reported to the ledger, as a linked correction, reversal or restore that a person settles in Reviews (a reversal
   Finance refuses is asked again on the next sync and by the hourly check, the row keeping `hold_reason`
   `ledger_withdraw` until then); the package's
