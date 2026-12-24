@@ -147,6 +147,9 @@ answered with this hint. A duplicate refund that must be corrected by hand offer
 refused, so correct the missing refund in Fakturoid and dismiss the item. See
 [Refunds and cancellations](invoicing.md#refunds-and-cancellations).
 
+Recording the outcome of a correction held in aFina needs a person with the permission `afina_refund`; see
+[Settling a recorded correction by hand](invoicing.md#settling-a-recorded-correction-by-hand).
+
 Decisions that take values get them with `--input=key=value`, once per value: a refund split over the invoice lines
 (`--action=allocate --input="allocation=2=112.00; 3=60.50"`, then again with `--input=confirmation=<code>`; see
 [Splitting a refund over the invoice lines](invoicing.md#splitting-a-refund-over-the-invoice-lines)) and a correction

@@ -103,10 +103,12 @@ final class ReviewQueue
     /** Like resolve(), and keeps `$note` (safe details) on the item, so it outlives the action's result. */
     public function resolveNoted(int $id, string $actorId, string $reason, bool $requireReason, array $note): ReviewItem
     {
-        $item = $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $requireReason);
-        $this->db()->table(self::TABLE)->where('id', $id)->update(['details' => json_encode(self::safeDetails($note + $item->details), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
+        return $this->db()->transaction(function () use ($id, $actorId, $reason, $requireReason, $note): ReviewItem {
+            $item = $this->close($id, ReviewItem::RESOLVED, $actorId, $reason, $requireReason);
+            $this->db()->table(self::TABLE)->where('id', $id)->update(['details' => json_encode(self::safeDetails($note + $item->details), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)]);
 
-        return $this->find($id) ?? $item;
+            return $this->find($id) ?? $item;
+        });
     }
 
     /**

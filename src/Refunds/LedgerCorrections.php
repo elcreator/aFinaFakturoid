@@ -6,11 +6,13 @@ namespace Elcreator\aFinaFakturoid\Refunds;
 
 use Elcreator\aFina\Documents\Corrections\Correction;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
+use Elcreator\aFina\Documents\Corrections\CorrectionDecisions;
 use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionLine;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
 use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
+use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -244,6 +246,30 @@ final class LedgerCorrections
         }
 
         return $this->ledger->settle($id, new Settlement($kind, $ref, $amount, $currency, $day, $evidence, self::ACTOR))->id;
+    }
+
+    /** What of the issued correction no settlement covers yet, in minor units, as the ledger holds it now. */
+    public function due(string $id): int
+    {
+        $record = $this->queries->find($id) ?? throw new CorrectionException('correction_unknown', "No correction {$id}.");
+
+        return self::dueOf($record);
+    }
+
+    public static function dueOf(CorrectionRecord $record): int
+    {
+        return $record->status === CorrectionRecord::ISSUED ? max(0, abs($record->netMinor) - $record->settledMinor()) : 0;
+    }
+
+    /**
+     * Where a person settles the correction by hand: the row of the correction on aFina's Documents tab (aFina 0.1.86),
+     * found by the number of the document it corrects. Null when this aFina has no such decision or the number is not known.
+     */
+    public static function settleLink(string $originalId, string $id): ?string
+    {
+        $number = class_exists(CorrectionDecisions::class) ? (new DocumentQueries())->find($originalId)?->number : null;
+
+        return $number === null || $number === '' ? null : '?tab=documents&number=' . rawurlencode($number) . '#correction-' . $id;
     }
 
     /**

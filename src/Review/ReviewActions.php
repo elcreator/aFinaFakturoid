@@ -41,6 +41,9 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * open until its outcome is documented: `record_external` takes the Fakturoid
  * document a person issued by hand (its id as input), `no_correction_due` abandons the reservation with a reason.
  * Resolve and Dismiss are refused for it.
+ *
+ * An agent may look and get a split proposed, but only a person confirms a split or documents a correction's outcome
+ * (people()), whatever aFina's own action flags can say.
  */
 final class ReviewActions
 {
@@ -57,6 +60,12 @@ final class ReviewActions
     public const RECORD_EXTERNAL = 'record_external';
     public const NO_CORRECTION_DUE = 'no_correction_due';
     public const INPUT_DOCUMENT = 'document';
+
+    /** Decisions that document what a customer is owed: for a person with aFina's refund permission. */
+    public const CORRECTION_OUTCOMES = [self::RECORD_EXTERNAL, self::NO_CORRECTION_DUE];
+
+    /** How aFina names the actor of its agent tools (Access::actorId()). */
+    private const AGENT = 'mcp:';
 
     /** Per code, each action and the close it is: true resolves, false dismisses. */
     private const ACTIONS = [
@@ -164,6 +173,7 @@ final class ReviewActions
         }
 
         if ($action === self::NO_CORRECTION_DUE) {
+            self::people($actor);
             $blocked = $this->blocked($item) ?? throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
 
             return $this->close(fn () => $this->adoptions->abandon($item, $blocked, $actor, $reason));
@@ -182,6 +192,7 @@ final class ReviewActions
     public function decideWithInputs(int $id, string $action, string $actor, string $reason, array $inputs, bool $requireReason = true): ReviewItem
     {
         if ($action === self::RECORD_EXTERNAL) {
+            self::people($actor);
             $item = $this->openItem($id);
             $blocked = $this->blocked($item) ?? throw new ReviewException(Lang::get('review_action_not_offered', ['id' => $id]));
             $document = $inputs[self::INPUT_DOCUMENT] ?? '';
@@ -204,6 +215,10 @@ final class ReviewActions
 
         $code = $inputs[self::INPUT_CONFIRMATION] ?? '';
 
+        if (is_string($code) && trim($code) !== '') {
+            self::people($actor);
+        }
+
         return $this->close(fn () => $this->allocations->confirm($item, $row, $text, is_string($code) ? $code : '', $actor, $reason, $requireReason));
     }
 
@@ -221,6 +236,20 @@ final class ReviewActions
         $row = $this->log->byId((int) $m[1]);
 
         return $row !== null && $row->status === RefundLog::REVIEW && (string) $row->connection_id === $item->connectionId && (int) $row->review_id === $item->id ? $row : null;
+    }
+
+    /** @return array{correction: string, amount_minor: int, due_minor: int, currency: string, link: ?string}|null how the item's adopted correction is settled now */
+    public function settlement(ReviewItem $item): ?array
+    {
+        return $this->adoptions?->settlement($item);
+    }
+
+    /** @throws ReviewException */
+    private static function people(string $actor): void
+    {
+        if (str_starts_with($actor, self::AGENT)) {
+            throw new ReviewException(Lang::get('review_people_only'));
+        }
     }
 
     /** @return array<string, mixed>|null the blocked correction of a CORRECTION_EXISTS item (CorrectionAdoptions::blocked()) */

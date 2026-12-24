@@ -10,6 +10,8 @@ use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFina\Review\ReviewItem as InboxItem;
+use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Security\Permissions;
 use Elcreator\aFinaFakturoid\Support\Lang;
 
 /**
@@ -105,7 +107,7 @@ class FakturoidReviewSource implements ResolvesWithAction
             Lang::has("remedy_{$code}") ? Lang::get("remedy_{$code}") : Lang::get('review_remedy'),
             $details,
             array_map(static fn (string $key) => new ReviewAction($key, Lang::get(self::actionKey($code, $key)),
-                Lang::has(self::actionKey($code, $key) . '_confirm') ? Lang::get(self::actionKey($code, $key) . '_confirm') : '', ...self::inputs($key)), $decisions),
+                Lang::has(self::actionKey($code, $key) . '_confirm') ? Lang::get(self::actionKey($code, $key) . '_confirm') : '', ...self::inputs($key), ...self::guards($key)), $decisions),
             $decisions === [] ? InboxItem::CLOSABLE_ANY : InboxItem::CLOSABLE_ACTIONS_ONLY,
         );
     }
@@ -135,13 +137,29 @@ class FakturoidReviewSource implements ResolvesWithAction
         ]];
     }
 
+    /**
+     * Who may take an action, as far as this aFina can tell it (`permission` from 0.1.81, `peopleOnly` from 0.1.86): the
+     * outcome of a correction needs the refund permission and a person.
+     *
+     * @return array<string, mixed> named arguments of ReviewAction
+     */
+    private static function guards(string $action): array
+    {
+        if (!in_array($action, ReviewActions::CORRECTION_OUTCOMES, true)) {
+            return [];
+        }
+
+        return (property_exists(ReviewAction::class, 'permission') ? ['permission' => Permissions::REFUND] : [])
+            + (defined(ReviewSources::class . '::FEATURES') && in_array('people_only', ReviewSources::FEATURES, true) ? ['peopleOnly' => true] : []);
+    }
+
     /** The label key of an action: one of its own for the code when the same action reads otherwise elsewhere. */
     public static function actionKey(string $code, string $action): string
     {
         return Lang::has("review_action_{$code}_{$action}") ? "review_action_{$code}_{$action}" : "review_action_{$action}";
     }
 
-    private static function id(string $id): int
+    protected static function id(string $id): int
     {
         if (preg_match('~^[1-9]\d{0,17}$~', $id) !== 1) {
             throw new ReviewException(Lang::get('review_not_open', ['id' => '-']));

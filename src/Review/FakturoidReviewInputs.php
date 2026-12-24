@@ -11,9 +11,9 @@ use Elcreator\aFinaFakturoid\Support\Lang;
 /**
  * The review source on an aFina whose review actions take values a person fills in (ResolvesWithActionInputs):
  * `allocate` gets the split of a refund over the invoice's lines (ReviewActions::decideWithInputs()). An older aFina
- * gets FakturoidReviewSource, and the split is given in `fakturoid:reviews`.
+ * gets FakturoidReviewSource, and the split is given in `fakturoid:reviews`; a newer one FakturoidReviewNotices.
  */
-final class FakturoidReviewInputs extends FakturoidReviewSource implements ResolvesWithActionInputs
+class FakturoidReviewInputs extends FakturoidReviewSource implements ResolvesWithActionInputs
 {
     public function resolveWithInputs(string $id, string $action, string $actor, string $reason, array $inputs): void
     {
