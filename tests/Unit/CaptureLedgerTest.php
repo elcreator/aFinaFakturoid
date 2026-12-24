@@ -5,6 +5,7 @@
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
 use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
@@ -662,6 +663,38 @@ it('dates a payment of today on its own day, waiting while that day has not begu
         ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'hold_reason' => null])
         ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 10))->toBe('2026-12-09')
         ->and(($this->reviews)())->toBe([]);
+});
+
+it('keeps one hold for a payment dated days ahead on every reading, then records it on its own day from the hourly check', function () {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-11');
+    ($this->sync)();
+    $first = ($this->reviews)();
+    fakturoidFreeze($this->fake, '2026-12-09T15:00:00Z');
+    ($this->sync)();
+
+    expect($first)->toHaveCount(1)
+        ->and(array_column(($this->reviews)(), 'id'))->toBe(array_column($first, 'id'))
+        ->and(($this->movements)())->toBe([]);
+
+    $hourly = new AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'], $this->s['queue'],
+        $this->s['settings'], $this->s['clock']);
+    $pass = function (string $at) use ($hourly): void {
+        fakturoidFreeze($this->fake, $at);
+        $hourly->run();
+        fakturoidWork($this->s);
+    };
+    $pass('2026-12-10T23:30:00Z');
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'day_ahead', 'hold_review_id' => null])
+        ->and(($this->reviews)())->toBe([]);
+
+    $pass('2026-12-11T00:30:00Z');
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured'])
+        ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 10))->toBe('2026-12-11')
+        ->and(($this->reviews)())->toBe([])
+        ->and(($this->events)())->toBe(['adopted']);
 });
 
 it('opens no review for a payment of today read before noon and again on a later day', function () {

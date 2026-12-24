@@ -344,7 +344,7 @@ final class CaptureRecorder
                 if ($this->capturedAt($connection, $payment['paid_on']) === null) {
                     // In the ledger's review already: that decision keeps it.
                     if ($decided !== Advances::HELD) {
-                        $this->wait($db, $connection, $target, $row, $payment, $currency, $common);
+                        $this->wait($db, $connection, $target, $row, $payment, $currency, $common, $closes);
                     }
 
                     $receipt['held'][] = $payment['id'];
@@ -1032,9 +1032,16 @@ final class CaptureRecorder
     }
 
     /** A new payment whose day cannot be dated yet, or a held one past its other holds: it waits without a review. */
-    private function wait(ConnectionInterface $db, Connection $connection, InboundTarget $target, ?object $row, array $payment, string $currency, array $common): void
+    private function wait(ConnectionInterface $db, Connection $connection, InboundTarget $target, ?object $row, array $payment, string $currency, array $common,
+        array &$closes): void
     {
-        $values = $common + ['hold_reason' => 'day_ahead'] + $this->money($connection, $payment, $currency);
+        // Nothing of an earlier hold stays: a closed review of it must not decide about the waiting payment.
+        $values = $common + ['hold_reason' => 'day_ahead', 'hold_review_id' => null, 'held_fingerprint' => null] + $this->money($connection, $payment, $currency);
+
+        if ($row !== null && $row->hold_review_id !== null && $row->hold_reason !== 'proforma_held'
+            && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
+            $closes[(int) $row->hold_review_id] = 'The payment\'s day has come; it is recorded once that day has begun in UTC.';
+        }
 
         if ($row === null) {
             $this->insert($db, $connection, $target, $payment, $currency, $values + ['origin' => Advances::BANK, 'capture_status' => Advances::HELD]);
