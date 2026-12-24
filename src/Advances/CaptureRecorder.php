@@ -58,7 +58,8 @@ use Illuminate\Support\Facades\DB;
  * - **Capture of a bank payment.** A payment of class `foreign` (PaymentIntents::classify(), again under the intent
  *   lock inside the capture's transaction; never `pending` or `ambiguous`) is recorded in aFina Finance through
  *   InternalPayments as source `fakturoid`, reference `fakturoid:<account>:payment:<payment id>`, method
- *   `bank_transfer`, at noon of `paid_on` in `fakturoid.timezone` (capturedAt(), which also says when a payment waits for its day). In that transaction, under the proforma's lock:
+ *   `bank_transfer`, at noon of `paid_on` in `fakturoid.timezone` (capturedAt(), which also says when a payment waits
+ *   for its day). In that transaction, under the proforma's lock:
  *   the reference `fakturoid/payment` → Finance payment, the row (with the ledger kind fixed at capture) and a wake
  *   of deliveries parked on the order.
  * - **Held, never guessed.** Each doubt holds the capture under a review and in the row: the proforma's hold gate
