@@ -228,6 +228,15 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   after a fresh read of the proforma (a webhook, or the poller queuing one) and only for a payment that cannot be
   the package's own payment still in flight. In the same transaction it is referenced, kept in
   `fakturoid_advances` and deliveries waiting on the order are woken.
+- **The day of a payment.** Fakturoid keeps a day, no time. The payment is dated noon of that day in
+  `fakturoid.timezone`, or the start of the same UTC day while noon is still ahead. aFina compares UTC days, so the day
+  told never depends on when the payment is read. Just after midnight east of UTC that day has not begun in UTC and
+  aFina Finance takes no time ahead: the payment waits without a review (held, `day_ahead`) until the hourly
+  `fakturoid:advances`. A payment dated a later day than today is held as before. With aFina 0.1.86 and later, a day
+  changed in Fakturoid after the payment was recorded is reported to the ledger, also a day ahead, and opens
+  `EXTERNAL_MONEY_CASH_REDATED` once; set back to the recorded day, the review closes by itself. `PAYMENT_CHANGED` is
+  raised as before. A payment whose day never changed is reported without a day, so one recorded with another time is
+  not taken for a change.
 - **Never guessed.** Each doubt holds the payment under a review instead: an unclear proforma or order, another
   currency, a cancelled or deleted order, a held proforma, `FINANCE_MISSING` (Finance not installed), payments of
   the order that cannot all be read, `PAYMENT_NOT_CAPTURED` (with the reason) and `POSSIBLE_DUPLICATE_PAYMENT` when
