@@ -31,7 +31,8 @@ use Illuminate\Support\Facades\DB;
  *   (`advance.deadline_alerts`, Advances::alerts()); its tax document is still issued.
  * - **Retries.** A tax document still to issue (scenario `tax_document`, money in the shop) is queued again, and a
  *   held capture gets a fresh read of its proforma: a paid proforma has left the poller's open set, and closing a
- *   review wakes only parked deliveries.
+ *   review wakes only parked deliveries. A decision in aFina's ledger gets that read at once (MoneyDecisions); this
+ *   pass covers a decision whose event was lost.
  * - **Parked final invoices.** A `fakturoid.final` job waiting on reviews is queued again once all are closed.
  */
 final class AdvanceDeadlines
@@ -53,6 +54,18 @@ final class AdvanceDeadlines
     ) {
     }
 
+    /** The connection when its documents can be read now; null when it is gone or not connected. */
+    public static function usable(ConnectionRepository $connections, string $id): ?Connection
+    {
+        try {
+            $connection = $connections->get($id);
+        } catch (ConnectionException) {
+            return null;
+        }
+
+        return in_array($connection->status(), ['active', 'degraded'], true) ? $connection : null;
+    }
+
     /** @return array{due: int, overdue: int, taxdocs: int, reread: int, finals: int} */
     public function run(): array
     {
@@ -60,12 +73,7 @@ final class AdvanceDeadlines
         $connections = [];
         $connection = function (string $id) use (&$connections): ?Connection {
             if (!array_key_exists($id, $connections)) {
-                try {
-                    $found = $this->connections->get($id);
-                    $connections[$id] = in_array($found->status(), ['active', 'degraded'], true) ? $found : null;
-                } catch (ConnectionException) {
-                    $connections[$id] = null;
-                }
+                $connections[$id] = self::usable($this->connections, $id);
             }
 
             return $connections[$id];

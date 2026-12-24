@@ -26,11 +26,13 @@ use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Finance\Payments\PaymentQueries;
 use Elcreator\aFina\Finance\ProviderRegistry;
+use Elcreator\aFina\Hooks\SoftEvents;
 use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
 use Elcreator\aFinaFakturoid\Advances\Advances;
 use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
+use Elcreator\aFinaFakturoid\Advances\MoneyDecisions;
 use Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand;
 use Elcreator\aFinaFakturoid\Advances\RemovedImports;
 use Elcreator\aFinaFakturoid\Advances\TaxDocumentJob;
@@ -277,7 +279,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             static fn (Connection $connection, string $source, string $localId, string $suppliedOn) => $app->make(TaskQueue::class)
                 ->enqueue(FinalInvoiceJob::request($connection, $source, $localId, $suppliedOn)),
             // aFina 0.1.82+: bank payments go through the external money ledger; an older kernel has none.
-            static fn (): ?object => class_exists(ExternalMoneyLedger::class) && $app->bound(InternalPayments::class) ? $app->make(ExternalMoneyLedger::class) : null,
+            self::ledger($app),
         ));
         $this->app->singleton(FinalInvoiceJob::class, static fn ($app) => new FinalInvoiceJob(
             $app->make(ConnectionRepository::class),
@@ -310,6 +312,12 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(IssueIntents::class),
+        ));
+        $this->app->singleton(MoneyDecisions::class, static fn ($app) => new MoneyDecisions(
+            $app->make(Advances::class),
+            $app->make(ConnectionRepository::class),
+            $app->make(InboundQueue::class),
+            self::ledger($app),
         ));
         $this->app->singleton(RemovedImports::class, static fn ($app) => new RemovedImports(
             $app->make(Advances::class),
@@ -572,6 +580,12 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             ->forOrder($order->localId, $order->environment, $order->source, null, $limit, $offset)))(...);
     }
 
+    /** @return \Closure(): ?object aFina's external money ledger; null without it or without Finance */
+    private static function ledger(Container $app): \Closure
+    {
+        return static fn (): ?object => class_exists(ExternalMoneyLedger::class) && $app->bound(InternalPayments::class) ? $app->make(ExternalMoneyLedger::class) : null;
+    }
+
     public function boot(): void
     {
         $this->loadTranslationsFrom(dirname(__DIR__) . '/lang', self::NAME);
@@ -595,7 +609,26 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         ));
         Schedules::everyMinute($this->app, 'fakturoid:poll');
         Schedules::every($this->app, 'fakturoid:advances', 60);
+        $this->listenToMoneyDecisions();
         $this->registerMcpTools();
+    }
+
+    /** aFina 0.1.86+ tells when a person decided on Fakturoid money; an older one leaves it to the hourly pass. */
+    private function listenToMoneyDecisions(): void
+    {
+        if (!defined(SoftEvents::class . '::EXTERNAL_MONEY_DECIDED') || !$this->app->bound('events')) {
+            return;
+        }
+
+        $app = $this->app;
+        $app->make('events')->listen(SoftEvents::EXTERNAL_MONEY_DECIDED . '.' . CaptureRecorder::SOURCE, static function (array $decided) use ($app): void {
+            try {
+                $app->make(MoneyDecisions::class)->handle($decided);
+            } catch (\Throwable $e) {
+                // The decision stands and the hourly pass picks it up; aFina would drop the error without a trace.
+                self::warn($app, 'aFinaFakturoid: a decision on external money waits for the hourly pass: ' . get_class($e));
+            }
+        });
     }
 
     /**
