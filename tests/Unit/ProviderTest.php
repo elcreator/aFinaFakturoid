@@ -150,6 +150,9 @@ it('registers the review queue as aFina\'s review source `fakturoid`, built only
 
     expect($source)->toBeInstanceOf(\Elcreator\aFinaFakturoid\Review\FakturoidReviewSource::class)
         ->and($built)->toBeFalse()
+        ->and($source instanceof \Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs)->toBe(interface_exists(\Elcreator\aFina\Review\ResolvesWithActionInputs::class))
+        // Named as text: an aFina without notices cannot load the class.
+        ->and($source::class === 'Elcreator\\aFinaFakturoid\\Review\\FakturoidReviewNotices')->toBe(interface_exists(\Elcreator\aFina\Review\ResolvesWithNotice::class))
         ->and($source->label())->toBe('aFinaFakturoid::global.reviews_label');
 });
 

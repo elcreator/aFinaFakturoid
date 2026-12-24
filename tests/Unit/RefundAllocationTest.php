@@ -327,6 +327,14 @@ describe('through the refund\'s delivery', function () {
             ->toThrow(ReviewException::class, 'confirmation code');
 
         $code = ($this->propose)($item->id, '1=121.00; 3=51.50');
+
+        // An agent gets the proposal; only a person confirms it.
+        expect(fn () => $source->resolveWithInputs((string) $item->id, ReviewActions::ALLOCATE, 'mcp:7', '', ['allocation' => '1=121.00; 3=51.50']))
+            ->toThrow(ReviewException::class, 'confirmation code')
+            ->and(fn () => $source->resolveWithInputs((string) $item->id, ReviewActions::ALLOCATE, 'mcp:7', '', ['allocation' => '1=121.00; 3=51.50', 'confirmation' => $code]))
+            ->toThrow(ReviewException::class, 'Only a person')
+            ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue();
+
         $source->resolveWithInputs((string) $item->id, ReviewActions::ALLOCATE, 'manager:7', '', ['allocation' => '1=121.00; 3=51.50', 'confirmation' => $code]);
 
         expect($this->s['reviews']->find($item->id)->isOpen())->toBeFalse()

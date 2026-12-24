@@ -7,10 +7,12 @@ namespace Elcreator\aFinaFakturoid\Console;
 use Elcreator\aFina\Review\ReviewException;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\RefundAllocation;
 use Elcreator\aFinaFakturoid\Refunds\RefundAllocations;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
+use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Illuminate\Console\Command;
@@ -28,7 +30,7 @@ class ReviewsCommand extends Command
         . ' {--action= : With --decide: one of the item\'s decisions, e.g. duplicate|both_real (POSSIBLE_DUPLICATE_REFUND), real_payment|duplicate (POSSIBLE_DUPLICATE_PAYMENT), accept_total|no_refund_payment (CORRECTION_TOTAL_MISMATCH), accept_change (PROFORMA_ORDER_CHANGED)}'
         . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: the same as --decide=<id> --action=both_real}'
         . ' {--input=* : With --decide: a value the decision takes, key=value, e.g. --input="allocation=1=50.00; 3=12.10" --input=confirmation=<code> (allocate)}'
-        . ' {--show= : Review item id of a refund to split: the invoice lines, what is left of each, earlier corrections and the deadline}';
+        . ' {--show= : Review item id of a refund to split: the invoice lines, what is left of each, earlier corrections and the deadline; or of a recorded correction: what of it is still to settle, and where}';
 
     protected $description = 'List the open Fakturoid review items, or resolve, dismiss or decide one.';
 
@@ -105,6 +107,12 @@ class ReviewsCommand extends Command
             return self::FAILURE;
         }
 
+        $notice = CorrectionAdoptions::notice($closed);
+
+        if ($notice !== null) {
+            $this->warn($notice);
+        }
+
         $this->info(Lang::get($action === ReviewActions::BOTH_REAL ? 'console_reviews_both_real' : 'console_reviews_closed', ['id' => $closed->id, 'status' => $closed->status]));
 
         return self::SUCCESS;
@@ -115,6 +123,10 @@ class ReviewsCommand extends Command
     {
         $item = preg_match('~^[1-9]\d{0,17}$~', $id) === 1 ? $reviews->find((int) $id) : null;
         $row = $allocations !== null && $item !== null && $item->isOpen() ? $actions->allocatable($item) : null;
+
+        if ($row === null && $item !== null && ($settlement = $actions->settlement($item)) !== null) {
+            return $this->showSettlement($item, $settlement);
+        }
 
         if ($row === null) {
             $this->error(Lang::get('console_reviews_show_none', ['id' => $id]));
@@ -143,6 +155,26 @@ class ReviewsCommand extends Command
         if ($case['prior'] !== []) {
             $this->line(Lang::get('console_reviews_show_prior', ['corrections' => implode('; ', array_map(static fn (array $c) => $c['source'] . ' ' . $c['status']
                 . ($c['blocked'] === null ? '' : ' (' . $c['blocked'] . ')') . ' ' . $money($c['net_minor']), $case['prior']))]));
+        }
+
+        return self::SUCCESS;
+    }
+
+    /**
+     * The recorded correction of an item, open or closed, as aFina's ledger holds it now.
+     *
+     * @param array{correction: string, amount_minor: int, due_minor: int, currency: string, link: ?string} $settlement
+     */
+    private function showSettlement(ReviewItem $item, array $settlement): int
+    {
+        $values = ['correction' => $settlement['correction'], 'amount' => RefundAllocation::decimal($settlement['amount_minor'], $settlement['currency']),
+            'due' => RefundAllocation::decimal($settlement['due_minor'], $settlement['currency']), 'currency' => $settlement['currency']];
+        $this->line(Lang::get($settlement['due_minor'] === 0 ? 'console_reviews_settled' : 'console_reviews_settle_due', $values));
+
+        if ($settlement['due_minor'] > 0) {
+            foreach (array_filter([CorrectionAdoptions::notice($item), $settlement['link']]) as $line) {
+                $this->line($line);
+            }
         }
 
         return self::SUCCESS;

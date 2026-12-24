@@ -46,6 +46,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * The same for the rest of an unpaid invoice a cancelled order leaves after a partial correction (Corrections::
  * holdCancelRest(), the order's CORRECTION_EXISTS): adopted, the document `cancels` the invoice in aFina and its credit
  * is applied to the invoice while it is unpaid; either outcome closes the item alone, as there is no refund row.
+ *
+ * What aFina could not settle of an adopted correction stays due in its ledger, and the closed item keeps why, the refund
+ * and a link to aFina's screen where a person settles it (ACC-13fk-match). settlement() reads the ledger, so a settlement
+ * by hand shows at once and no copy of it can go stale.
  */
 final class CorrectionAdoptions
 {
@@ -84,9 +88,53 @@ final class CorrectionAdoptions
         }
 
         $row = $this->log->byId((int) $m[1]);
+
+        return $row === null || $row->status !== RefundLog::REVIEW ? null : $this->held($item, $row, $ledger);
+    }
+
+    /**
+     * How the correction a person recorded for the item is settled now: `due_minor` is what is still open, `link` where a
+     * person settles it. Null when the item has no such correction.
+     *
+     * @return array{correction: string, amount_minor: int, due_minor: int, currency: string, link: ?string}|null
+     */
+    public function settlement(ReviewItem $item): ?array
+    {
+        $ledger = $this->corrections->ledger();
+
+        if ($ledger === null || $item->code !== ReviewRequired::CORRECTION_EXISTS) {
+            return null;
+        }
+
+        if (preg_match('~^fakturoid_refund:([1-9]\d{0,18})$~', $item->subjectKey, $m) !== 1) {
+            $held = $this->cancelled($item, $ledger);
+        } else {
+            $row = $this->log->byId((int) $m[1]);
+            $held = $row === null || $row->decision !== RefundLog::ADOPTED ? null : $this->held($item, $row, $ledger);
+        }
+
+        $record = $held['record'] ?? null;
+
+        if ($record?->status !== CorrectionRecord::ISSUED) {
+            return null;
+        }
+
+        $due = LedgerCorrections::dueOf($record);
+
+        return ['correction' => $record->id, 'amount_minor' => abs($record->netMinor), 'due_minor' => $due, 'currency' => $record->currency,
+            'link' => $due > 0 ? LedgerCorrections::settleLink($held['original'], $record->id) : null];
+    }
+
+    /**
+     * The correction the ledger holds for the refund row of the item, blocked or documented.
+     *
+     * @return array{row: object, record: CorrectionRecord, key: string, original: string, connection: Connection, order: OrderSnapshot}|null
+     */
+    private function held(ReviewItem $item, object $row, LedgerCorrections $ledger): ?array
+    {
         $connection = $this->connections->get($item->connectionId);
 
-        if ($row === null || $connection === null || $row->status !== RefundLog::REVIEW || (string) $row->connection_id !== $item->connectionId || (int) $row->review_id !== $item->id) {
+        if ($connection === null || (string) $row->connection_id !== $item->connectionId || (int) $row->review_id !== $item->id) {
             return null;
         }
 
@@ -170,7 +218,7 @@ final class CorrectionAdoptions
 
         self::check($actor, $reason, $requireReason);
         $issued = IssuedInvoice::fromApi($doc, $currency);
-        $unmatched = null;
+        $note = [];
 
         try {
             $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id, $record->relation);
@@ -179,19 +227,13 @@ final class CorrectionAdoptions
                 $row === null ? 'cancel' : 'refund', $blocked['key']);
 
             if ($row === null) {
-                $unmatched = $adopted === null ? null : $this->applyRest($client, $invoice, $adopted['id'], $original, $currency, $issued);
+                $unapplied = $adopted === null ? null : $this->applyRest($client, $invoice, $adopted['id'], $original, $currency, $issued);
+                $note = $unapplied === null ? [] : self::open($unapplied, $adopted['id'], $original);
             } else {
                 // The refund already paid the customer: the correction is settled against it now, as a refund's own correction is.
                 $this->corrections->linkRefund($recorded['document_id'], (string) $row->refund_id);
 
-                try {
-                    if ($adopted !== null) {
-                        $this->corrections->settleAdopted($adopted['id'], $row, $issued);
-                    }
-                } catch (CorrectionException|\InvalidArgumentException $e) {
-                    // aFina does not know the refund (or it is not for this order): the settlement stays due in the ledger for a person, and the adoption stands.
-                    $unmatched = Lang::get('review_adopt_unmatched', ['reason' => $e instanceof CorrectionException ? $e->reason : mb_substr($e->getMessage(), 0, 120)]);
-                }
+                $note = $adopted === null ? [] : $this->settle($adopted['id'], $original, $row, $issued);
             }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
@@ -199,8 +241,8 @@ final class CorrectionAdoptions
             throw new ReviewException(Lang::get('review_adopt_unreadable', ['reason' => $e->deliveryReason()]));
         }
 
-        $close = fn () => $unmatched === null ? $this->reviews->resolve($item->id, $actor, $reason, $requireReason)
-            : $this->reviews->resolveNoted($item->id, $actor, $reason, $requireReason, ['settlement_note' => $unmatched]);
+        $close = fn () => $note === [] ? $this->reviews->resolve($item->id, $actor, $reason, $requireReason)
+            : $this->reviews->resolveNoted($item->id, $actor, $reason, $requireReason, $note);
 
         if ($row === null) {
             return $close();
@@ -287,6 +329,67 @@ final class CorrectionAdoptions
         $applied = $this->corrections->applyToOriginal($ledgerId, $original, $currency, $issued->issuedOn);
 
         return isset($applied['ledger_applied_error']) ? Lang::get('review_adopt_not_applied', ['reason' => $applied['ledger_applied_error']]) : null;
+    }
+
+    /**
+     * Settles the adopted correction against the refund that already paid the customer. When aFina refuses (it does not know
+     * the refund, or it is another order's, used up or in another currency) or a part stays open, the adoption stands and
+     * the answer is what the closed item keeps for the person who settles the rest by hand. The ledger decides what is
+     * open: a person may have settled it meanwhile, which is no refusal to tell.
+     *
+     * @return array<string, string>
+     */
+    private function settle(string $ledgerId, string $original, object $row, IssuedInvoice $issued): array
+    {
+        $refused = null;
+
+        try {
+            $this->corrections->settleAdopted($ledgerId, $row, $issued);
+        } catch (CorrectionException|\InvalidArgumentException $e) {
+            $refused = $e instanceof CorrectionException ? $e->reason : 'invalid';
+        }
+
+        $due = $this->corrections->ledger()?->due($ledgerId) ?? 0;
+
+        if ($due === 0) {
+            return [];
+        }
+
+        $currency = (string) $row->currency;
+        $note = $refused === null ? Lang::get('review_adopt_part_open', ['amount' => RefundAllocation::decimal($due, $issued->currency), 'currency' => $issued->currency])
+            : Lang::get('review_adopt_unmatched', ['reason' => Lang::has('review_settle_' . $refused) ? Lang::get('review_settle_' . $refused) : $refused]);
+
+        return self::open($note, $ledgerId, $original) + [
+            'settlement_refund' => (string) ((bool) $row->manual ? $row->fact_ref : $row->refund_id),
+            'settlement_refund_amount' => RefundAllocation::decimal((int) $row->amount_minor, $currency) . ' ' . $currency,
+            'settlement_refunded_on' => Carbon::parse((string) $row->refunded_on)->toDateString(),
+            'settlement_evidence' => 'Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')',
+        ];
+    }
+
+    /** @return array<string, string> what the closed item keeps of a settlement still open */
+    private static function open(string $note, string $ledgerId, string $original): array
+    {
+        return array_filter(['settlement_note' => $note, 'settlement_link' => LedgerCorrections::settleLink($original, $ledgerId), 'settlement_correction' => $ledgerId]);
+    }
+
+    /**
+     * What the person who just recorded the correction is told when its settlement stays open: the note, and what to look
+     * for on aFina's Documents tab. Null when nothing is open.
+     */
+    public static function notice(ReviewItem $closed): ?string
+    {
+        $d = $closed->details;
+
+        if (!is_string($d['settlement_note'] ?? null)) {
+            return null;
+        }
+
+        parse_str((string) parse_url((string) ($d['settlement_link'] ?? ''), PHP_URL_QUERY), $query);
+
+        return $d['settlement_note'] . (!is_string($query['number'] ?? null) ? '' : ' ' . Lang::get('review_settle_where', ['invoice' => $query['number']]))
+            . (!isset($d['settlement_refund']) ? '' : ' ' . Lang::get('review_settle_refund', ['refund' => $d['settlement_refund'],
+                'amount' => $d['settlement_refund_amount'] ?? '?', 'day' => $d['settlement_refunded_on'] ?? '?']));
     }
 
     private static function order(Connection $connection, object $row): OrderSnapshot

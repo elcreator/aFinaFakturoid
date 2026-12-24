@@ -108,10 +108,12 @@ use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Payments\ExportOrigins;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs;
+use Elcreator\aFinaFakturoid\Review\FakturoidReviewNotices;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
+use Elcreator\aFina\Review\ResolvesWithNotice;
 use Elcreator\aFina\Review\ReviewSources;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
@@ -582,11 +584,14 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             ProformaCommand::class, WebhooksInstallCommand::class, WebhooksRotateCommand::class, PollCommand::class, AdvancesCommand::class,
             FinalInvoiceCommand::class, RefundCommand::class, ReviewsCommand::class]);
         // The review queue in aFina's Reviews tab (aFina 0.1.19), built only when aFina lists its sources.
-        // An aFina whose review actions take values gets the source that takes a refund's split (ACC-13).
+        // An aFina whose review actions take values gets the source that takes a refund's split (ACC-13), one that shows
+        // notices the source that gives them (ACC-13fk-match).
         $this->whenResolved(ReviewSources::class, static fn (ReviewSources $sources, $app) => $sources->get('fakturoid') ?? $sources->add(
-            interface_exists(ResolvesWithActionInputs::class)
-                ? new FakturoidReviewInputs(static fn () => $app->make(ReviewQueue::class), static fn () => $app->make(ReviewActions::class))
-                : new FakturoidReviewSource(static fn () => $app->make(ReviewQueue::class), static fn () => $app->make(ReviewActions::class)),
+            new (match (true) {
+                interface_exists(ResolvesWithNotice::class) => FakturoidReviewNotices::class,
+                interface_exists(ResolvesWithActionInputs::class) => FakturoidReviewInputs::class,
+                default => FakturoidReviewSource::class,
+            })(static fn () => $app->make(ReviewQueue::class), static fn () => $app->make(ReviewActions::class)),
         ));
         Schedules::everyMinute($this->app, 'fakturoid:poll');
         Schedules::every($this->app, 'fakturoid:advances', 60);

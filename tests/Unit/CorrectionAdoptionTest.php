@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aFina\Documents\Corrections\Correction;
+use Elcreator\aFina\Documents\Corrections\CorrectionDecisions;
 use Elcreator\aFina\Documents\Corrections\CorrectionDuty;
 use Elcreator\aFina\Documents\Corrections\CorrectionLedger;
 use Elcreator\aFina\Documents\Corrections\CorrectionQueries;
@@ -10,12 +11,17 @@ use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\Corrections\Settlement;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Review\ResolvesWithNotice;
+use Elcreator\aFina\Review\ReviewDecision;
 use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFina\Review\ReviewLink;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
 use Elcreator\aFinaFakturoid\Refunds\RefundLog;
+use Elcreator\aFinaFakturoid\Console\ReviewsCommand;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs;
+use Elcreator\aFinaFakturoid\Review\FakturoidReviewNotices;
 use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Illuminate\Support\Facades\DB;
@@ -50,14 +56,15 @@ beforeEach(function () {
         return (int) $made['id'];
     };
     // The aFina payment of the order and a Finance refund by its uuid, as aFina Finance holds them.
-    $this->financeRefund = function (string $uuid, int $amount): void {
+    $this->financeRefund = function (string $uuid, int $amount, string $currency = 'CZK', string $order = '1001'): void {
         $now = '2026-12-08 10:30:00.000';
-        $payment = DB::table('afina_payments')->where('uuid', '0192a4f0-1111-7000-8000-000000000001')->value('id')
-            ?? DB::table('afina_payments')->insertGetId(['uuid' => '0192a4f0-1111-7000-8000-000000000001', 'connection_id' => 'c', 'provider' => 'card',
-                'environment' => $this->s['connection']->environment(), 'commerce_source' => FAKTUROID_TEST_SOURCE, 'order_local_type' => 'order', 'order_local_id' => '1001',
+        $paid = '0192a4f0-1111-7000-8000-00000000' . $order;
+        $payment = DB::table('afina_payments')->where('uuid', $paid)->value('id')
+            ?? DB::table('afina_payments')->insertGetId(['uuid' => $paid, 'connection_id' => 'c', 'provider' => 'card',
+                'environment' => $this->s['connection']->environment(), 'commerce_source' => FAKTUROID_TEST_SOURCE, 'order_local_type' => 'order', 'order_local_id' => $order,
                 'context' => '{}', 'amount_minor' => 12100, 'currency' => 'CZK', 'ledger_kind' => 'final', 'status' => 'captured', 'captured_minor' => 12100,
-                'create_operation_key' => 'acc13-test-payment', 'created_at' => $now, 'updated_at' => $now]);
-        DB::table('afina_refunds')->insert(['uuid' => $uuid, 'payment_id' => $payment, 'parent_fact_id' => 'fact-capture-1', 'amount_minor' => $amount, 'currency' => 'CZK',
+                'create_operation_key' => 'acc13-test-payment-' . $order, 'created_at' => $now, 'updated_at' => $now]);
+        DB::table('afina_refunds')->insert(['uuid' => $uuid, 'payment_id' => $payment, 'parent_fact_id' => 'fact-capture-1', 'amount_minor' => $amount, 'currency' => $currency,
             'status' => 'confirmed', 'created_at' => $now, 'updated_at' => $now]);
     };
     // The settlements still due for one correction.
@@ -66,6 +73,15 @@ beforeEach(function () {
     $this->items = fn () => array_values(array_filter($this->s['reviews']->open($this->s['connection']->id()), static fn ($r) => $r->code === ReviewRequired::CORRECTION_EXISTS));
     $this->original = fn () => $this->s['orderRefs']->documentId($this->s['connection'], fakturoidOrder());
     $this->ours = fn () => array_values(array_filter((new CorrectionQueries())->position(($this->original)())->corrections, static fn (CorrectionRecord $r) => $r->source === LedgerCorrections::SOURCE));
+    $this->adopted = fn () => array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->route === Correction::EXTERNAL))[0];
+    // Two refunds of the invoice, the second one's correction to be recorded by hand: its item and aFina refund id.
+    $this->held = function (): array {
+        ($this->refund)('refund-fact-1');
+        ($this->refund)('refund-fact-2');
+
+        return [($this->items)()[0], (string) DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('refund_id')];
+    };
+    $this->show = fn (int $id) => fakturoidRun(new ReviewsCommand(), ['--show' => (string) $id], $this->s['reviews'], $this->actions, $this->s['allocations']);
     $this->record = fn (int $id, string $document) => $this->actions->decideWithInputs($id, ReviewActions::RECORD_EXTERNAL, 'manager:7', 'issued by hand',
         [ReviewActions::INPUT_DOCUMENT => $document], false);
 });
@@ -139,7 +155,7 @@ it('tells the person when the adopted correction\'s refund is not matched, and t
     $adopted = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->route === Correction::EXTERNAL))[0];
 
     expect($closed->status)->toBe('resolved')
-        ->and($closed->details['settlement_note'])->toStartWith('Correction recorded; its refund is not matched yet: ')->toContain("aFina's Obligations")
+        ->and($closed->details['settlement_note'])->toStartWith('Correction recorded; refund matching remains unresolved: aFina does not know the refund.')->toContain('no new payment')
         ->and($this->s['reviews']->find($item->id)->details['settlement_note'])->toBe($closed->details['settlement_note'])
         ->and($adopted->settlements)->toBe([])
         ->and(DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->value('status'))->toBe(RefundLog::CORRECTED)
@@ -397,4 +413,166 @@ it('reissues a correction held under a next key under the one after it, counted 
             [$held->key . '/2', CorrectionRecord::ABANDONED],
             [$held->key . '/3', CorrectionRecord::ISSUED],
         ]);
+});
+
+// ACC-13fk-match: what aFina does not settle by itself leads to its Documents tab, where a person settles it.
+
+$settles = class_exists(CorrectionDecisions::class);
+$notices = interface_exists(ResolvesWithNotice::class);
+
+it('says at once why the refund is not matched, and keeps the note, the refund and the link on the closed item', function (string $reason, ?array $refund) {
+    [$item, $refundId] = ($this->held)();
+
+    if ($refund !== null) {
+        ($this->financeRefund)($refundId, ...$refund);
+    }
+
+    if ($reason === 'other corrections already use this refund') {
+        // The first refund's correction holds the second refund's money.
+        $first = ($this->ours)()[0];
+        (new CorrectionLedger())->settle($first->id, new Settlement(Settlement::REFUND, $refundId, 2420, 'CZK'));
+    }
+
+    $document = (string) ($this->byHand)('24.20');
+    $notice = (new FakturoidReviewNotices(fn () => $this->s['reviews'], fn () => $this->actions))
+        ->resolveWithNotice(new ReviewDecision((string) $item->id, ReviewActions::RECORD_EXTERNAL, 'manager:7', '', ['document' => $document]));
+    // Read afresh, as after a redirect or a reload.
+    $details = $this->s['reviews']->find($item->id)->details;
+    $adopted = ($this->adopted)();
+    $number = ($this->invoice)()['number'];
+
+    expect($notice->level)->toBe('warning')
+        ->and($notice->toArray()['text'])->toStartWith("Correction recorded; refund matching remains unresolved: {$reason}. It asks for no new payment to the customer.")
+        ->toContain("Documents tab, at invoice {$number}")->toEndWith("The refund: {$refundId}, 24.20 CZK, 2026-12-08.")
+        ->and($details)->toMatchArray(['settlement_link' => "?tab=documents&number={$number}#correction-{$adopted->id}", 'settlement_correction' => $adopted->id,
+            'settlement_refund' => $refundId, 'settlement_refund_amount' => '24.20 CZK', 'settlement_refunded_on' => '2026-12-08'])
+        ->and($details['settlement_evidence'])->toBe($adopted->evidence)->toContain($document)
+        ->and((new ReviewLink('x', $details['settlement_link']))->url)->toBe($details['settlement_link'])
+        ->and(DB::table('afina_documents')->where('number', $number)->value('uuid'))->toBe($adopted->originalId)
+        ->and($this->s['reviews']->find($item->id)->status)->toBe('resolved')
+        ->and($adopted->settlements)->toBe([])
+        ->and(($this->dueFor)($adopted->id))->toHaveCount(1);
+})->with([
+    'unknown' => ['aFina does not know the refund', null],
+    'unrelated' => ['aFina holds the refund for another order', [2420, 'CZK', '1002']],
+    'exhausted' => ['other corrections already use this refund', [2420]],
+    'wrong currency' => ['aFina holds the refund in another currency', [2420, 'EUR']],
+])->skip(!$settles || !$notices, 'this aFina has no notices or decisions about corrections by hand (0.1.86)');
+
+it('gives no notice when the refund settles the correction', function () {
+    [$item, $refundId] = ($this->held)();
+    ($this->financeRefund)($refundId, 2420);
+
+    expect((new FakturoidReviewNotices(fn () => $this->s['reviews'], fn () => $this->actions))
+        ->resolveWithNotice(new ReviewDecision((string) $item->id, ReviewActions::RECORD_EXTERNAL, 'manager:7', '', ['document' => (string) ($this->byHand)('24.20')])))->toBeNull()
+        ->and($this->s['reviews']->find($item->id)->details)->not->toHaveKeys(['settlement_note', 'settlement_link'])
+        ->and(($this->show)($item->id))->toMatchArray([0 => 0])
+        ->and(($this->show)($item->id)[1])->toContain('of 24.20 CZK is settled in aFina');
+})->skip(!$notices, 'this aFina shows no notices (0.1.86)');
+
+it('keeps a rounding rest due and says how much', function () {
+    [$item, $refundId] = ($this->held)();
+    ($this->financeRefund)($refundId, 2420);
+
+    $closed = ($this->record)($item->id, (string) ($this->byHand)('24.21'));
+
+    expect($closed->details['settlement_note'])->toContain('only a part of it: 0.01 CZK stays open')
+        ->and(($this->adopted)()->settledMinor())->toBe(2420)
+        ->and(($this->dueFor)(($this->adopted)()->id)[0]->amountMinor)->toBe(1)
+        ->and(($this->show)($item->id)[1])->toContain('0.01 CZK is still to settle');
+});
+
+it('shows the correction as settled once a person settles it in aFina, with no second settlement or payout', function () {
+    [$item] = ($this->held)();
+    $document = (string) ($this->byHand)('24.20');
+    ($this->record)($item->id, $document);
+    $adopted = ($this->adopted)();
+    $decisions = new CorrectionDecisions();
+    $outside = fn (int $amount, string $evidence) => $decisions->settleOutside($adopted->id, $amount, '2026-12-08', $evidence,
+        $decisions->options($adopted->originalId)[$adopted->id]['seen'], 'manager:7');
+    $payments = fn () => array_sum(array_map(static fn (array $i) => count($i['payments'] ?? []), $this->fake->records('invoices')));
+    $paid = $payments();
+
+    expect(($this->show)($item->id)[1])->toContain('24.20 CZK is still to settle')->toContain('#correction-' . $adopted->id);
+
+    // A part first: the rest stays due.
+    $outside(1000, 'bank statement 12/1');
+    expect(($this->dueFor)($adopted->id)[0]->amountMinor)->toBe(1420)
+        ->and($this->actions->settlement($this->s['reviews']->find($item->id)))->toMatchArray(['amount_minor' => 2420, 'due_minor' => 1420]);
+
+    $outside(1420, 'bank statement 12/2');
+    $replay = ($this->refund)('refund-fact-2');
+
+    expect(($this->dueFor)($adopted->id))->toBe([])
+        ->and($this->actions->settlement($this->s['reviews']->find($item->id)))->toMatchArray(['due_minor' => 0, 'link' => null])
+        ->and(($this->show)($item->id)[1])->toContain('is settled in aFina')->not->toContain('?tab=')
+        ->and($replay->receipt)->toMatchArray(['skipped' => 'correction_documented'])
+        ->and(($this->adopted)()->settlements)->toHaveCount(2)
+        ->and($payments())->toBe($paid);
+})->skip(!$settles, 'this aFina has no decisions about corrections by hand (0.1.86)');
+
+it('settles once when the item was not closed after the settlement, also when two people record the same correction', function () {
+    [$item, $refundId] = ($this->held)();
+    ($this->financeRefund)($refundId, 2420);
+    $document = (string) ($this->byHand)('24.20');
+    $row = DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first();
+    $stale = $this->s['adoptions']->blocked($item);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
+    expect(fn () => $this->s['adoptions']->adopt($item, $stale, $document, 'manager:7', '', false))->toThrow(ReviewException::class)
+        ->and(($this->adopted)()->settlements)->toHaveCount(1);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+
+    $closed = ($this->record)($item->id, $document);
+
+    // The other person's page still holds the item as it was.
+    expect($closed->details)->not->toHaveKey('settlement_note')
+        ->and(fn () => $this->s['adoptions']->adopt($item, $stale, $document, 'manager:8', '', false))->toThrow(ReviewException::class)
+        ->and(($this->adopted)()->settlements)->toHaveCount(1)
+        ->and(($this->dueFor)(($this->adopted)()->id))->toBe([]);
+});
+
+it('tells nothing open when a person settled the correction before the item was closed', function () {
+    [$item] = ($this->held)();
+    $document = (string) ($this->byHand)('24.20');
+    $row = DB::table(RefundLog::TABLE)->where('fact_ref', 'refund-fact-2')->first();
+    $blocked = $this->s['adoptions']->blocked($item);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id + 1000]);
+    expect(fn () => $this->s['adoptions']->adopt($item, $blocked, $document, 'manager:7', '', false))->toThrow(ReviewException::class);
+    DB::table(RefundLog::TABLE)->where('id', $row->id)->update(['review_id' => $item->id]);
+    (new CorrectionLedger())->settle(($this->adopted)()->id, new Settlement(Settlement::EXTERNAL_REFUND, 'statement 12', 2420, 'CZK', '2026-12-08', 'statement 12', 'manager:7'));
+
+    expect(($this->record)($item->id, $document)->details)->not->toHaveKey('settlement_note')
+        ->and(($this->adopted)()->settlements)->toHaveCount(1);
+});
+
+it('refuses a cancelled correction', function () {
+    [$item] = ($this->held)();
+    $document = ($this->byHand)('24.20');
+    $this->fake->merchant()->edit($document, ['status' => 'cancelled']);
+
+    expect(fn () => ($this->record)($item->id, (string) $document))->toThrow(ReviewException::class, 'is cancelled')
+        ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue();
+});
+
+it('closes the item with the note on an aFina without notices, and links nothing without the screen', function () use ($settles) {
+    [$item] = ($this->held)();
+    (new FakturoidReviewInputs(fn () => $this->s['reviews'], fn () => $this->actions))
+        ->resolveWithInputs((string) $item->id, ReviewActions::RECORD_EXTERNAL, 'manager:7', '', ['document' => (string) ($this->byHand)('24.20')]);
+    $closed = $this->s['reviews']->find($item->id);
+
+    expect($closed->status)->toBe('resolved')
+        ->and($closed->details['settlement_note'])->toStartWith('Correction recorded; refund matching remains unresolved')
+        ->and(isset($closed->details['settlement_link']))->toBe($settles);
+});
+
+it('offers the outcomes of a correction to a person with the refund permission only', function () use ($notices) {
+    [$item] = ($this->held)();
+    $actions = (new FakturoidReviewInputs(fn () => $this->s['reviews'], fn () => $this->actions))->find((string) $item->id)->toArray()['actions'];
+
+    expect(array_column($actions, 'permission', 'key'))->toBe([ReviewActions::RECORD_EXTERNAL => 'afina_refund', ReviewActions::NO_CORRECTION_DUE => 'afina_refund'])
+        ->and(array_column($actions, 'people_only', 'key'))->toBe($notices ? [ReviewActions::RECORD_EXTERNAL => true, ReviewActions::NO_CORRECTION_DUE => true] : [])
+        // Also on an aFina that cannot say so.
+        ->and(fn () => $this->actions->decide($item->id, ReviewActions::NO_CORRECTION_DUE, 'mcp:1', 'none', false))->toThrow(ReviewException::class, 'Only a person')
+        ->and(fn () => $this->actions->decideWithInputs($item->id, ReviewActions::RECORD_EXTERNAL, 'mcp:1', '', ['document' => '1'], false))->toThrow(ReviewException::class, 'Only a person')
+        ->and($this->s['reviews']->find($item->id)->isOpen())->toBeTrue();
 });

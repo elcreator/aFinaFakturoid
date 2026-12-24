@@ -519,7 +519,8 @@ invoice has left. The ledger moves no money and the package changes nothing else
   the item stay.
   When the ledger took the outcome but the item did not close (a stop or a failure in between), the item stays open:
   give the same action again (the same document for `record_external`) to close it; the other action is refused.
-  When aFina does not match the refund (unknown, unrelated, exhausted or in another currency), the adoption still stands and the item closes; the reason is kept as `settlement_note` in the item's details, and the open settlement stays in aFina's Obligations.
+  When aFina does not match the refund, or matches only a part, the adoption still stands and the item closes: see
+  [below](#settling-a-recorded-correction-by-hand).
   In the console:
   `fakturoid:reviews --decide=<id> --action=record_external --input=document=<id> --reason="…"`.
 - **The rest of a cancelled order's invoice.** A cancelled order whose unpaid invoice has a partial refund's
@@ -589,7 +590,33 @@ person splits the refund.
   command again after the split.
 - **Known limits.** Items raised before this release have no waiting delivery and offer no split: correct them by hand.
   aFina checks the permission of review actions as for any other; the split asks for no further permission, since it
-  moves no money.
+  moves no money. An agent (`afina.review.act`) gets the proposal, but only a person confirms it.
+
+### Settling a recorded correction by hand
+
+A correction recorded with **Record the correction issued by hand** is settled in aFina's ledger against the refund that
+already paid the customer. aFina refuses that when it does not know the refund, holds it for another order or in another
+currency, or other corrections already use it; a correction a little larger than the refund leaves a rest. The correction
+stays recorded and its settlement due (`settlement_due`). No money is sent, and none is asked for.
+
+1. **At once** (aFina 0.1.86 and later) the Reviews tab says "Correction recorded; refund matching remains unresolved", why,
+   and which invoice and refund to look for. The console prints the same.
+2. **The closed item** keeps in its details `settlement_note`, `settlement_link` (the correction's row on aFina's Documents
+   tab), `settlement_correction` (its id in aFina), and for a refund `settlement_refund` (the aFina refund id, or the
+   reference given to `fakturoid:refund`), `settlement_refund_amount`, `settlement_refunded_on` and `settlement_evidence`
+   (the Fakturoid correction). aFina lists open reviews only, so read a closed one with `fakturoid:reviews --show=<id>`.
+3. **On aFina's Documents tab** filter by the invoice's number. A manager with `afina_refund` picks the refund that settles
+   the correction, or records money returned outside aFina with its amount, day and evidence. aFina does not fill in the
+   form from the link: copy the values of step 2.
+4. **Afterwards** `fakturoid:reviews --show=<id>` says that the correction is settled. It reads aFina's ledger each time.
+   The refund's delivery run again, or the same correction recorded again, settles and pays nothing a second time.
+
+An aFina before 0.1.86 has neither the notice nor the screen: the item closes with the note and without a link, and the
+settlement stays due until aFina is updated.
+
+**Who may do it.** Both outcomes of a held correction (`record_external`, `no_correction_due`) need `afina_refund` besides
+`afina_manage` (aFina 0.1.81 and later) and a person: an agent sees them and cannot take them. A correction made outside
+Fakturoid, with no Fakturoid document, cannot be recorded.
 
 ### Fresh and old cancellations
 
