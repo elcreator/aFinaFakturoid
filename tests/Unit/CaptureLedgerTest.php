@@ -5,6 +5,7 @@
 use Elcreator\aFina\Events\Money;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
+use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
 use Elcreator\aFinaFakturoid\Advances\CaptureRecorder;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Proforma\ProformaExporter;
@@ -637,3 +638,123 @@ it('raises PAYMENT_CHANGED for a day Fakturoid changed while the ledger\'s revie
         ->and(substr((string) ($this->rows)()[0]->received_on, 0, 10))->toBe('2026-12-07')
         ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1);
 })->with([[false], [true]])->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
+
+// ACC-07fk-e: the day told to the ledger never depends on when the payment is read.
+
+// A ledger review of the day, as aFina 0.1.86 opens it.
+const FAKTUROID_CASH_REDATED = ExternalMoneyLedger::class . '::CASH_REDATED';
+
+it('dates a payment of today on its own day, waiting while that day has not begun in UTC, without a review', function () {
+    ($this->issue)();
+    fakturoidFreeze($this->fake, '2026-12-08T23:30:00Z');
+    ($this->bank)(121.00, '2026-12-09');
+    ($this->sync)();
+
+    expect(($this->captures)())->toBe([])
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'day_ahead', 'hold_review_id' => null])
+        ->and(($this->reviews)())->toBe([]);
+
+    fakturoidFreeze($this->fake, '2026-12-09T00:30:00Z');
+    ($this->sync)();
+    fakturoidFreeze($this->fake, '2026-12-10T12:00:00Z');
+    ($this->sync)();
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured', 'hold_reason' => null])
+        ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 10))->toBe('2026-12-09')
+        ->and(($this->reviews)())->toBe([]);
+});
+
+it('keeps one hold for a payment dated days ahead on every reading, then records it on its own day from the hourly check', function () {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-11');
+    ($this->sync)();
+    $first = ($this->reviews)();
+    fakturoidFreeze($this->fake, '2026-12-09T15:00:00Z');
+    ($this->sync)();
+
+    expect($first)->toHaveCount(1)
+        ->and(array_column(($this->reviews)(), 'id'))->toBe(array_column($first, 'id'))
+        ->and(($this->movements)())->toBe([]);
+
+    $hourly = new AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'], $this->s['queue'],
+        $this->s['settings'], $this->s['clock']);
+    $pass = function (string $at) use ($hourly): void {
+        fakturoidFreeze($this->fake, $at);
+        $hourly->run();
+        fakturoidWork($this->s);
+    };
+    $pass('2026-12-10T23:30:00Z');
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'day_ahead', 'hold_review_id' => null])
+        ->and(($this->reviews)())->toBe([]);
+
+    $pass('2026-12-11T00:30:00Z');
+
+    expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured'])
+        ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 10))->toBe('2026-12-11')
+        ->and(($this->reviews)())->toBe([])
+        ->and(($this->events)())->toBe(['adopted']);
+});
+
+it('opens no review for a payment of today read before noon and again on a later day', function () {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-08');
+    ($this->sync)();
+    fakturoidFreeze($this->fake, '2026-12-09T15:00:00Z');
+    ($this->sync)();
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and(($this->reviews)())->toBe([])
+        ->and(($this->events)())->toBe(['adopted']);
+});
+
+it('opens aFina\'s review exactly once for a day a person changed, also to a day ahead, and closes it when the day is back', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-20']);
+    ($this->sync)();
+    $first = ($this->movements)()[0];
+    fakturoidFreeze($this->fake, '2026-12-11T15:00:00Z');
+    ($this->sync)();
+    $second = ($this->movements)()[0];
+
+    expect($first->code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and([$second->code, $second->revision])->toBe([$first->code, $first->revision])
+        ->and(array_count_values(($this->events)())['redated'])->toBe(1);
+
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-07']);
+    ($this->sync)();
+
+    expect(($this->movements)()[0]->code)->toBeNull();
+})->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('opens no review after the upgrade for a payment adopted with the day it was first read on', function () {
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    // As the former clamp left it: the ledger holds the day before the bank's.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-06 23:30:00.000']);
+    ($this->sync)();
+
+    expect(($this->movements)()[0]->code)->toBeNull()
+        ->and(($this->events)())->toBe(['adopted']);
+})->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('asks about a day changed back after a person adopted the payment with the changed day', function () {
+    ($this->issue)();
+    ($this->paidElsewhere)(12100);
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-08']);
+    ($this->sync)();
+    ($this->decide)(ExternalMoneyLedger::ADOPT);
+    ($this->sync)();
+    $adopted = ($this->movements)()[0]->code;
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-07']);
+    ($this->sync)();
+
+    expect($adopted)->toBeNull()
+        ->and(($this->movements)()[0]->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+})->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
