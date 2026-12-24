@@ -8,6 +8,10 @@ use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFina\Finance\Internal\InternalCapture;
 use Elcreator\aFina\Finance\Internal\InternalPayments;
 use Elcreator\aFina\Hooks\SoftEvents;
+use Elcreator\aFina\Jobs\JobHandlerInterface;
+use Elcreator\aFina\Jobs\JobOutcome;
+use Elcreator\aFina\Jobs\JobRequest;
+use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\TaskQueue;
 use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
 use Elcreator\aFinaFakturoid\aFinaFakturoidServiceProvider;
@@ -135,6 +139,47 @@ it('takes a declined payment over at once and issues nothing for it', function (
     expect($queued)->toBe(1)
         ->and(($this->row)()->capture_status)->toBe('not_captured')
         ->and(($this->posts)())->toBe(0);
+});
+
+it('reads the proforma once more when a person decides while its read is already running', function () {
+    fakturoidDecisionsProvider();
+    // Stands in for the queued job: the person decides after the real read is over, before the job settles.
+    $job = new class ($this->s['inboundJob'], fn () => ($this->decide)(ExternalMoneyLedger::ADOPT), $this->posts) implements JobHandlerInterface {
+        /** @var list<array{0: string, 1: int}> the payment and the tax documents at the end of each read */
+        public array $reads = [];
+
+        /** @var list<mixed> the job row right after the decision */
+        public array $during = [];
+
+        public function __construct(private readonly InboundJob $inner, private readonly Closure $decide, private readonly Closure $posts)
+        {
+        }
+
+        public function execute(JobRequest $request, JobRuntime $runtime): JobOutcome
+        {
+            $outcome = $this->inner->execute($request, $runtime);
+
+            if ($this->reads === []) {
+                ($this->decide)();
+                $row = DB::table('afina_jobs')->where('job_type', InboundJob::TYPE)->whereNotNull('active_key')->sole();
+                $this->during = [$row->status, $row->pending_generation > $row->generation];
+            }
+
+            $this->reads[] = [(string) DB::table('fakturoid_advances')->value('capture_status'), ($this->posts)()];
+
+            return $outcome;
+        }
+    };
+    $this->s['jobs']->register(InboundJob::TYPE, $job);
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $this->proformaId);
+    fakturoidWork($this->s);
+
+    expect($job->during)->toBe(['running', true])
+        // The second read is the pending generation: no tax document yet whose job would queue one.
+        ->and(array_slice($job->reads, 0, 2))->toBe([['held', 0], ['captured', 0]])
+        ->and(($this->posts)())->toBe(1)
+        ->and(($this->nextAt)())->toBe('2026-12-08')
+        ->and(($this->queued)())->toBe(0);
 });
 
 it('ends the same through the hourly pass when the event is lost', function () {

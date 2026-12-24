@@ -13,7 +13,8 @@ use Elcreator\aFinaFakturoid\Inbound\InboundQueue;
  * A person's decision on a Fakturoid payment in aFina's review of external money (aFina 0.1.86+, the event
  * `afina.ExternalMoneyDecided.fakturoid`): the payment's proforma is read again at once, by the job the hourly pass
  * queues for a held payment (AdvanceDeadlines). That job takes the decision over, queues the tax document and wakes the
- * parked deliveries (CaptureRecorder).
+ * parked deliveries (CaptureRecorder). A read already running may have missed the decision: aFina's queue runs the
+ * job once more after it (the pending generation of TaskQueue::enqueue).
  *
  * The event is a hint that only names the payment: what was decided is read from the ledger, and a decision that changes
  * nothing for the row queues nothing. It runs in the manager's request, so it writes no money and asks Fakturoid nothing.
