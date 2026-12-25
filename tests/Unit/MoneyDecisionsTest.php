@@ -239,3 +239,28 @@ it('queues a read only while the row still waits for what the ledger says', func
     'not in the ledger' => [['ledger_movement' => null], false],
     'another movement' => [['ledger_movement' => '00000000-0000-4000-8000-000000000000'], false],
 ]);
+
+it('reads the proforma again when a person settles a changed day, which wakes the final invoice waiting on the order', function () {
+    ($this->decide)(ExternalMoneyLedger::ADOPT);
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $this->proformaId);
+    fakturoidWork($this->s);
+    $this->fake->merchant()->changePayment($this->proformaId, $this->paymentId, ['paid_on' => '2026-12-06']);
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $this->proformaId);
+    fakturoidWork($this->s);
+    // Parked again, on aFina's question about the day.
+    DB::table('afina_deliveries')->where('id', $this->delivery)->update(['status' => 'parked', 'next_at' => '2026-12-09 10:00:00.000']);
+    DB::table('afina_delivery_wakes')->updateOrInsert(['subject_key' => Subject::of(['source' => FAKTUROID_TEST_SOURCE, 'entity_type' => 'order', 'entity_id' => '1001'])->key(),
+        'delivery_id' => $this->delivery]);
+    $this->s['inboundQueue']->enqueue($this->s['connection'], $this->proformaId);
+    fakturoidWork($this->s);
+    $waiting = [DB::table(ExternalMoneyLedger::TABLE)->value('code'), ($this->nextAt)()];
+
+    fakturoidDecisionsProvider();
+    ($this->decide)(ExternalMoneyLedger::SETTLED);
+    $queued = ($this->queued)();
+    fakturoidWork($this->s);
+
+    expect($waiting)->toBe([ExternalMoneyLedger::CASH_REDATED, '2026-12-09'])
+        ->and($queued)->toBe(1)
+        ->and(($this->nextAt)())->toBe('2026-12-08');
+});

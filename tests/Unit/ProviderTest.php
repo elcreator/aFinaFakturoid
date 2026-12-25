@@ -229,6 +229,12 @@ it('registers the internal payment source fakturoid with Finance and builds the 
         ->and($app->make(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
 
+    // ACC-07fk-g: the final invoice asks the recorder about a changed day; without a ledger there is no answer.
+    $dayWaits = (new \ReflectionProperty(\Elcreator\aFinaFakturoid\Advances\FinalInvoices::class, 'dayWaits'))
+        ->getValue($app->make(\Elcreator\aFinaFakturoid\Advances\FinalInvoices::class));
+    expect($dayWaits((new \ReflectionClass(\Elcreator\aFina\Connections\Connection::class))->newInstanceWithoutConstructor(),
+        (object) ['payment_id' => 1, 'ledger_movement' => null], ['id' => 1], 'CZK'))->toBeNull();
+
     // ACC-07: the capture reports bank payments to the external money ledger once Finance is there (aFina 0.1.82+).
     if (!class_exists(\Elcreator\aFina\Finance\External\ExternalMoneyLedger::class)) {
         return;

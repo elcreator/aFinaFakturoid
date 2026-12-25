@@ -61,6 +61,7 @@ final class FinalInvoices
 
     public const ADVANCES_MISMATCH = 'FINAL_INVOICE_ADVANCES_MISMATCH';
 
+    /** @param \Closure(Connection, object, array<string, mixed>, string): ?bool|null $dayWaits CaptureRecorder::dayWaits() */
     public function __construct(
         private readonly OrderReferences $references,
         private readonly ProformaExporter $proformas,
@@ -72,6 +73,7 @@ final class FinalInvoices
         private readonly OrderReader $orders,
         private readonly Settings $settings,
         private readonly OrderClaims $claims = new OrderClaims(),
+        private readonly ?\Closure $dayWaits = null,
     ) {
     }
 
@@ -221,7 +223,8 @@ final class FinalInvoices
     /**
      * The proforma's tax documents from a fresh read, once every payment has one and its money is in the shop as it is
      * in Fakturoid now: a payment whose amount, currency or day differs from its captured row, or an open
-     * PAYMENT_CHANGED or PAYMENT_REMOVED of the proforma, parks the final invoice on that review.
+     * PAYMENT_CHANGED or PAYMENT_REMOVED of the proforma, parks the final invoice on that review. A day alone that aFina
+     * asks about parks it on the order until that question is closed; then the invoice goes on with Fakturoid's day.
      *
      * @return non-empty-list<int>
      * @throws WaitingFor|ReviewRequired
@@ -240,6 +243,7 @@ final class FinalInvoices
         $paid = 0;
         $missing = [];
         $blocking = [];
+        $dayAsked = false;
 
         foreach (is_array($data['payments'] ?? null) ? $data['payments'] : [] as $payment) {
             $id = is_array($payment) ? (int) ($payment['id'] ?? 0) : 0;
@@ -247,8 +251,11 @@ final class FinalInvoices
             $document = (int) ($payment['tax_document_id'] ?? 0);
             $amount = Decimal::minor($payment['amount'] ?? null, $currency);
             $paid += $amount ?? 0;
+            // Null: aFina does not ask about the day, or more than the day differs.
+            $dayWaits = $row === null || $this->dayWaits === null ? null : ($this->dayWaits)($connection, $row, $payment, $currency);
+            $dayAsked = $dayAsked || $dayWaits === true;
 
-            if ($row !== null && $row->capture_status === Advances::CAPTURED && ($amount !== (int) $row->amount_minor || $currency !== strtoupper((string) $row->currency)
+            if ($dayWaits === null && $row !== null && $row->capture_status === Advances::CAPTURED && ($amount !== (int) $row->amount_minor || $currency !== strtoupper((string) $row->currency)
                 || Dates::orNull($payment['paid_on'] ?? null) !== substr((string) $row->received_on, 0, 10))) {
                 // The shop holds other money than Fakturoid shows now: a person settles it before anything is deducted.
                 // An open one is kept as it is: retries must not count as repeats.
@@ -278,6 +285,12 @@ final class FinalInvoices
         if ($blocking !== []) {
             throw new WaitingFor(WaitingFor::AWAITING_REVIEW, "A payment on the proforma of order {$order->localId} changed or was removed in Fakturoid; the final invoice waits until a person settles it.",
                 array_map(static fn (int $id) => ReviewQueue::subject($id), array_values(array_unique($blocking))));
+        }
+
+        if ($dayAsked) {
+            // Woken by the read of the proforma that follows the answer (MoneyDecisions) or the day set back.
+            throw new WaitingFor(WaitingFor::AWAITING_REVIEW, "The day of a payment on the proforma of order {$order->localId} changed in Fakturoid; the final invoice waits until aFina's review of it is closed.",
+                [['source' => $order->source, 'entity_type' => 'order', 'entity_id' => $order->localId]]);
         }
 
         $total = Decimal::minor($data['total'] ?? null, $currency);

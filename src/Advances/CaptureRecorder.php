@@ -23,6 +23,7 @@ use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
@@ -58,8 +59,7 @@ use Illuminate\Support\Facades\DB;
  * - **Capture of a bank payment.** A payment of class `foreign` (PaymentIntents::classify(), again under the intent
  *   lock inside the capture's transaction; never `pending` or `ambiguous`) is recorded in aFina Finance through
  *   InternalPayments as source `fakturoid`, reference `fakturoid:<account>:payment:<payment id>`, method
- *   `bank_transfer`, at noon of `paid_on` in `fakturoid.timezone` (capturedAt(), which also says when a payment waits
- *   for its day). In that transaction, under the proforma's lock:
+ *   `bank_transfer`, on the day `paid_on` (capturedAt(), which also says when a payment waits for its day). In that transaction, under the proforma's lock:
  *   the reference `fakturoid/payment` → Finance payment, the row (with the ledger kind fixed at capture) and a wake
  *   of deliveries parked on the order.
  * - **Held, never guessed.** Each doubt holds the capture under a review and in the row: the proforma's hold gate
@@ -70,7 +70,9 @@ use Illuminate\Support\Facades\DB;
  *   that review lets this money in; dismissing any hold means it is never captured. Other holds pass once their cause
  *   is gone. AdvanceDeadlines reads held rows again every hour.
  * - **Repeat.** A captured payment met again is nothing; with another amount or day it is PAYMENT_CHANGED, and gone
- *   from the proforma PAYMENT_REMOVED, once each: Finance is never changed or reversed from here (KR-17).
+ *   from the proforma PAYMENT_REMOVED, once each: Finance is never changed or reversed from here (KR-17). Another day
+ *   alone is asked about by aFina's ledger where it does that (0.1.86+, asksDay()) and has been told the day: then there
+ *   is no PAYMENT_CHANGED, one open about the day only closes, and the final invoice waits for aFina's answer (dayWaits()).
  * - **External money ledger** (aFina with ExternalMoneyLedger, ACC-07). A bank payment that passes the holds above is
  *   reported to the ledger (source `fakturoid`, organization = the account, remote id = the payment id) instead of
  *   being captured here: the ledger adopts it once for the order the proforma is bound to (a part of what is open by
@@ -105,6 +107,9 @@ final class CaptureRecorder
 
     /** Holds a person may let through by resolving the review; every other hold passes only once its cause is gone. */
     private const ACCEPTABLE = ['duplicate'];
+
+    /** Whether the ledger's table keeps the reported day; only a yes is remembered. */
+    private bool $dated = false;
 
     /**
      * @param \Closure(): ?InternalPayments $finance aFina Finance, null when it is not installed
@@ -235,22 +240,35 @@ final class CaptureRecorder
                 }
 
                 if ($row !== null && $row->capture_status !== Advances::HELD) {
-                    $changed =hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
-
-                    if ($row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && $row->held_fingerprint !== $changed
-                        && ((int) $row->amount_minor !== $payment['amount_minor'] || substr((string) $row->received_on, 0, 10) !== $payment['paid_on'])) {
-                        // Once per new amount or day: Finance keeps what was captured.
-                        $item = $this->raise($connection, $target, ReviewRequired::PAYMENT_CHANGED, $payment, ['captured_minor' => (int) $row->amount_minor]);
-                        $this->advances->update($db, (int) $row->id, ['held_fingerprint' => $changed, 'hold_review_id' => $item->id]);
-                        $receipt['reviews'][] = $item->code;
-                    }
-
                     if ($ledger !== null && $row->ledger_movement === null) {
                         $row = $this->import($db, $ledger, $connection, $target, $row, $payment, $proforma, $receipt);
                     }
 
-                    if ($ledger !== null && $row->ledger_movement !== null && $row->capture_status === Advances::CAPTURED) {
-                        $this->report($db, $ledger, $connection, $row, $payment, $currency, $receipt);
+                    $reported = $ledger !== null && $row->ledger_movement !== null && $row->capture_status === Advances::CAPTURED
+                        ? $this->report($db, $ledger, $connection, $row, $payment, $currency, $receipt) : null;
+                    // After the report: only a day the ledger was told is left to it.
+                    $asked = $this->asksDay($reported, $row, $payment, $currency);
+
+                    if ($asked) {
+                        $closes += $this->dayReview($connection, $payment['id']);
+                        // Answered or set back: a final invoice waiting on the order for the answer may go on.
+                        $wake = $wake || ($reported->code === null && self::dayChanged($row, $payment));
+                    }
+
+                    $changed = hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
+
+                    if ($row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && $row->held_fingerprint !== $changed
+                        && ((int) $row->amount_minor !== $payment['amount_minor'] || substr((string) $row->received_on, 0, 10) !== $payment['paid_on'])) {
+                        $values = ['held_fingerprint' => $changed];
+
+                        if (!$asked) {
+                            // Once per new amount or day: Finance keeps what was captured.
+                            $item = $this->raise($connection, $target, ReviewRequired::PAYMENT_CHANGED, $payment, ['captured_minor' => (int) $row->amount_minor]);
+                            $values['hold_review_id'] = $item->id;
+                            $receipt['reviews'][] = $item->code;
+                        }
+
+                        $this->advances->update($db, (int) $row->id, $values);
                     }
 
                     $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment, $closes) || $wake;
@@ -339,8 +357,8 @@ final class CaptureRecorder
                     continue;
                 }
 
-                // The bank's day has not begun in UTC: Finance refuses a time ahead, and an earlier one would be another day
-                // than the ledger is told later. No review: the hourly pass records it.
+                // The day has not begun for aFina: Finance refuses a time ahead, and an earlier one would be another day than
+                // the ledger is told later. No review: the hourly pass records it.
                 if ($this->capturedAt($connection, $payment['paid_on']) === null) {
                     // In the ledger's review already: that decision keeps it.
                     if ($decided !== Advances::HELD) {
@@ -598,6 +616,8 @@ final class CaptureRecorder
     {
         $hold = static fn (string $reason, array $details = [], string $code = self::PAYMENT_NOT_CAPTURED): array => ['reason' => $reason, 'code' => $code, 'details' => $details];
         $today = $this->clock->now()->setTimezone(new \DateTimeZone((string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague')))->format('Y-m-d');
+        // A day begun in Fakturoid's zone or at the website is no mistake; one not begun at the website waits (capturedAt()).
+        $today = class_exists(SiteDay::class) ? max($today, SiteDay::today()) : $today;
 
         return match (true) {
             $context === null || $context['attribution'] !== null => $hold('attribution', ['why' => $context['attribution'] ?? 'unknown']),
@@ -751,7 +771,7 @@ final class CaptureRecorder
         try {
             // A savepoint: a refused adoption must not abort the rest of the pass.
             $result = $db->transaction(fn () => $ledger->observe($this->movement($connection, $payment, $currency, [$candidate], $kind,
-                $this->capturedAt($connection, $payment['paid_on']))));
+                $this->capturedAt($connection, $payment['paid_on']), $payment['paid_on'])));
         } catch (QueryException $e) {
             if (!LedgerCorrections::missingTable($e)) {
                 throw $e;
@@ -836,7 +856,8 @@ final class CaptureRecorder
         try {
             // A savepoint: a refused import must not abort the rest of the pass.
             $result = $db->transaction(fn () => $ledger->adoptExisting($this->movement($connection, $captured, (string) $row->currency, [$candidate],
-                (string) ($row->ledger_kind ?? 'final'), $this->noon($connection, substr((string) $row->received_on, 0, 10))->format(self::TIME)), (string) $row->capture_ref));
+                (string) ($row->ledger_kind ?? 'final'), $this->noon($connection, substr((string) $row->received_on, 0, 10))->format(self::TIME),
+                substr((string) $row->received_on, 0, 10)), (string) $row->capture_ref));
         } catch (QueryException $e) {
             if (!LedgerCorrections::missingTable($e)) {
                 throw $e;
@@ -929,11 +950,69 @@ final class CaptureRecorder
         return is_string($invoice['number'] ?? null) && strlen($invoice['number']) <= 191 ? $invoice['number'] : '';
     }
 
-    /** A payment the ledger adopted, met again: its amount now (a corrected event, or back at what Finance captured). */
-    private function report(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, object $row, array $payment, string $currency, array &$receipt): void
+    /**
+     * Whether a captured payment that differs from its capture at most in the day is asked about by the ledger, which has
+     * just been told that day ($reported, null when it was not). Any doubt leaves the question to the package.
+     */
+    private function asksDay(?AdoptionResult $reported, object $row, array $payment, string $currency): bool
+    {
+        return $reported !== null && $reported->state === ExternalMoneyLedger::ADOPTED && $payment['paid_on'] !== null
+            && (int) $row->amount_minor === $payment['amount_minor'] && strtoupper((string) $row->currency) === $currency
+            && defined(ExternalMoneyLedger::class . '::CASH_REDATED')
+            // The constant is there before the kernel's migration, the ledger watches the day only after it.
+            && ($this->dated = $this->dated || DB::getSchemaBuilder()->hasColumns(ExternalMoneyLedger::TABLE, ['reported_occurred_at', 'settled_occurred_at']));
+    }
+
+    /**
+     * The open PAYMENT_CHANGED of a payment when it was raised for the day only, to close.
+     *
+     * @return array<int, string>
+     */
+    private function dayReview(Connection $connection, int $paymentId): array
+    {
+        $item = $this->reviews->findOpen($connection->id(), ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $paymentId);
+        $captured = $item?->details['captured_minor'] ?? null;
+
+        return $captured === null || $captured !== ($item->details['amount_minor'] ?? null) ? [] : [$item->id => 'aFina watches the day of this payment now.'];
+    }
+
+    /**
+     * For the final invoice, with the payment as Fakturoid shows it now: whether it waits for aFina's answer about another
+     * day of the payment, which the ledger is told here if it was not yet. Null when aFina does not ask about it, so the
+     * package does.
+     *
+     * @param array<string, mixed> $listed the payment as the proforma's detail lists it
+     */
+    public function dayWaits(Connection $connection, object $row, array $listed, string $currency): ?bool
+    {
+        $ledger = $this->ledger === null ? null : ($this->ledger)();
+        $payment = self::payments([$listed], $currency)[(int) $row->payment_id] ?? null;
+
+        if (!$ledger instanceof ExternalMoneyLedger || $payment === null || $row->ledger_movement === null || $row->capture_status !== Advances::CAPTURED
+            || !self::dayChanged($row, $payment)) {
+            return null;
+        }
+
+        $receipt = [];
+        $reported = $this->report(DB::connection(), $ledger, $connection, $row, $payment, $currency, $receipt);
+
+        if (!$this->asksDay($reported, $row, $payment, $currency)) {
+            return null;
+        }
+
+        $this->reviews->resolveAll($this->dayReview($connection, $payment['id']), 'afinafakturoid');
+
+        return $reported->code !== null;
+    }
+
+    /**
+     * A payment the ledger adopted, met again: its amount now (a corrected event, or back at what Finance captured) and its
+     * day once that changed. Null when the ledger was not told or refused it.
+     */
+    private function report(ConnectionInterface $db, ExternalMoneyLedger $ledger, Connection $connection, object $row, array $payment, string $currency, array &$receipt): ?AdoptionResult
     {
         if ($payment['amount_minor'] === null || $payment['amount_minor'] <= 0 || $currency === '') {
-            return;
+            return null;
         }
 
         // The day is told only once it differed from the one recorded: an unchanged payment may have been dated by the
@@ -942,11 +1021,12 @@ final class CaptureRecorder
         $occurredAt = $changed ? $this->noon($connection, $payment['paid_on'])->format(self::TIME) : null;
 
         try {
-            $result = $db->transaction(fn () => $ledger->observe($this->movement($connection, $payment, $currency, [], (string) ($row->ledger_kind ?? 'final'), $occurredAt)));
+            $result = $db->transaction(fn () => $ledger->observe($this->movement($connection, $payment, $currency, [], (string) ($row->ledger_kind ?? 'final'), $occurredAt,
+                $changed ? $payment['paid_on'] : null)));
         } catch (FinanceException) {
             $receipt['ledger_refused'][] = $payment['id'];
 
-            return;
+            return null;
         }
 
         if ($changed && property_exists($row, 'day_changed') && !$row->day_changed) {
@@ -961,6 +1041,8 @@ final class CaptureRecorder
         if ($row->ledger_kind === null && ($kind = self::kindOf($result)) !== null && $result->paymentId === $row->capture_ref) {
             $this->advances->update($db, (int) $row->id, ['ledger_kind' => $kind]);
         }
+
+        return $result;
     }
 
     /** @throws FinanceException when Finance refused it */
@@ -992,19 +1074,23 @@ final class CaptureRecorder
      * A bank payment as the ledger knows it: one movement per payment of the account (a Fakturoid payment belongs to one
      * document). A part of what is open is adopted by itself: advances on a proforma come in parts. Its variable symbol
      * is the reference that links it to a receipt a person recorded in the shop with the same one; it is no part of
-     * the movement's identity.
+     * the movement's identity. An aFina with days of the website (SiteDay, 0.1.87+) is told the day itself, an older one
+     * the time.
      *
      * @param list<AdoptionTarget> $candidates
      */
-    private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt): ExternalMovement
+    private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt, ?string $day): ExternalMovement
     {
+        $siteDays = class_exists(SiteDay::class);
+
         return new ExternalMovement(self::SOURCE, $connection->id(), $connection->environment(), $connection->accountKey(), ExternalMovement::PAYMENT, (string) $payment['id'],
-            new Money((int) $payment['amount_minor'], $currency), $candidates, '', ExternalMovement::REMOTE, null, true, $occurredAt, self::METHOD, $kind, $payment['variable_symbol']);
+            new Money((int) $payment['amount_minor'], $currency), $candidates, '', ExternalMovement::REMOTE, null, true, $siteDays ? null : $occurredAt, self::METHOD, $kind,
+            $payment['variable_symbol'], ...($siteDays ? ['occurredOn' => $day] : []));
     }
 
     /**
-     * Noon of the bank's day (Fakturoid keeps no time). The ledger compares UTC calendar days, so this is also what it is
-     * told where nothing is captured, ahead of now or not: it never depends on when the payment is read.
+     * Noon of the bank's day (Fakturoid keeps no time), for an aFina before 0.1.87. Its ledger compares UTC calendar days, so
+     * this is also what it is told where nothing is captured, ahead of now or not: it never depends on when the payment is read.
      */
     private function noon(Connection $connection, string $paidOn): \DateTimeImmutable
     {
@@ -1014,11 +1100,16 @@ final class CaptureRecorder
     }
 
     /**
-     * The time of a capture: noon, or the start of its UTC day while noon is still ahead, as Finance refuses events from
-     * the future. Null while that day has not begun (just after midnight east of UTC).
+     * The time of a capture, null while its day has not begun at the website, as Finance refuses events from the future. On
+     * an aFina before 0.1.87 it is noon, or the start of its UTC day while noon is still ahead, and null while that day has
+     * not begun (just after midnight east of UTC).
      */
     private function capturedAt(Connection $connection, string $paidOn): ?string
     {
+        if (class_exists(SiteDay::class)) {
+            return SiteDay::hasBegun($paidOn) ? SiteDay::at($paidOn)->format(self::TIME) : null;
+        }
+
         $noon = $this->noon($connection, $paidOn);
         $now = Carbon::now()->toDateTimeImmutable();
         $at = $noon <= $now ? $noon : $noon->setTime(0, 0);
@@ -1040,7 +1131,7 @@ final class CaptureRecorder
 
         if ($row !== null && $row->hold_review_id !== null && $row->hold_reason !== 'proforma_held'
             && $this->reviews->find((int) $row->hold_review_id)?->status === ReviewItem::OPEN) {
-            $closes[(int) $row->hold_review_id] = 'The payment\'s day has come; it is recorded once that day has begun in UTC.';
+            $closes[(int) $row->hold_review_id] = 'The payment waits without a review; it is recorded once its day has begun.';
         }
 
         if ($row === null) {

@@ -18,6 +18,9 @@ use Illuminate\Support\Facades\DB;
 // ACC-07fk-c: aFina 0.1.84 imports captures made before the ledger, tells a movement's state and a payment's ledger kind.
 const FAKTUROID_LEDGER_API = 'adoptExisting';
 
+// A ledger review of the day, as aFina 0.1.86 opens it.
+const FAKTUROID_CASH_REDATED = ExternalMoneyLedger::class . '::CASH_REDATED';
+
 if (!class_exists(ExternalMoneyLedger::class)) {
     it('needs an aFina with the external money ledger')->skip('this aFina has no Finance\\External');
 
@@ -29,6 +32,10 @@ beforeEach(function () {
     ProformaTrigger::$supportOverride = null;
     $this->fake = FakeFakturoid::seeded();
     fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
+    $this->siteZone = static function (string $zone): void {
+        FakturoidTestCore::$config['site_timezone'] = $zone;
+    };
+    ($this->siteZone)('UTC');
     $this->setUp = function (array $package = [], bool $ledger = true): void {
         $this->s = fakturoidInbound($this->fake, $package + ['invoice' => ['taxable_date' => 'issue_date']]);
         $this->s['ledgerOn']['on'] = $ledger;
@@ -66,6 +73,7 @@ beforeEach(function () {
 
 afterEach(function () {
     ProformaTrigger::$supportOverride = null;
+    unset(FakturoidTestCore::$config['site_timezone']);
 });
 
 it('adopts a bank transfer through the ledger once: one capture, one adopted movement, never exported back, nothing on a repeat', function () {
@@ -619,7 +627,7 @@ it('asks for the import again after the pass that saw the removal when the ledge
         ->and(($this->reviews)(ReviewRequired::PAYMENT_REMOVED))->toHaveCount(1);
 })->skip(fn () => !method_exists(ExternalMoneyLedger::class, FAKTUROID_LEDGER_API), 'this aFina cannot import captures made before the ledger');
 
-it('raises PAYMENT_CHANGED for a day Fakturoid changed while the ledger\'s review was open, once a person adopted the payment', function (bool $syncedBeforeDecision) {
+it('leaves a day Fakturoid changed while the ledger\'s review was open to the ledger where it asks about days, else raises PAYMENT_CHANGED', function (bool $syncedBeforeDecision) {
     ($this->issue)();
     ($this->paidElsewhere)(12100);
     $paymentId = ($this->bank)(121.00, '2026-12-07');
@@ -636,13 +644,12 @@ it('raises PAYMENT_CHANGED for a day Fakturoid changed while the ledger\'s revie
 
     expect(($this->rows)()[0])->toMatchArray(['capture_status' => 'captured'])
         ->and(substr((string) ($this->rows)()[0]->received_on, 0, 10))->toBe('2026-12-07')
-        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1);
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(defined(FAKTUROID_CASH_REDATED) ? 0 : 1)
+        // Counted with the day it showed by then, there is nothing to ask at all.
+        ->and(($this->movements)()[0]->code)->toBe(!$syncedBeforeDecision && defined(FAKTUROID_CASH_REDATED) ? constant(FAKTUROID_CASH_REDATED) : null);
 })->with([[false], [true]])->skip(fn () => !method_exists(ExternalMoneyLedger::class, 'find'), 'this aFina cannot tell a movement\'s state');
 
 // ACC-07fk-e: the day told to the ledger never depends on when the payment is read.
-
-// A ledger review of the day, as aFina 0.1.86 opens it.
-const FAKTUROID_CASH_REDATED = ExternalMoneyLedger::class . '::CASH_REDATED';
 
 it('dates a payment of today on its own day, waiting while that day has not begun in UTC, without a review', function () {
     ($this->issue)();
@@ -758,3 +765,203 @@ it('asks about a day changed back after a person adopted the payment with the ch
     expect($adopted)->toBeNull()
         ->and(($this->movements)()[0]->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
 })->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+// ACC-07fk-g: a changed day is asked about once, by aFina where it does that; days follow the website's time zone.
+
+const FAKTUROID_SITE_DAY = 'Elcreator\aFina\Support\SiteDay';
+
+it('leaves a change of the day alone to aFina\'s review and raises PAYMENT_CHANGED for the amount, also with the day', function (array $change, bool $asked) {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, $change);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount($asked ? 1 : 0)
+        ->and(($this->movements)()[0]->code)->toBe($asked ? ExternalMoneyLedger::CASH_CHANGED : ExternalMoneyLedger::CASH_REDATED);
+})->with([
+    'day' => [['paid_on' => '2026-12-06'], false],
+    'amount' => [['amount' => 120.00], true],
+    'both' => [['amount' => 120.00, 'paid_on' => '2026-12-06'], true],
+])->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('raises PAYMENT_CHANGED again for the same amount and day a person had closed, after the amount was back for a while', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $both = ['amount' => 120.00, 'paid_on' => '2026-12-06'];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, $both);
+    ($this->sync)();
+    $first = ($this->reviews)(ReviewRequired::PAYMENT_CHANGED)[0];
+    $this->s['reviews']->resolve($first->id, 'admin', 'checked');
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['amount' => 121.00]);
+    ($this->sync)();
+    $between = ($this->reviews)(ReviewRequired::PAYMENT_CHANGED);
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, $both);
+    ($this->sync)();
+
+    expect($between)->toBe([])->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1);
+})->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('closes an open PAYMENT_CHANGED about the day only once aFina was told the day, and keeps one about the amount', function (array $details, bool $refused, string $status) {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $item = $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $paymentId, $details);
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+
+    // aFina refuses the report while the payment's source is not registered there.
+    $sources = new ReflectionProperty($this->s['providers'], 'internalSources');
+    $known = $sources->getValue($this->s['providers']);
+
+    if ($refused) {
+        $sources->setValue($this->s['providers'], []);
+    }
+
+    ($this->sync)();
+    $sources->setValue($this->s['providers'], $known);
+
+    expect($this->s['reviews']->find($item->id)?->status)->toBe($status)
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount($status === 'open' ? 1 : 0);
+
+    ($this->sync)();
+
+    // Told at last, a question about the day goes too.
+    expect($this->s['reviews']->find($item->id)?->status)->toBe($refused ? 'resolved' : $status)
+        ->and(($this->movements)()[0]->code)->toBe(ExternalMoneyLedger::CASH_REDATED);
+})->with([
+    'day' => [['amount_minor' => 12100, 'captured_minor' => 12100, 'paid_on' => '2026-12-06'], false, 'resolved'],
+    'amount' => [['amount_minor' => 12000, 'captured_minor' => 12100, 'paid_on' => '2026-12-06'], false, 'open'],
+    'unknown' => [[], false, 'open'],
+    'day, aFina not told' => [['amount_minor' => 12100, 'captured_minor' => 12100, 'paid_on' => '2026-12-06'], true, 'open'],
+])->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('keeps asking about a changed day itself while aFina\'s migration for days has not run', function () {
+    foreach (['settled_occurred_at', 'reported_occurred_at'] as $column) {
+        DB::getSchemaBuilder()->table(ExternalMoneyLedger::TABLE, static fn ($t) => $t->dropColumn($column));
+    }
+
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->movements)()[0]->code)->toBeNull()
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toHaveCount(1);
+})->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('raises no question after the upgrade for payments adopted with a noon time, whatever the website\'s time zone', function (string $zone) {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    // As aFina 0.1.86 left it: a time, no day and no zone.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-07 11:00:00.000', 'occurred_on' => null, 'day_zone' => null]);
+    ($this->siteZone)($zone);
+    ($this->sync)();
+    $quiet = [($this->movements)()[0]->code, ($this->events)()];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+    ($this->sync)();
+    $asked = ($this->movements)()[0]->code;
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-07']);
+    ($this->sync)();
+
+    expect($quiet)->toBe([null, ['adopted']])
+        ->and($asked)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and(($this->movements)()[0]->code)->toBeNull()
+        ->and(($this->reviews)())->toBe([]);
+})->with(['Europe/Prague', 'Pacific/Auckland', 'America/Los_Angeles'])->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');
+
+it('asks nothing again after the upgrade about a changed day a person settled when it was reported at noon', function () {
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+    ($this->sync)();
+    ($this->decide)(ExternalMoneyLedger::SETTLED);
+    DB::table(ExternalMoneyLedger::TABLE)->update(['occurred_at' => '2026-12-07 11:00:00.000', 'reported_occurred_at' => '2026-12-06 11:00:00.000',
+        'settled_occurred_at' => '2026-12-06 11:00:00.000', 'occurred_on' => null, 'reported_on' => null, 'settled_on' => null, 'day_zone' => null]);
+    ($this->siteZone)('Pacific/Auckland');
+    ($this->sync)();
+
+    expect(($this->movements)()[0]->code)->toBeNull()
+        ->and(($this->events)())->toBe(['adopted', 'redated', 'settled'])
+        ->and(($this->reviews)())->toBe([]);
+})->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');
+
+it('records a payment on its own day once that day has begun at the website, and holds it back without a review until then', function (string $zone, string $now, bool $begun) {
+    ($this->siteZone)($zone);
+    ($this->issue)();
+    fakturoidFreeze($this->fake, $now);
+    ($this->bank)(121.00, '2026-12-09');
+    ($this->sync)();
+
+    expect(($this->rows)()[0])->toMatchArray($begun ? ['capture_status' => 'captured', 'hold_reason' => null] : ['capture_status' => 'held', 'hold_reason' => 'day_ahead'])
+        ->and(($this->reviews)())->toBe([]);
+
+    fakturoidFreeze($this->fake, '2026-12-10T12:00:00Z');
+    ($this->sync)();
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-09', 'day_zone' => $zone])
+        ->and(($this->captures)())->toHaveCount(1)
+        ->and(Elcreator\aFina\Support\SiteDay::of(new DateTimeImmutable(DB::table('afina_transactions')->value('occurred_at') . ' UTC')))->toBe('2026-12-09');
+})->with([
+    'just after midnight in Prague' => ['Europe/Prague', '2026-12-08T23:30:00Z', true],
+    'the evening before in New York' => ['America/New_York', '2026-12-09T03:00:00Z', false],
+    // Still the 8th in Fakturoid's zone: the website's day counts.
+    'after midnight in Kyiv, before it in Prague' => ['Europe/Kyiv', '2026-12-08T22:30:00Z', true],
+])->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');
+
+it('captures straight into Finance on the website\'s day while the ledger is off', function () {
+    ($this->setUp)([], false);
+    ($this->siteZone)('Europe/Prague');
+    ($this->issue)();
+    fakturoidFreeze($this->fake, '2026-12-08T23:30:00Z');
+    ($this->bank)(121.00, '2026-12-09');
+    ($this->sync)();
+
+    expect(($this->captures)())->toHaveCount(1)
+        ->and(substr((string) DB::table('afina_transactions')->value('occurred_at'), 0, 16))->toBe('2026-12-08 23:00');
+})->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');
+
+it('holds the final invoice while aFina asks about a changed day, with no review of its own, and issues it once a person settled it or the day is back', function (string $how, bool $synced) {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]], 'advance' => ['scenario' => 'tax_document']]);
+    ($this->issue)();
+    $paymentId = ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+    // The review of the day the package asked before the update.
+    $old = $this->s['reviews']->raise($this->s['connection']->id(), 'live', ReviewRequired::PAYMENT_CHANGED, 'fakturoid_payment:' . $paymentId,
+        ['amount_minor' => 12100, 'captured_minor' => 12100, 'paid_on' => '2026-12-06']);
+
+    if ($synced) {
+        ($this->sync)();
+    }
+
+    $this->s['orders']->put(fakturoidOrder(['total' => 12100, 'status' => 4]));
+    $deliver = fn () => $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated());
+    $parked = $deliver();
+    $code = ($this->movements)()[0]->code;
+    $repeated = $deliver();
+
+    if ($how === 'settled') {
+        ($this->decide)(ExternalMoneyLedger::SETTLED);
+    } else {
+        $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-07']);
+    }
+
+    $done = $deliver();
+    $finals = array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice');
+
+    expect($parked->code)->toBe(Elcreator\aFinaFakturoid\Exceptions\WaitingFor::AWAITING_REVIEW)
+        ->and(json_encode($parked->wakeOn))->toContain('"entityId":"1001"')
+        ->and($repeated->code)->toBe($parked->code)
+        ->and($code)->toBe(ExternalMoneyLedger::CASH_REDATED)
+        ->and($this->s['reviews']->find($old->id)?->status)->toBe('resolved')
+        ->and(($this->reviews)(ReviewRequired::PAYMENT_CHANGED))->toBe([])
+        ->and($done->code)->toBe('')
+        ->and($finals)->toHaveCount(1);
+})->with(['settled', 'back'])->with([true, false])->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
