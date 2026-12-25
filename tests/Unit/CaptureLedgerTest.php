@@ -965,3 +965,65 @@ it('holds the final invoice while aFina asks about a changed day, with no review
         ->and($done->code)->toBe('')
         ->and($finals)->toHaveCount(1);
 })->with(['settled', 'back'])->with([true, false])->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('has the poller read a changed day once, also after a person settled it, and again when the day is back', function () {
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $paymentId = ($this->bank)(21.00, '2026-12-07');
+    ($this->sync)();
+    $poll = function (): bool {
+        fakturoidTravel($this->fake, 600);
+        $queued = in_array($this->proformaId, $this->s['poller']->run($this->s['connection'])['queued'], true);
+        fakturoidWork($this->s);
+
+        return $queued;
+    };
+    $poll();
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+    $changed = [$poll(), $poll()];
+    ($this->decide)(ExternalMoneyLedger::SETTLED);
+    $settled = [$poll(), $poll()];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-05']);
+    $other = [$poll(), ($this->movements)()[0]->code];
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-07']);
+    $back = [$poll(), ($this->movements)()[0]->code, $poll()];
+
+    expect($changed)->toBe([true, false])
+        ->and($settled)->toBe([false, false])
+        ->and($other)->toBe([true, ExternalMoneyLedger::CASH_REDATED])
+        ->and($back)->toBe([true, null, false])
+        ->and(($this->reviews)())->toBe([]);
+})->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+it('keeps the final invoice on full payment waiting while aFina asks about a changed day, and issues it after the answer', function (string $how) {
+    ($this->setUp)(['advance' => ['scenario' => 'tax_document', 'final_trigger' => 'on_full_payment']]);
+    $this->fake->switch('pairing_partial_amounts');
+    ($this->issue)();
+    $paymentId = ($this->bank)(21.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+    // The day changes before the rest is paid.
+    $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-06']);
+    ($this->bank)(100.00, '2026-12-08');
+    $deadlines = new AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'], $this->s['queue'],
+        $this->s['settings'], $this->s['clock'], $this->s['issueIntents']);
+    $finals = fn (): int => count(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'));
+    ($this->sync)();
+
+    for ($hour = 0; $hour < 8; $hour++) {
+        fakturoidTravel($this->fake, 3600);
+        $deadlines->run();
+        fakturoidWork($this->s, 10);
+    }
+
+    $waiting = [$finals(), ($this->movements)()[0]->code, ($this->reviews)()];
+    $how === 'settled' ? ($this->decide)(ExternalMoneyLedger::SETTLED)
+        : $this->fake->merchant()->changePayment($this->proformaId, $paymentId, ['paid_on' => '2026-12-07']);
+    fakturoidTravel($this->fake, 3600);
+    $deadlines->run();
+    fakturoidWork($this->s, 10);
+
+    expect($waiting)->toBe([0, ExternalMoneyLedger::CASH_REDATED, []])
+        ->and(DB::table('afina_jobs')->where('status', 'dead')->count())->toBe(0)
+        ->and($finals())->toBe(1);
+})->with(['settled', 'back'])->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');

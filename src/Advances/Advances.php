@@ -120,7 +120,8 @@ final class Advances
     /**
      * Whether a document's listed payments differ from its rows: a payment without a row, a tax document the row does
      * not name yet, another amount or day than the row's, or a captured row whose payment is not listed any more. The
-     * poller's index read then queues the job that reads the proforma afresh.
+     * poller's index read then queues the job that reads the proforma afresh. A day once told to aFina's ledger is
+     * compared with the one told last (dayTold()), as the row keeps the day recorded.
      *
      * @param list<array{id: int, tax_document_id?: ?int, amount_minor?: ?int, paid_on?: ?string}> $payments
      */
@@ -137,7 +138,8 @@ final class Advances
 
             if ($row === null || ($payment['tax_document_id'] ?? null) !== ($row->tax_document_id === null ? null : (int) $row->tax_document_id)
                 || ($payment['amount_minor'] ?? null) !== (int) $row->amount_minor
-                || ($payment['paid_on'] ?? null) !== ($row->received_on === null ? null : substr((string) $row->received_on, 0, 10))) {
+                || (!empty($row->day_changed) ? !self::dayTold($row, $payment['paid_on'] ?? null)
+                    : ($payment['paid_on'] ?? null) !== ($row->received_on === null ? null : substr((string) $row->received_on, 0, 10)))) {
                 return true;
             }
 
@@ -151,6 +153,18 @@ final class Advances
         }
 
         return false;
+    }
+
+    /** What a captured row remembers in `held_fingerprint` of the amount and day last dealt with. */
+    public static function shown(?int $amountMinor, ?string $paidOn): string
+    {
+        return hash('sha256', 'changed|' . $amountMinor . '|' . $paidOn);
+    }
+
+    /** Whether aFina asks or asked about this very day of the payment, so the package has no review of it. */
+    private static function dayTold(object $row, ?string $paidOn): bool
+    {
+        return $row->hold_review_id === null && $row->held_fingerprint === self::shown((int) $row->amount_minor, $paidOn);
     }
 
     /**

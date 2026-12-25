@@ -78,8 +78,8 @@ use Illuminate\Support\Facades\DB;
  *   being captured here: the ledger adopts it once for the order the proforma is bound to (a part of what is open by
  *   itself, an excess or anything unclear in its review `external_money`, which replaces POSSIBLE_DUPLICATE_PAYMENT)
  *   and the row follows what it decided, read again on every pass. A changed amount is reported again (a corrected
- *   event), a removed payment is withdrawn as reversed (again on later passes while Finance refuses) and a restored one reported again, next to PAYMENT_CHANGED and
- *   PAYMENT_REMOVED, which still park the final invoice. A held row the ledger knows is read there first (find(),
+ *   event), a removed payment is withdrawn as reversed (again on later passes while Finance refuses) and a restored one reported again, next to PAYMENT_CHANGED
+ *   (not for the day alone, see Repeat) and PAYMENT_REMOVED, which still park the final invoice. A held row the ledger knows is read there first (find(),
  *   aFina 0.1.84+): adopted it is captured, declined not captured, and while its review is open a package hold waits
  *   (its open review closes); a dismissed package hold then decides nothing, as the ledger's review does.
  * - **Captures made before the ledger** (no `ledger_movement`, or a capture reference that names the Finance payment)
@@ -255,20 +255,19 @@ final class CaptureRecorder
                         $wake = $wake || ($reported->code === null && self::dayChanged($row, $payment));
                     }
 
-                    $changed = hash('sha256', 'changed|' . $payment['amount_minor'] . '|' . $payment['paid_on']);
+                    $changed = Advances::shown($payment['amount_minor'], $payment['paid_on']);
 
-                    if ($row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && $row->held_fingerprint !== $changed
-                        && ((int) $row->amount_minor !== $payment['amount_minor'] || substr((string) $row->received_on, 0, 10) !== $payment['paid_on'])) {
-                        $values = ['held_fingerprint' => $changed];
-
-                        if (!$asked) {
-                            // Once per new amount or day: Finance keeps what was captured.
-                            $item = $this->raise($connection, $target, ReviewRequired::PAYMENT_CHANGED, $payment, ['captured_minor' => (int) $row->amount_minor]);
-                            $values['hold_review_id'] = $item->id;
-                            $receipt['reviews'][] = $item->code;
+                    if ($asked) {
+                        // The day told last, also the recorded one set back: the poller need not read it again.
+                        if (self::dayChanged($row, $payment)) {
+                            $this->advances->update($db, (int) $row->id, ['held_fingerprint' => $changed, 'hold_review_id' => null]);
                         }
-
-                        $this->advances->update($db, (int) $row->id, $values);
+                    } elseif ($row->origin === Advances::BANK && $row->capture_status === Advances::CAPTURED && $row->held_fingerprint !== $changed
+                        && ((int) $row->amount_minor !== $payment['amount_minor'] || substr((string) $row->received_on, 0, 10) !== $payment['paid_on'])) {
+                        // Once per new amount or day: Finance keeps what was captured.
+                        $item = $this->raise($connection, $target, ReviewRequired::PAYMENT_CHANGED, $payment, ['captured_minor' => (int) $row->amount_minor]);
+                        $this->advances->update($db, (int) $row->id, ['held_fingerprint' => $changed, 'hold_review_id' => $item->id]);
+                        $receipt['reviews'][] = $item->code;
                     }
 
                     $wake = $this->refresh($db, $row, $common, $connection, $target, $scenario, $payment, $closes) || $wake;
@@ -1200,7 +1199,7 @@ final class CaptureRecorder
             'due_on' => $payment['paid_on'] === null ? null : Advances::dueOn($connection, $this->settings, $payment['paid_on']),
         ];
 
-        // The ledger keeps the day it first saw: a later day is PAYMENT_CHANGED once the row counts, not before.
+        // The ledger keeps the day it first saw: a later day is asked about once the row counts, not before.
         if ($row !== null && $row->ledger_movement !== null && $row->received_on !== null) {
             unset($money['received_on'], $money['due_on']);
         }

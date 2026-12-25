@@ -372,7 +372,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   so that it matches the capture again and close the review; closing the review alone parks the final invoice
   again, and a final invoice issued by hand is not adopted while the payments differ. Under `on_full_payment` the
   job parks on the reviews however long they stay open, and `fakturoid:advances` queues it again within the hour
-  after the last one closes. The comparison of `paid_advances` is recorded on the final invoice's intent only once it
+  after the last one closes. While aFina asks about a changed day, the job is queued again by the hourly pass and by
+  the read that follows the answer. The comparison of `paid_advances` is recorded on the final invoice's intent only once it
   ran: if it fails after the invoice is recorded, the next attempt runs it from a fresh read.
 
 ## Refunds and cancellations
