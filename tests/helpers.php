@@ -332,6 +332,13 @@ function fakturoidFreeze(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     Carbon::setTestNow(Carbon::instance($fake->now()));
 }
 
+/** OrderUpdated of the suite's order, as orders.v1 delivers it. */
+function fakturoidOrderUpdated(string $at = '2026-12-09T09:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null, $at, $at,
+        \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+}
+
 /** Moves both clocks on. */
 function fakturoidTravel(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, int $seconds): void
 {
