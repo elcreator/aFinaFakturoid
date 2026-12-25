@@ -527,13 +527,6 @@ it('reads the proforma of a held capture again every hour, so a closed review ta
 
 // ---- Final invoice (spec §11.4, A.36) ---------------------------------------------------------------------------
 
-/** OrderUpdated of the suite's order, as orders.v1 delivers it. */
-function fakturoidOrderUpdated(string $at = '2026-12-09T09:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
-{
-    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null, $at, $at,
-        \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
-}
-
 it('issues the final invoice on supply once every payment has its tax document, and records it as the order\'s invoice', function () {
     ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]]]);
     ($this->issue)();

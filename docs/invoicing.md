@@ -223,20 +223,26 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
 
 - **Bank payments.** A payment met on the order's proforma that is not the package's own (a bank transfer Fakturoid
   paired, or one entered by hand) is recorded in aFina Finance as the internal payment source `fakturoid`
-  (reference `fakturoid:<account>:payment:<payment id>`, method `bank_transfer`, at noon of its `paid_on` in
-  `fakturoid.timezone`), `deposit` until the order is paid and `final` then; partial payments add up exactly. Only
+  (reference `fakturoid:<account>:payment:<payment id>`, method `bank_transfer`, on the day of its `paid_on`),
+  `deposit` until the order is paid and `final` then; partial payments add up exactly. Only
   after a fresh read of the proforma (a webhook, or the poller queuing one) and only for a payment that cannot be
   the package's own payment still in flight. In the same transaction it is referenced, kept in
   `fakturoid_advances` and deliveries waiting on the order are woken.
-- **The day of a payment.** Fakturoid keeps a day, no time. The payment is dated noon of that day in
-  `fakturoid.timezone`, or the start of the same UTC day while noon is still ahead. aFina compares UTC days, so the day
-  told never depends on when the payment is read. Just after midnight east of UTC that day has not begun in UTC and
-  aFina Finance takes no time ahead: the payment waits without a review (held, `day_ahead`) until the hourly
-  `fakturoid:advances`. A payment dated a later day than today is held as before. With aFina 0.1.86 and later, a day
-  changed in Fakturoid after the payment was recorded is reported to the ledger, also a day ahead, and opens
-  `EXTERNAL_MONEY_CASH_REDATED` once; set back to the recorded day, the review closes by itself. `PAYMENT_CHANGED` is
-  raised as before. A payment whose day never changed is reported without a day, so one recorded with another time is
-  not taken for a change.
+- **The day of a payment.** Fakturoid keeps a day, no time. With aFina 0.1.87 and later the package reports that day
+  itself, and days follow the website's time zone (the EVO setting `site_timezone`): Finance records the payment on that
+  day at the website. A payment whose day has not begun at the website waits without a review (held, `day_ahead`) until
+  the hourly `fakturoid:advances`, as Finance takes no time ahead. One dated later than today both at the website and in
+  `fakturoid.timezone` is held for a person (`date_invalid`). An older aFina compares UTC days: there the payment is
+  dated noon of its day in `fakturoid.timezone`, or the start of the same UTC day while noon is still ahead, and waits
+  until that UTC day has begun. Either way the day told never depends on when the payment is read.
+- **A changed day is asked about once.** With aFina 0.1.86 and later (and its migrations run), a day changed in Fakturoid
+  after the payment was recorded is reported to the ledger, also a day ahead, and opens aFina's review
+  `EXTERNAL_MONEY_CASH_REDATED` once; set back to the recorded day, the review closes by itself. The package raises no
+  `PAYMENT_CHANGED` for the day alone, and closes one still open about the day only at the next read of the proforma,
+  once aFina has been told the day. Another amount, with or without another day, is `PAYMENT_CHANGED` as before. So is
+  the day when aFina was not told: an older aFina, a payment the ledger does not have, or a report it refused. A payment
+  whose day never changed is reported without a day, so one recorded with another time is not taken for a change, also
+  after an update.
 - **Never guessed.** Each doubt holds the payment under a review instead: an unclear proforma or order, another
   currency, a cancelled or deleted order, a held proforma, `FINANCE_MISSING` (Finance not installed), payments of
   the order that cannot all be read, `PAYMENT_NOT_CAPTURED` (with the reason) and `POSSIBLE_DUPLICATE_PAYMENT` when
@@ -268,8 +274,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   reported to the ledger, as a linked correction, reversal or restore that a person settles in Reviews (a reversal
   Finance refuses is asked again on the next sync and by the hourly check, the row keeping `hold_reason`
   `ledger_withdraw` until then); the package's
-  own `PAYMENT_CHANGED` and `PAYMENT_REMOVED` stay, as they hold the final invoice, and a change of the day only is
-  `PAYMENT_CHANGED` alone. The decision of a person in the ledger's review comes before the package's own holds: a
+  own `PAYMENT_CHANGED` and `PAYMENT_REMOVED` stay, as they hold the final invoice; a change of the day only is asked
+  about once, by aFina from 0.1.86 and by `PAYMENT_CHANGED` before. The decision of a person in the ledger's review comes before the package's own holds: a
   payment that waits there and meets one of them (a cancelled order, say) stays held (`hold_reason` `external_money`)
   until it is decided, with no second review from the package (one still open from before is closed); counted there,
   it is `captured` and its Finance payment is named on the row, and declined it is `not_captured` (aFina 0.1.84 and
@@ -360,11 +366,14 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   already settles the tax documents, and raises `FINAL_INVOICE_ADVANCES_MISMATCH` when Fakturoid deducts other
   ones, a final invoice found after a lost answer included. It also waits (`AWAITING_REVIEW`) while a payment's
   amount, currency or day in Fakturoid differs from what the shop captured (raising `PAYMENT_CHANGED`), or while a
-  `PAYMENT_CHANGED` or `PAYMENT_REMOVED` of the proforma is open. The way out is to correct the payment in Fakturoid
+  `PAYMENT_CHANGED` or `PAYMENT_REMOVED` of the proforma is open. When only the day differs and aFina asks about it
+  (0.1.86 and later), the final invoice waits for that review instead: once a person settles it there, or the day is set
+  back, it is issued. Otherwise the way out is to correct the payment in Fakturoid
   so that it matches the capture again and close the review; closing the review alone parks the final invoice
   again, and a final invoice issued by hand is not adopted while the payments differ. Under `on_full_payment` the
   job parks on the reviews however long they stay open, and `fakturoid:advances` queues it again within the hour
-  after the last one closes. The comparison of `paid_advances` is recorded on the final invoice's intent only once it
+  after the last one closes. While aFina asks about a changed day, the job is queued again by the hourly pass and by
+  the read that follows the answer. The comparison of `paid_advances` is recorded on the final invoice's intent only once it
   ran: if it fails after the invoice is recorded, the next attempt runs it from a fresh read.
 
 ## Refunds and cancellations

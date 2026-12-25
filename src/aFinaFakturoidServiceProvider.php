@@ -570,6 +570,9 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(OrderReader::class),
             $app->make(Settings::class),
             $app->make(OrderClaims::class),
+            // Resolved when asked: the recorder is built with the queue of final invoices.
+            static fn (Connection $connection, object $row, array $payment, string $currency): ?bool => $app->make(CaptureRecorder::class)
+                ->dayWaits($connection, $row, $payment, $currency),
         ));
     }
 

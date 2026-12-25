@@ -332,6 +332,13 @@ function fakturoidFreeze(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     Carbon::setTestNow(Carbon::instance($fake->now()));
 }
 
+/** OrderUpdated of the suite's order, as orders.v1 delivers it. */
+function fakturoidOrderUpdated(string $at = '2026-12-09T09:00:00.000Z'): \Elcreator\aFina\Events\IntegrationEvent
+{
+    return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, 'shop', 'order', '1001', null, $at, $at,
+        \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+}
+
 /** Moves both clocks on. */
 function fakturoidTravel(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, int $seconds): void
 {
@@ -792,7 +799,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         // ACC-07: off by default, so the suite also covers a kernel without the ledger; ledgerOn turns it on.
         static fn (): ?object => $s['ledgerOn']['on'] ? $s['ledger'] : null);
     $s['finals'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoices($s['orderRefs'], $s['proformas'], $s['issuer'], $s['issueIntents'], $s['advances'], $s['recorder'], $s['reviews'],
-        $s['reader'], $s['settings'], $s['claims']);
+        $s['reader'], $s['settings'], $s['claims'], $s['captures']->dayWaits(...));
     $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE, $s['finalJob']);
     // FK09: corrections, cancels and refunds.

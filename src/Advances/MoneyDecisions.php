@@ -73,6 +73,8 @@ final class MoneyDecisions
             Advances::HELD => $state !== ExternalMoneyLedger::REVIEW,
             Advances::NOT_CAPTURED => $state === ExternalMoneyLedger::ADOPTED,
             Advances::REMOVED => $row->hold_reason === Advances::WITHDRAW_PENDING,
+            // The day may be settled: a final invoice waiting on the order for it is woken by the read.
+            Advances::CAPTURED => !empty($row->day_changed),
             default => false,
         };
     }
