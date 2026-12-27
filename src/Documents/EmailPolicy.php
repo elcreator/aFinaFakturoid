@@ -73,6 +73,26 @@ final class EmailPolicy
         }
     }
 
+    /**
+     * The same for a document issued outside an event, by the day of what it is issued for (Y-m-d in Fakturoid's zone).
+     *
+     * @template T
+     * @param \Closure(): T $handle
+     * @return T
+     */
+    public function since(Connection $connection, string $day, \Closure $handle): mixed
+    {
+        $before = $this->history;
+        $oldest = $this->clock->now()->setTimezone($this->settings->timeZone($connection))->modify('-' . self::HISTORY_DAYS . ' days')->format('Y-m-d');
+        $this->history = $before || $day < $oldest;
+
+        try {
+            return $handle();
+        } finally {
+            $this->history = $before;
+        }
+    }
+
     private function isHistory(IntegrationEvent $event): bool
     {
         $at = Timestamp::parse($event->occurred_at);

@@ -219,8 +219,11 @@ final class EmailJob implements JobHandlerInterface
 
             return ['emailed' => $id];
         } catch (FakturoidException $e) {
+            // Fakturoid's own text may repeat the buyer's address, and the operation and the job keep the message.
+            $code = $e->errorCode . ($e->httpStatus === null ? '' : ", HTTP {$e->httpStatus}");
+
             if ($posting && ($e instanceof InDoubt || ($e instanceof Transient && $e->sent))) {
-                throw $e;
+                throw new InDoubt("Whether Fakturoid sent the email is not known ({$code}).", $e->httpStatus);
             }
 
             if ($e instanceof PolicyRefused && $e->policy === 'quota_exhausted') {
@@ -232,10 +235,10 @@ final class EmailJob implements JobHandlerInterface
                 $e instanceof AuthFailed, $e instanceof AccountBlocked, $e instanceof ConnectionInactive, $e instanceof NotConnected
                     => self::later($stop, JobOutcome::deferred($e->errorCode . ': the email waits for the connection.', 3600)),
                 // An InDoubt here is a read's: nothing was sent.
-                $e instanceof Transient, $e instanceof InDoubt => self::later($stop, JobOutcome::deferred($e->getMessage(), self::OUTAGE_RECHECK_SECONDS)),
+                $e instanceof Transient, $e instanceof InDoubt => self::later($stop, JobOutcome::deferred("Fakturoid could not be asked ({$code}); the email is tried again.", self::OUTAGE_RECHECK_SECONDS)),
                 $e instanceof PolicyRefused && $e->policy === 'upgrade_required' => self::rejected(self::PLAN_REQUIRED, 'The Fakturoid plan of the account sends no emails (HTTP 403).'),
                 $e instanceof PolicyRefused && $e->policy === 'email_delivery_disabled' => self::rejected(self::DELIVERY_DISABLED, 'Sending emails is disabled for the Fakturoid account (HTTP 403).'),
-                default => self::rejected(self::REFUSED, "Fakturoid refused to email the document ({$e->errorCode}" . ($e->httpStatus === null ? '' : ", HTTP {$e->httpStatus}") . ').'),
+                default => self::rejected(self::REFUSED, "Fakturoid refused to email the document ({$code})."),
             };
         }
     }

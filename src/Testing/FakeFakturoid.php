@@ -409,7 +409,7 @@ final class FakeFakturoid
         return match ($fault->kind) {
             Fault::RATE_LIMITED => FakeResponse::error(429, 'too_many_requests', 'Rate limit exceeded (injected by FakeFakturoid).')
                 ->withHeaders($this->rateHeaders($fault->reset)),
-            Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->status === 503 ? 'maintenance' : 'internal_error', 'Injected by FakeFakturoid.'),
+            Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->status === 503 ? 'maintenance' : 'internal_error', $fault->message ?: 'Injected by FakeFakturoid.'),
             Fault::ACCOUNT_BLOCKED => FakeResponse::error(402, 'account_blocked', 'The account is blocked (injected by FakeFakturoid).'),
             Fault::GRANT_REVOKED => FakeResponse::error(400, 'invalid_grant', 'The authorization was revoked (injected by FakeFakturoid).'),
             Fault::UNAUTHORIZED => FakeResponse::error(401, 'unauthorized', 'The access token is not accepted (injected by FakeFakturoid).'),

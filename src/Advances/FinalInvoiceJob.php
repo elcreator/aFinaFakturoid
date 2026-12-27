@@ -13,6 +13,7 @@ use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\RetryPolicy;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
@@ -42,6 +43,7 @@ final class FinalInvoiceJob implements JobHandlerInterface
         private readonly FinalInvoices $finals,
         private readonly OutcomeMapper $mapper,
         private readonly ReviewQueue $reviews,
+        private readonly ?EmailPolicy $emails = null,
     ) {
     }
 
@@ -77,8 +79,11 @@ final class FinalInvoiceJob implements JobHandlerInterface
                 return JobOutcome::succeeded(['order_local_id' => $localId, 'skipped' => 'other_source']);
             }
 
-            return JobOutcome::succeeded($this->finals->settle($connection, $order, $this->clients->forConnection($connection), FinalInvoices::ON_FULL_PAYMENT,
-                (string) ($request->payload['supplied_on'] ?? '')));
+            $suppliedOn = (string) ($request->payload['supplied_on'] ?? '');
+            $settle = fn (): array => $this->finals->settle($connection, $order, $this->clients->forConnection($connection), FinalInvoices::ON_FULL_PAYMENT, $suppliedOn);
+
+            // The job runs outside the event that led to it, so the day of the last payment tells the shop's history.
+            return JobOutcome::succeeded($this->emails === null ? $settle() : $this->emails->since($connection, $suppliedOn, $settle));
         } catch (NotOurOrder $e) {
             if (!$e->undecided()) {
                 return JobOutcome::succeeded((array) $e->decision->outcome()?->receipt + ['order_local_id' => $localId]);

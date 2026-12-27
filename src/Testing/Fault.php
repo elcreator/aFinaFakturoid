@@ -53,13 +53,13 @@ final class Fault
         return new self(self::RATE_LIMITED, 429, max(0, $reset));
     }
 
-    public static function serverError(int $status = 500): self
+    public static function serverError(int $status = 500, string $message = ''): self
     {
         if ($status < 500 || $status > 599) {
             throw new \InvalidArgumentException('A server error needs a 5xx status.');
         }
 
-        return new self(self::SERVER_ERROR, $status);
+        return new self(self::SERVER_ERROR, $status, message: $message);
     }
 
     public static function accountBlocked(): self
@@ -123,7 +123,7 @@ final class Fault
     {
         return ['kind' => $this->kind, 'status' => $this->status, 'reset' => $this->reset, 'delay' => $this->delaySeconds]
             + ($this->kind === self::REFUSED ? ['field' => $this->field, 'message' => $this->message] : [])
-            + ($this->kind === self::FORBIDDEN ? ['message' => $this->message] : []);
+            + ($this->kind === self::FORBIDDEN || ($this->kind === self::SERVER_ERROR && $this->message !== '') ? ['message' => $this->message] : []);
     }
 
     public static function fromArray(array $data): self
@@ -132,7 +132,7 @@ final class Fault
 
         return match ($data['kind'] ?? null) {
             self::RATE_LIMITED => self::rateLimited((int) ($data['reset'] ?? 30)),
-            self::SERVER_ERROR => self::serverError((int) ($data['status'] ?? 500)),
+            self::SERVER_ERROR => self::serverError((int) ($data['status'] ?? 500), (string) ($data['message'] ?? '')),
             self::ACCOUNT_BLOCKED => self::accountBlocked(),
             self::GRANT_REVOKED => self::grantRevoked(),
             self::UNAUTHORIZED => self::unauthorized(),

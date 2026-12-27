@@ -194,6 +194,23 @@ it('keeps the address out of a refusal that repeats it', function () {
         ->and(($this->kept)())->not->toContain(FAKTUROID_BUYER_EMAIL);
 });
 
+it('keeps the address out of a failure that repeats it, before and after the send', function () {
+    ($this->boot)($this->manual);
+    ($this->issue)();
+    $this->fake->inject(Fault::serverError(503, FAKTUROID_BUYER_EMAIL . ' is busy'), 'GET', 'accounts/*/invoices/*.json');
+    $before = ($this->run)();
+    $this->fake->inject(Fault::serverError(500, FAKTUROID_BUYER_EMAIL . ' is broken'), 'POST', '**/message.json');
+    $after = ($this->run)();
+    $operation = DB::table('afina_operations')->where('scope', EmailJob::SCOPE)->first();
+
+    expect($before->kind)->toBe(JobOutcome::DEFERRED)
+        ->and($before->error)->toBe('Fakturoid could not be asked (TRANSIENT, HTTP 503); the email is tried again.')
+        ->and($after->kind)->toBe(JobOutcome::RETRY)
+        ->and($operation->state)->toBe('unknown')
+        ->and(json_encode($operation))->toContain('(TRANSIENT, HTTP 500)')
+        ->and(json_encode([$before, $after]) . ($this->kept)())->not->toContain(FAKTUROID_BUYER_EMAIL);
+});
+
 it('tries again the next day when the daily quota is used up, for three days at most', function () {
     ($this->boot)($this->manual);
     $id = ($this->issue)()['invoice_id'];

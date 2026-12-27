@@ -802,6 +802,17 @@ it('lists in skipped_closed the reviews the operator closed while the pass waite
         ->and($race ? str_contains(reset($skipped), (string) $removed[1]->id) : true)->toBeTrue();
 })->with([true, false]);
 
+it('emails the final invoice of a full payment, but not when that payment is more than a week old', function (string $paidOn, int $jobs) {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment'], 'invoice' => ['taxable_date' => 'issue_date', 'email' => true]]);
+    ($this->issue)();
+    ($this->bank)(121.00, $paidOn);
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+
+    expect(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1)
+        ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->count())->toBe($jobs);
+})->with([['2026-12-07', 1], ['2026-12-01', 1], ['2026-11-30', 0]]);
+
 it('keeps a final invoice parked on an open review for longer than its retries, and issues it once the review is closed', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
     ($this->issue)();

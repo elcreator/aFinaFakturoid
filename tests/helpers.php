@@ -803,7 +803,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         static fn (): ?object => $s['ledgerOn']['on'] ? $s['ledger'] : null);
     $s['finals'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoices($s['orderRefs'], $s['proformas'], $s['issuer'], $s['issueIntents'], $s['advances'], $s['recorder'], $s['reviews'],
         $s['reader'], $s['settings'], $s['claims'], $s['captures']->dayWaits(...));
-    $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews']);
+    $s['finalJob'] = new \Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob($s['repo'], $s['clients'], $s['reader'], $s['finals'], new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['emails']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Advances\FinalInvoiceJob::TYPE, $s['finalJob']);
     // FK09: corrections, cancels and refunds.
     $s['corrections'] = new \Elcreator\aFinaFakturoid\Refunds\Corrections($s['issuer'], $s['issueIntents'], $s['orderRefs'], $s['recorder'], $s['queries'], $s['registry'],

@@ -140,7 +140,8 @@ are the ones set in the Fakturoid account, and the recipient is the email addres
 - **Only new documents.** The setting is read when the document is created. Not emailed: a document issued before the
   setting was on, one found in Fakturoid instead of created (after a lost answer too), one Fakturoid issues itself (the
   final document of a paid proforma), and the shop's history, which is an event marked `backfill` or one that happened
-  more than 7 days before it is handled. A site with its own minimisation policy for the package's consumers must allow
+  more than 7 days before it is handled (for the final invoice of `advance.final_trigger` `on_full_payment`: a last payment
+  more than 7 days old). A site with its own minimisation policy for the package's consumers must allow
   `/backfill`, or the package cannot see that mark.
 - **Once.** The job `fakturoid.email` starts five minutes after the document is recorded. With `invoice.trigger`
   `on_payment` it waits up to an hour for the invoice to be paid in Fakturoid, so the buyer is not asked for money

@@ -290,6 +290,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(FinalInvoices::class),
             new OutcomeMapper(),
             $app->make(ReviewQueue::class),
+            $app->make(EmailPolicy::class),
         ));
         $this->app->singleton(TaxDocumentJob::class, static fn ($app) => new TaxDocumentJob(
             $app->make(ConnectionRepository::class),
