@@ -813,6 +813,26 @@ it('emails the final invoice of a full payment, but not when that payment is mor
         ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->count())->toBe($jobs);
 })->with([['2026-12-07', 1], ['2026-12-01', 1], ['2026-11-30', 0]]);
 
+it('emails a final invoice without waiting for a payment, but not while its advances are in review', function () {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment'], 'invoice' => ['taxable_date' => 'issue_date', 'email' => true, 'trigger' => 'on_payment']]);
+    ($this->issue)(['customer' => fakturoidCustomer(['email' => 'buyer@example.test'])]);
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+    $payload = json_decode((string) DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->value('payload'), true);
+    $id = $payload['invoice_id'];
+    $this->fake->merchant()->edit($id, ['status' => 'open']);
+    $review = $this->s['reviews']->raise($this->s['connection']->id(), 'live', \Elcreator\aFinaFakturoid\Advances\FinalInvoices::ADVANCES_MISMATCH, 'order:shop:1001', ['final_invoice_id' => $id]);
+    $run = fn () => $this->s['emailJob']->execute(new \Elcreator\aFina\Jobs\JobRequest(\Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE, 1, $payload,
+        new \Elcreator\aFina\Jobs\ExecutionContext('afinafakturoid', $this->s['connection']->id(), 'live'), '', '', new \Elcreator\aFina\Jobs\RetryPolicy(8, 60, 3600)), fakturoidRuntime(1));
+    $held = $run();
+    $this->s['reviews']->resolve($review->id, 'admin', 'checked');
+
+    expect($payload['document_type'])->toBe('final_invoice')
+        ->and($held->kind)->toBe(\Elcreator\aFina\Jobs\JobOutcome::DEFERRED)
+        ->and($run()->result)->toBe(['emailed' => $id]);
+});
+
 it('keeps a final invoice parked on an open review for longer than its retries, and issues it once the review is closed', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
     ($this->issue)();

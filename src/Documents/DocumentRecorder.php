@@ -142,14 +142,14 @@ final class DocumentRecorder
      * @throws ReviewRequired DOCUMENT_CHANGED_AFTER_ISSUE
      */
     public function record(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $reference = OrderReferences::ROLE_INVOICE, ?string $role = null,
-        array $links = []): array
+        array $links = [], bool $final = false): array
     {
         $document = $this->queries->findByExternal(self::PROVIDER, $connection->id(), $connection->environment(), (string) $invoice->id);
         $role ??= LegalOriginal::role(self::country($connection), $order);
         $subjectKey = self::subjectKey($order, $reference);
 
         if ($document === null) {
-            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey, $reference, $links);
+            return $this->create($connection, $order, $invoice, $client, $role, $subjectKey, $reference, $links, $final);
         }
 
         if ($document->files === []) {
@@ -169,7 +169,7 @@ final class DocumentRecorder
      *
      * @return array{document_id: string, pdf: string}
      */
-    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey, string $reference, array $links = []): array
+    private function create(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, FakturoidClient $client, string $role, string $subjectKey, string $reference, array $links = [], bool $final = false): array
     {
         try {
             $pdf = $client->download("invoices/{$invoice->id}/download.pdf");
@@ -177,7 +177,7 @@ final class DocumentRecorder
             $pdf = null; // the job fetches it
         }
 
-        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference, $links): array {
+        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference, $links, $final): array {
             try {
                 $document = $this->registry->record($this->change($connection, $order, $invoice, $reference, $links))->document;
             } catch (DocumentConflictException $e) {
@@ -193,7 +193,7 @@ final class DocumentRecorder
             $this->references->attachDocument($connection, $order, $reference, $invoice, $document->id);
 
             if ($invoice->emailDue && !$invoice->adopted) {
-                $this->enqueueEmail($connection, $order, $invoice, $reference);
+                $this->enqueueEmail($connection, $order, $invoice, $reference, $final);
             }
 
             return ['document_id' => $document->id, 'pdf' => $pdf instanceof Pdf ? 'stored' : 'pending'];
@@ -260,13 +260,13 @@ final class DocumentRecorder
         ));
     }
 
-    private function enqueueEmail(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference): void
+    private function enqueueEmail(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference, bool $final): void
     {
         $now = $this->clock->now();
         $created = $invoice->createdAt === null ? false : strtotime($invoice->createdAt);
         $type = match ($reference) {
             OrderReferences::ROLE_PROFORMA => InvoiceIssuer::PROFORMA,
-            OrderReferences::ROLE_INVOICE => InvoiceIssuer::INVOICE,
+            OrderReferences::ROLE_INVOICE => $final ? InvoiceIssuer::FINAL : InvoiceIssuer::INVOICE,
             default => InvoiceIssuer::CORRECTION,
         };
 

@@ -22,6 +22,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Account\Plans;
 use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
@@ -192,6 +193,10 @@ final class EmailJob implements JobHandlerInterface
             throw self::rejected(self::PLAN_REQUIRED, 'The Fakturoid plan of the account sends no emails.');
         }
 
+        if ($type === InvoiceIssuer::FINAL && $this->advancesInReview($connection, $id)) {
+            throw self::later($stop, JobOutcome::deferred('The payments settled by the final invoice are in review; the email waits until the review is closed.', self::OUTAGE_RECHECK_SECONDS));
+        }
+
         $posting = false;
 
         try {
@@ -241,6 +246,17 @@ final class EmailJob implements JobHandlerInterface
                 default => self::rejected(self::REFUSED, "Fakturoid refused to email the document ({$code})."),
             };
         }
+    }
+
+    private function advancesInReview(Connection $connection, int $id): bool
+    {
+        foreach ($this->reviews->open($connection->id(), FinalInvoices::ADVANCES_MISMATCH, 500) as $item) {
+            if ((int) ($item->details['final_invoice_id'] ?? 0) === $id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** The default recipient is the document's contact: it must have an address, and be the buyer. */

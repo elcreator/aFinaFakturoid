@@ -145,7 +145,8 @@ are the ones set in the Fakturoid account, and the recipient is the email addres
   `/backfill`, or the package cannot see that mark.
 - **Once.** The job `fakturoid.email` starts five minutes after the document is recorded. With `invoice.trigger`
   `on_payment` it waits up to an hour for the invoice to be paid in Fakturoid, so the buyer is not asked for money
-  already paid; after that the invoice is emailed as it is. It reads the document first and skips a cancelled one, one
+  already paid; after that the invoice is emailed as it is. A final invoice waits while the review
+  `FINAL_INVOICE_ADVANCES_MISMATCH` about it is open. It reads the document first and skips a cancelled one, one
   with `sent_at` set (somebody emailed it) and a paid proforma. Switching the setting off stops emails still waiting.
 - **A lost answer is not repeated.** When Fakturoid's answer to the email does not arrive, the document is read again: with
   `sent_at` set the email counts as sent, otherwise the review `EMAIL_UNCONFIRMED` asks a person to look in
