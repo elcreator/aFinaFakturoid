@@ -23,10 +23,10 @@ it('declares the §5.2 fields with the secrets write-only', function () {
     $schema = $this->s['manager']->schema('fakturoid');
 
     expect([$schema->provider, $schema->type, $schema->environments])->toBe(['fakturoid', 'invoicing', ['live', 'test']])
-        ->and(array_map(fn ($f) => $f->key, $schema->fields))->toBe(['label', 'account_slug', 'contact_email', 'client_id', 'client_secret', 'webhook_token', 'vat_payer', 'plan'])
-        ->and($schema->secretKeys())->toBe(['client_id', 'client_secret', 'webhook_token'])
+        ->and(array_map(fn ($f) => $f->key, $schema->fields))->toBe(['label', 'account_slug', 'contact_email', 'client_id', 'client_secret', 'vat_payer', 'plan'])
+        ->and($schema->secretKeys())->toBe(['client_id', 'client_secret'])
         ->and($schema->requiredSecretKeys())->toBe(['client_id', 'client_secret'])
-        ->and($schema->field('vat_payer')->options)->toBe(['auto', 'yes', 'no'])
+        ->and($schema->field('vat_payer')->options)->toBe(['auto', 'yes', 'no', 'identified'])
         ->and($schema->field('plan')->options)->toBe(['auto', 'zdarma', 'na_lehko', 'na_kazdy_den', 'na_maximum', 'test'])
         ->and($schema->field('client_id')->help)->toBe('aFinaFakturoid::global.field_client_id_help')
         ->and(\Elcreator\aFinaFakturoid\Support\Lang::get('field_client_id_help'))->toContain('OAuth 2 pro tvůrce aplikací');
@@ -170,13 +170,13 @@ it('degrades a connection whose account has no bank account', function () {
         ->and($this->s['manager']->lastCheck($connection->id())['checks'])->toMatchArray(['bank_account' => false, 'codes' => 'no_bank_account,no_pairing']);
 });
 
-it('degrades the free plan for webhooks and pairing', function () {
+it('keeps the free plan active and says what it leaves out', function () {
     $connection = fakturoidConnection($this->s, ['account_slug' => FakeFakturoid::FREE_ACCOUNT]);
     $check = $this->s['manager']->lastCheck($connection->id());
 
-    expect($connection->status())->toBe('degraded')
+    expect($connection->status())->toBe('active')
         ->and($check['checks'])->toMatchArray(['plan' => 'zdarma', 'webhooks' => false, 'pairing' => false, 'peppol' => false, 'quota_limit' => 1500, 'codes' => 'no_webhooks,no_pairing'])
-        ->and($check['message'])->toBe('Connected to the Fakturoid account free-shop, with limits: no_webhooks, no_pairing.');
+        ->and($check['message'])->toBe('Connected to the Fakturoid account free-shop. The plan has no webhooks, so changes are read from Fakturoid at intervals. Bank transfers are not paired automatically: match them by hand in Fakturoid.');
 });
 
 it('activates Na maximum and Na každý den with a paired bank account', function (array $account, string $plan) {
@@ -416,3 +416,10 @@ it('reports vs_check_unavailable while order-mode variable symbols wait for a ve
         ->and($codes(['variable_symbol' => 'order', 'trigger' => 'off']))->not->toContain('vs_check_unavailable')
         ->and(\Elcreator\aFinaFakturoid\Support\Lang::has('code_vs_check_unavailable'))->toBeTrue();
 });
+
+it('takes the VAT status from the account, or from the connection setting', function (string $setting, ?string $mode, ?bool $payer) {
+    $connection = fakturoidConnection($this->s, ['account_slug' => FakeFakturoid::SK_ACCOUNT, 'vat_payer' => $setting]);
+
+    expect(Elcreator\aFinaFakturoid\Account\AccountSnapshots::vatMode($connection))->toBe($mode)
+        ->and(Elcreator\aFinaFakturoid\Account\AccountSnapshots::vatPayer($connection))->toBe($payer);
+})->with([['auto', 'identified_person', false], ['identified', 'identified_person', false], ['no', 'non_vat_payer', false], ['yes', 'vat_payer', true]]);

@@ -14,7 +14,7 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * What the invoice builder needs to know about the merchant's Fakturoid account: its country and currency from the
  * account snapshot and whether it charges VAT (the `vat_payer` setting, else `vat_mode`, A.27). `identified_person`
  * (an identified person, registered for VAT on cross-border supplies only) and `non_vat_payer` charge no VAT on
- * their invoices.
+ * their invoices; only the identified person may invoice another country with reverse charge.
  */
 final readonly class AccountFacts
 {
@@ -46,9 +46,7 @@ final readonly class AccountFacts
             throw new OrderRefused(OrderRefused::VAT_STATUS_UNKNOWN, 'The VAT status, country or currency of the Fakturoid account is not known yet: the account snapshot is missing or incomplete.');
         }
 
-        $mode = is_string($stored['vat_mode'] ?? null) ? $stored['vat_mode'] : null;
-
-        return new self($country, $currency, $vatPayer, $mode, (array) $settings->get($connection, 'tax.allowed_rates', []));
+        return new self($country, $currency, $vatPayer, AccountSnapshots::vatMode($connection), (array) $settings->get($connection, 'tax.allowed_rates', []));
     }
 
     /**

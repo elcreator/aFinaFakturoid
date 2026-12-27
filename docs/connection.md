@@ -12,8 +12,7 @@ tab, in the `afina:connection:*` commands and in the agent tools like any other.
 | `contact_email` | setting, required | Your own technical contact. Fakturoid requires it in the `User-Agent` of every request. Never a customer's address |
 | `client_id` | secret, required | Of your own OAuth 2 app (integration) in Fakturoid, registered as Fakturoid's help "OAuth 2 pro tvůrce aplikací" describes, with the redirect URL shown on the connection's card in aFina → Connections |
 | `client_secret` | secret, required | Shown next to the client id. Stored encrypted |
-| `webhook_token` | secret, optional | What Fakturoid sends with each webhook; generated when webhooks are installed |
-| `vat_payer` | `auto`, `yes`, `no` | `auto` reads the account's VAT mode |
+| `vat_payer` | `auto`, `yes`, `no`, `identified` | `auto` reads the account's VAT mode. `identified` is an identified person (registered for VAT on trade with other EU countries only): no VAT at home, reverse charge possible abroad |
 | `plan` | `auto`, `zdarma`, `na_lehko`, `na_kazdy_den`, `na_maximum`, `test` | `auto` reads the account's plan and monthly request limit. Set it when the plan is not recognised. `test` only on a test connection |
 
 The settings are checked before anything is stored: the slug is lower-case letters, digits and dashes, the email is
@@ -62,7 +61,9 @@ the kernel's `ConnectionManager` every way; connecting needs the manager, whatev
 6. what the plan offers: webhooks, bank pairing, inventory, Peppol;
 7. what is left of the monthly quota.
 
-The result is `active`, or `degraded` with codes: `no_bank_account`, `no_webhooks`, `no_pairing`, `no_inventory`
+The result is `active` also when the only codes are `no_webhooks` and `no_pairing`: the plan or the bank account leaves
+them out, the message says what happens instead, and invoicing works. It is `degraded` with any of these codes:
+`no_bank_account`, `no_inventory`
 (only when `items.mode` is `sku` or `items.require_inventory` is on), `quota_low`, `quota_exhausted`,
 `advance_scenario_unset` (only when proformas are issued automatically or for payment methods, `advance.scenario`
 is not set and the account's VAT status is unknown), `vs_check_unavailable` (`proforma.variable_symbol` is `order`

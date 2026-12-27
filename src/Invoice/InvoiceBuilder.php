@@ -30,8 +30,8 @@ use Illuminate\Contracts\Events\Dispatcher;
  *
  * - VAT payer: every line carries an explicit `vat_rate` (TaxResolver); one `vat_price_mode` for the document.
  *   Under reverse charge prices go without VAT and no VAT is added to the total.
- * - No VAT payer (`non_vat_payer`, `identified_person`, `vat_payer=no`): no `vat_rate`, no `vat_price_mode`, gross
- *   prices.
+ * - No VAT payer (`non_vat_payer`, `identified_person`): no `vat_rate`, no `vat_price_mode`, gross prices. An
+ *   identified person's reverse charge to another country goes without VAT as a payer's does, still without `vat_rate`.
  * - The lines add up to the order total exactly: a difference within the tolerance becomes a visible rounding line,
  *   a larger one is the review TOTAL_MISMATCH, never a silent adjustment.
  * - Never `number`; `variable_symbol` only on a proforma whose symbol the package chose (spec §11.6), added after
@@ -85,8 +85,8 @@ final class InvoiceBuilder
 
         // The document's price mode: null for an account that charges no VAT.
         $mode = match (true) {
-            !$facts->vatPayer => null,
             $scenario->reverseCharge => self::WITHOUT_VAT,
+            !$facts->vatPayer => null,
             default => $this->tax->pricesIncludeTax($connection, $order) ? self::WITH_VAT : self::WITHOUT_VAT,
         };
         $addVat = $mode === self::WITHOUT_VAT && !$scenario->reverseCharge;
@@ -184,7 +184,7 @@ final class InvoiceBuilder
             return self::money($line->unitPriceNet, $order->currency, $what);
         }
 
-        if ($scenario->reverseCharge && $this->tax->lineIncludesTax($connection, $order, $line) !== false) {
+        if ($scenario->reverseCharge && $this->tax->lineIncludesTax($connection, $order, $line) !== false && MappingDomains::rate($line->taxRate) !== '0') {
             throw new OrderRefused(OrderRefused::PRICE_MISSING, "Reverse charge needs prices without VAT, but line {$line->lineKey} has no net unit price and its price is not known to be without VAT.");
         }
 
@@ -343,6 +343,8 @@ final class InvoiceBuilder
                 'transferred_tax_liability' => $scenario->reverseCharge,
                 'supply_code' => $scenario->supplyCode,
             ];
+        } elseif ($scenario->reverseCharge) {
+            $header += ['transferred_tax_liability' => true, 'supply_code' => $scenario->supplyCode];
         }
 
         return $header;

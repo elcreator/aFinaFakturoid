@@ -28,7 +28,9 @@ and refuses with a code and a remedy where neither answers. It never leaves a VA
 - **OSS and reverse charge** come only from the mapping `fakturoid.tax_scenario` of the billing country. Under OSS
   the rates are the destination's: add `tax.allowed_rates` for it and map `country:<ISO>:rate:<shop rate>`.
   Reverse charge needs the buyer's VAT id and prices without VAT, and adds no VAT to the total. An account that
-  charges no VAT gets neither.
+  is no VAT payer gets neither. An identified person gets reverse charge for buyers in other countries, not OSS:
+  Fakturoid allows it to "jen plátci DPH a osoby identifikované k dani" (its help, *Přenesená DPH*, read 2026-12-27).
+  Such an invoice has no `vat_rate`; an order in which the shop added VAT is the review `TOTAL_MISMATCH`.
 - **Buyer**: the invoice's `client_*` fields come from the order (name, address, company ids as for contacts), so a
   shared contact (`catch_all`) still prints the right buyer. To a shared contact every buyer field is sent, empty
   where the order has none, so nothing of the contact's own address or ids is printed.

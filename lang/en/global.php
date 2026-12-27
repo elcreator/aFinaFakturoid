@@ -66,10 +66,8 @@ return [
     'field_client_id_help' => 'Of your own OAuth 2 app (integration) in Fakturoid, registered as Fakturoid\'s help "OAuth 2 pro tvůrce aplikací" describes, with its redirect URL set to the one shown on the connection\'s card in aFina → Connections. Then click Connect there.',
     'field_client_secret' => 'OAuth app Client Secret',
     'field_client_secret_help' => 'Shown next to the Client ID of the integration in Fakturoid. Stored encrypted.',
-    'field_webhook_token' => 'Webhook token',
-    'field_webhook_token_help' => 'The value Fakturoid sends with each webhook. Optional: generated when webhooks are installed.',
-    'field_vat_payer' => 'VAT payer',
-    'field_vat_payer_help' => 'auto reads the VAT mode of the Fakturoid account; yes or no override it.',
+    'field_vat_payer' => 'VAT status',
+    'field_vat_payer_help' => 'auto reads it from the Fakturoid account: VAT payer, not a payer, or identified person. The others override it: yes is a VAT payer, no is not, identified is a person registered for VAT on trade with other EU countries only (Slovakia § 7a, Czechia § 6g to 6i), who charges no VAT at home.',
     'field_plan' => 'Fakturoid plan',
     'field_plan_help' => 'auto reads the plan and the monthly request limit of the account. Set it when the plan is not recognised. test is for developer test accounts only.',
 
@@ -89,6 +87,8 @@ return [
     'check_unreachable' => 'Fakturoid did not answer (:error). The connection stays usable and is checked again later.',
     'check_account_slug' => 'This authorization cannot use the Fakturoid account :slug. Run fakturoid:accounts :id to list the slugs it can use.',
     'check_ok' => 'Connected to the Fakturoid account :slug.',
+    'limit_no_webhooks' => 'The plan has no webhooks, so changes are read from Fakturoid at intervals.',
+    'limit_no_pairing' => 'Bank transfers are not paired automatically: match them by hand in Fakturoid.',
     'check_degraded' => 'Connected to the Fakturoid account :slug, with limits: :codes.',
 
     // Degraded codes of the check.
@@ -154,7 +154,7 @@ return [
     'error_reverse_charge_no_vat_id' => 'The tax scenario of the buyer\'s country is reverse charge, but the buyer has no VAT id on the order.',
     'remedy_reverse_charge_no_vat_id' => 'Add the buyer\'s VAT id to the order in the shop, or correct the mapping fakturoid.tax_scenario. Then redeliver.',
     'error_tax_scenario_unsupported' => 'The mapped tax scenario (OSS or reverse charge) does not fit the account or the buyer.',
-    'remedy_tax_scenario_unsupported' => 'Correct the mapping fakturoid.tax_scenario named in the error: OSS needs a VAT payer account and a buyer in another country; an account that charges no VAT gets neither OSS nor reverse charge. Then redeliver.',
+    'remedy_tax_scenario_unsupported' => 'Correct the mapping fakturoid.tax_scenario named in the error: OSS needs a VAT payer account and a buyer in another country; an identified person gets reverse charge only for buyers in other countries, and an account that is no VAT payer gets neither. Then redeliver.',
     'error_taxable_date_unknown' => 'The date of taxable supply that invoice.taxable_date names is not known for this invoice.',
     'remedy_taxable_date_unknown' => 'Set invoice.taxable_date to payment_date, order_date, trigger_date or issue_date, one the invoice\'s trigger provides. Then redeliver.',
     'error_line_amount_invalid' => 'An amount or quantity of the order cannot be put on an invoice exactly.',
