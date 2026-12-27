@@ -213,7 +213,7 @@ final class InvoiceIssuer
             });
 
             // Looked up for an order that is cancelled, gone or another service's: never emailed.
-            return IssuedInvoice::fromArray(['email_due' => false] + $found->toArray());
+            return $found->with(['email_due' => false]);
         } catch (FakturoidException $e) {
             if (!$absent) {
                 throw $e;

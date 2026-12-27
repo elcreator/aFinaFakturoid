@@ -152,6 +152,13 @@ it('keeps the address out of what is stored from an invoice', function () {
         ->and(IssuedInvoice::fromApi(['id' => 7, 'public_html_url' => ''], 'CZK')->publicUrl)->toBeNull();
 });
 
+it('keeps the address in a changed copy of an invoice', function () {
+    $invoice = IssuedInvoice::fromApi(['id' => 7, 'number' => 'P1', 'public_html_url' => 'https://app.fakturoid.cz/demo/p/fake-token-7/P1'], 'CZK', false, true);
+    $copy = $invoice->with(['variable_symbol' => '20261001', 'email_due' => false]);
+
+    expect([$copy->id, $copy->variableSymbol, $copy->emailDue, $copy->publicUrl])->toBe([7, '20261001', false, $invoice->publicUrl]);
+});
+
 it('masks a public page address in text and in trees', function () {
     $url = 'https://app.fakturoid.cz/demo/p/AbC123/2026-0001';
 

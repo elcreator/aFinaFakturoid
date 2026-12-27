@@ -40,6 +40,12 @@ final readonly class IssuedInvoice
         return $url === null ? $this : new self(...['publicUrl' => $url] + get_object_vars($this));
     }
 
+    /** @param array<string, mixed> $changes keys of toArray(); everything else stays, the buyer's page too */
+    public function with(array $changes): self
+    {
+        return self::fromArray($changes + $this->toArray())->withPublicUrl($this->publicUrl);
+    }
+
     /** @param array<string, mixed> $invoice an invoice of the API */
     public static function fromApi(array $invoice, string $currency, bool $adopted = false, bool $emailDue = false): self
     {

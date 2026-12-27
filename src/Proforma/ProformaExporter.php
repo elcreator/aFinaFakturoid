@@ -720,7 +720,7 @@ final class ProformaExporter
         }
 
         if ($proforma->variableSymbol === null && $issuedSymbol !== null) {
-            $proforma = IssuedInvoice::fromArray(['variable_symbol' => $issuedSymbol] + $proforma->toArray());
+            $proforma = $proforma->with(['variable_symbol' => $issuedSymbol]);
         }
 
         $this->references->attachDocument($connection, $order, OrderReferences::ROLE_PROFORMA, $proforma, null, ['proforma' => array_filter(
