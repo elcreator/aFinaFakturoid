@@ -75,16 +75,25 @@ it('replaces a link changed in Fakturoid and keeps it when the answer has none',
         ->and(($this->link)($receipt['document_id']))->toBe($changed);
 })->skip($old, 'This aFina keeps no links of documents.');
 
+it('leaves a link read by a sync alone when the invoice is asked for again', function () {
+    $receipt = ($this->issue)();
+    $newer = 'https://app.fakturoid.cz/demo/p/newer-token/document';
+    DB::table('afina_documents')->update([BuyerLink::COLUMN => BuyerLink::sealed($receipt['document_id'], $newer)]);
+    ($this->issue)();
+
+    expect(($this->link)($receipt['document_id']))->toBe($newer);
+})->skip($old, 'This aFina keeps no links of documents.');
+
 it('gives the link of an invoice adopted by its custom_id', function () {
     $first = ($this->issue)();
     $invoice = $this->fake->record('invoices', $first['invoice_id']);
     DB::table('afina_operations')->delete();
     DB::table('afina_external_refs')->where('external_id', (string) $first['invoice_id'])->delete();
-    DB::table('afina_documents')->update([BuyerLink::COLUMN => null]);
+    DB::table('afina_documents')->delete();
     $again = ($this->issue)();
 
     expect($again['invoice_id'])->toBe($invoice['id'])
-        ->and(($this->link)($first['document_id']))->toBe($invoice['public_html_url']);
+        ->and(($this->link)($again['document_id']))->toBe($invoice['public_html_url']);
 })->skip($old, 'This aFina keeps no links of documents.');
 
 it('issues once although aFina refuses the link, and logs no address', function () {

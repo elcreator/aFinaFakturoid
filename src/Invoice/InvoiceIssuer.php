@@ -304,7 +304,7 @@ final class InvoiceIssuer
     }
 
     /** Nothing is decided before the last send is older than the HTTP timeout plus the margin (§18.2). */
-    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context, ?string &$publicUrl): Recovery
+    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context, ?string &$publicUrl = null): Recovery
     {
         try {
             $found = $this->lookup($client, $customId, $type);
