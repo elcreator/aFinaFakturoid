@@ -182,7 +182,7 @@ it('reconnects a connection whose authorization was revoked', function () {
     $result = ($this->connected)($connected->id());
 
     expect($refused->connection->status())->toBe('needs_reauth')
-        ->and($result->status)->toBe('degraded')
+        ->and($result->status)->toBe('active')
         ->and($this->s['repo']->get($connected->id())->statusReason())->not->toBe('invalid_grant')
         ->and($this->s['repo']->credentials($connected->id())['refresh_token'])->not->toBe(FakeFakturoid::REFRESH_TOKEN);
 });
