@@ -300,6 +300,33 @@ it('emails a proforma under its own setting, but not one paid meanwhile', functi
         ->and(($this->sent)())->toBe([$first]);
 });
 
+it('keeps the decision to email a proforma that was issued but not recorded, unless its order stopped', function (string $setting, array $order, int $jobs) {
+    ($this->boot)(['proforma' => ['email' => $setting !== 'on after the issue']]);
+    ($this->order)();
+    $id = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console')['proforma_id'];
+    // As a crash right after Fakturoid's answer leaves it: no reference, no document, no job.
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA)->delete();
+    DB::table('afina_documents')->delete();
+    DB::table('afina_jobs')->delete();
+    ($this->boot)(['proforma' => ['email' => $setting !== 'off after the issue']]);
+    ($this->order)($order);
+    $again = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console');
+
+    expect($again['proforma_id'])->toBe($id)->and(($this->rows)())->toHaveCount($jobs);
+
+    if ($jobs === 1) {
+        $this->s['proformaActions']->issue('1001', 'Customer asked', 'console');
+
+        expect(($this->rows)())->toHaveCount(1)
+            ->and(($this->run)()->result)->toBe(['emailed' => $id])
+            ->and(($this->sent)())->toBe([$id]);
+    }
+})->with([
+    'on' => ['on', [], 1],
+    'switched on only later' => ['on after the issue', [], 0],
+    'the order changed' => ['on', ['total' => 24200], 0],
+]);
+
 it('emails a correction under refunds.email only', function (bool $on) {
     ($this->boot)(['refunds' => ['email' => $on]]);
     ($this->order)();

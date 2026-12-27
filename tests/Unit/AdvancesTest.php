@@ -947,6 +947,30 @@ it('compares paid_advances of a final invoice found after a lost answer with wha
         ->and($mismatch)->toHaveCount($case === 'same' ? 0 : 1);
 })->with(['differing', 'not_stored', 'same']);
 
+it('keeps the decision to email a final invoice that was issued but not recorded', function (bool $before, bool $after, int $jobs) {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'email' => $before]]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $command = fn () => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand(), ['order' => '1001', '--reason' => 'shipped by hand', '--supplied-on' => '2026-12-05'],
+        $this->s['reader'], $this->s['proformas'], $this->s['repo'], $this->s['clients'], $this->s['finals'], $this->s['reviews']);
+    $emails = fn () => DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE);
+    $first = $command();
+    $id = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))[0]['id'];
+    // As a crash right after Fakturoid's answer leaves it: no reference, no document, no job.
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_INVOICE)->delete();
+    DB::table('afina_documents')->where('external_id', (string) $id)->delete();
+    $emails()->delete();
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'email' => $after]]);
+    ($this->order)();
+    $again = $command();
+
+    expect([$first[0], $again[0]])->toBe([0, 0])
+        ->and($emails()->count())->toBe($jobs)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1);
+})->with(['on' => [true, true, 1], 'switched on only later' => [false, true, 0]]);
+
 // ---- Review findings ----------------------------------------------------------------------------------------------
 
 it('captures a held payment with its amount and day as they are now, so neither PAYMENT_CHANGED nor a stale deadline follows', function () {

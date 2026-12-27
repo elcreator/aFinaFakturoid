@@ -102,18 +102,7 @@ final class InvoiceIssuer
         $type = $intent->documentType;
         $customId = $intent->customId;
         $payload['custom_id'] = $customId;
-        $request = new OperationRequest(
-            idempotencyKey: $intent->operationKey,
-            class: $class,
-            // An invoice's body stays the custom_id alone: operations recorded before the proforma keep their hash.
-            body: ['custom_id' => $customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]),
-            scope: self::SCOPE,
-            connectionId: $connection->id(),
-            environment: $connection->environment(),
-            accountKey: $connection->accountKey(),
-            target: $type . ':' . substr(hash('sha256', $customId), 0, 32),
-            recovery: RecoveryStrategy::QUERY,
-        );
+        $request = self::request($connection, $intent, $class);
 
         $refused = null;
         $result = $this->runner->run(
@@ -225,6 +214,40 @@ final class InvoiceIssuer
 
             return null;
         }
+    }
+
+    /**
+     * Whether the document of the intent was created by this package with its email due, for one read back from Fakturoid
+     * after a crash before it was recorded. The answer is the one kept with the create, never a new decision.
+     */
+    public function emailDue(Connection $connection, FakturoidClient $client, IssueIntent $intent): bool
+    {
+        $result = $this->runner->run(
+            self::request($connection, $intent, OperationClass::NORMAL_WRITE),
+            static fn (): array => throw new OperationNotSentException('Only the kept answer is read.'),
+            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $intent->customId, $intent->documentType, $context),
+        );
+        $issued = $result->succeeded() ? IssuedInvoice::fromArray((array) $result->result) : null;
+
+        return $issued !== null && $issued->emailDue && !$issued->adopted;
+    }
+
+    private static function request(Connection $connection, IssueIntent $intent, OperationClass $class): OperationRequest
+    {
+        $type = $intent->documentType;
+
+        return new OperationRequest(
+            idempotencyKey: $intent->operationKey,
+            class: $class,
+            // An invoice's body stays the custom_id alone: operations recorded before the proforma keep their hash.
+            body: ['custom_id' => $intent->customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]),
+            scope: self::SCOPE,
+            connectionId: $connection->id(),
+            environment: $connection->environment(),
+            accountKey: $connection->accountKey(),
+            target: $type . ':' . substr(hash('sha256', $intent->customId), 0, 32),
+            recovery: RecoveryStrategy::QUERY,
+        );
     }
 
     /** The operation key of the order's invoice (the same since FK05, so creates recorded before the intents match). */
