@@ -5,8 +5,15 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An identified person (Slovakia § 7a, Czechia § 6g to 6i) can invoice a business in another country with reverse charge when `fakturoid.tax_scenario` maps it; the order was refused with `TAX_SCENARIO_UNSUPPORTED`. Nothing changes without the mapping
+
 ### Changed
 
+- The VAT setting of a connection has the choice `identified` next to `yes` and `no`. `auto` recognised an identified person already
+- A connection whose only limits are no webhooks and no bank pairing (the free plan Zdarma, for example) is `active` and says what happens instead; it was `degraded`. The codes stay in the check details. A connected shop shows it after the next check
+- The webhook token is no longer a field of the connection: `fakturoid:webhooks:install` makes it and `fakturoid:webhooks:rotate` replaces it. A stored token stays in use. Remove `webhook_token` from `credentials_env` of connections declared in config
 - A changed day of a recorded bank payment is asked about once, by aFina (ACC-07fk-g, aFina 0.1.86 and later with its migrations run): a change of the day alone raises no `PAYMENT_CHANGED` next to aFina's `EXTERNAL_MONEY_CASH_REDATED` any more. Another amount, with or without another day, still does, and so does the day when aFina could not be told of it. The final invoice still waits while the question is open, now for aFina's review: settled there, or with the day set back in Fakturoid, it is issued. Upgrade: an open `PAYMENT_CHANGED` about the day only closes at the next read of its proforma. With an older aFina nothing changes. See [docs/invoicing.md](docs/invoicing.md#bank-transfers-and-advances).
 - Days of bank payments follow the website's time zone (ACC-07fk-g, aFina 0.1.87 and later): the package reports the day Fakturoid shows instead of a time, and a payment waits (`day_ahead`) until its day has begun at the website instead of in UTC. In Finance such a payment has the time aFina gives for that day, not noon. Payments recorded before keep their day and open no review. Upgrade: run aFina's migrations with its 0.1.87 update. With an older aFina nothing changes.
 - The day of a bank payment told to aFina no longer depends on when the payment is read (ACC-07fk-e). Before, a payment whose noon was still ahead was dated at the time it was read. A recorded payment of today is now dated on its own day; just after midnight east of UTC, while that day has not begun in UTC, it waits without a review (held, `day_ahead`) for the hourly `fakturoid:advances`. With aFina 0.1.86 and later a day a person changes in Fakturoid for a recorded payment, also to a day ahead, is now reported to the ledger and opens its `EXTERNAL_MONEY_CASH_REDATED` once; nothing did before. Upgrade: run the migrations (new column `fakturoid_advances.day_changed`). Payments recorded with the earlier time of reading open nothing by themselves. A payment whose day was changed in Fakturoid before the update, and is still different, gets that review once, at the next read of its proforma. See [docs/invoicing.md](docs/invoicing.md#bank-transfers-and-advances).

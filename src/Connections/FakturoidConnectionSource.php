@@ -48,7 +48,7 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  */
 final class FakturoidConnectionSource implements ValidatingConnectionSource, OAuthConnectionSource
 {
-    public const VAT_PAYER = ['auto', 'yes', 'no'];
+    public const VAT_PAYER = ['auto', 'yes', 'no', 'identified'];
 
     public const SECRETS = ['client_id', 'client_secret'];
 
@@ -64,6 +64,9 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
     public const PAYMENT_METHOD_UNKNOWN = 'payment_method_unknown';
     public const VS_CHECK_UNAVAILABLE = 'vs_check_unavailable';
     public const ACCOUNT_BLOCKED = 'account_blocked';
+
+    /** What the plan or the bank account leaves out while everything the package does still works: no fault of the connection. */
+    private const LIMITS = [self::NO_WEBHOOKS, self::NO_PAIRING];
 
     /** @var \Closure(): FakturoidClients */
     private \Closure $clients;
@@ -84,8 +87,7 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             new ConnectionField('contact_email', required: true, label: $t('field_contact_email'), help: $t('field_contact_email_help')),
             new ConnectionField('client_id', required: true, secret: true, label: $t('field_client_id'), help: $t('field_client_id_help')),
             new ConnectionField('client_secret', required: true, secret: true, label: $t('field_client_secret'), help: $t('field_client_secret_help')),
-            new ConnectionField(...(property_exists(ConnectionField::class, 'afterCreate') ? ['afterCreate' => true] : []),
-                key: 'webhook_token', secret: true, label: $t('field_webhook_token'), help: $t('field_webhook_token_help')),
+            // No webhook_token: Webhooks::install() makes it and rotate() replaces it; nobody types it.
             new ConnectionField('vat_payer', 'enum', options: self::VAT_PAYER, label: $t('field_vat_payer'), help: $t('field_vat_payer_help')),
             new ConnectionField('plan', 'enum', options: Plans::OPTIONS, label: $t('field_plan'), help: $t('field_plan_help')),
         ], $t('connection_fakturoid'), ...(property_exists(ConnectionSchema::class, 'accountField') ? ['accountField' => 'account_slug'] : []))];
@@ -213,9 +215,14 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
         $current = $clients->connections()->get($connection->id());
         [$codes, $readiness] = $this->readiness($current, $clients);
 
+        $working = array_diff($codes, self::LIMITS) === [];
+        $message = $working
+            ? implode(' ', [Lang::get('check_ok', ['slug' => $slug]), ...array_map(static fn (string $code) => Lang::get('limit_' . $code), $codes)])
+            : Lang::get('check_degraded', ['slug' => $slug, 'codes' => implode(', ', $codes)]);
+
         return new ConnectionCheck(
-            $codes === [] ? 'active' : 'degraded',
-            Lang::get($codes === [] ? 'check_ok' : 'check_degraded', ['slug' => $slug, 'codes' => implode(', ', $codes)]),
+            $working ? 'active' : 'degraded',
+            $message,
             $checks + ['account' => true] + $readiness + ['codes' => implode(',', $codes)],
         );
     }
@@ -229,7 +236,7 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
     /**
      * Steps 4 to 6 of §5.5 and the proforma readiness, from the stored snapshot and the quota.
      *
-     * @return array{0: list<string>, 1: array<string, scalar|null>} degraded codes and the check values
+     * @return array{0: list<string>, 1: array<string, scalar|null>} codes (those of LIMITS alone do not degrade) and the check values
      */
     public function readiness(Connection $connection, FakturoidClients $clients): array
     {

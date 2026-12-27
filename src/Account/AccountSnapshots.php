@@ -4,11 +4,12 @@
 
 namespace Elcreator\aFinaFakturoid\Account;
 
+use Elcreator\aFinaFakturoid\Http\FakturoidClient;
+use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
+use Elcreator\aFinaFakturoid\Tax\AccountFacts;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Connections\ConnectionChange;
 use Elcreator\aFina\Connections\ConnectionRepository;
-use Elcreator\aFinaFakturoid\Http\FakturoidClient;
-use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
 
 /**
  * The account snapshot of a connection (spec §5.4): what the package reads from `account.json`,
@@ -105,18 +106,25 @@ final class AccountSnapshots
         return Plans::resolve($connection->config()['plan'] ?? 'auto', self::stored($connection));
     }
 
-    /** Whether the merchant is a VAT payer: the `vat_payer` setting, or `auto` read from `vat_mode` (A.27). */
+    /** The VAT status as Fakturoid names it: the `vat_payer` setting, or `auto` read from `vat_mode` (A.27). */
+    public static function vatMode(Connection $connection): ?string
+    {
+        $stored = self::stored($connection)['vat_mode'] ?? null;
+
+        return match ($connection->config()['vat_payer'] ?? 'auto') {
+            'yes' => AccountFacts::VAT_PAYER,
+            'no' => AccountFacts::NON_VAT_PAYER,
+            'identified' => AccountFacts::IDENTIFIED_PERSON,
+            default => is_string($stored) ? $stored : null,
+        };
+    }
+
+    /** Whether the merchant charges VAT; an identified person does not. */
     public static function vatPayer(Connection $connection): ?bool
     {
-        return match ($connection->config()['vat_payer'] ?? 'auto') {
-            'yes' => true,
-            'no' => false,
-            default => match (self::stored($connection)['vat_mode'] ?? null) {
-                null => null,
-                'vat_payer' => true,
-                default => false,
-            },
-        };
+        $mode = self::vatMode($connection);
+
+        return $mode === null ? null : $mode === AccountFacts::VAT_PAYER;
     }
 
     /** @param array<string, mixed> $snapshot */

@@ -70,7 +70,7 @@ it('runs the check of every connection and shows steps, plan, quota and environm
 
     expect($code)->toBe(0)
         ->and($output)->toContain('demo-shop (live, ')->toContain('): active')
-        ->and($output)->toContain('free-shop (live, ')->toContain('): degraded')
+        ->and($output)->toContain('free-shop (live, ')->not->toContain('): degraded')
         ->and($output)->toContain('codes: no_webhooks,no_pairing')
         ->and($output)->toContain('plan: na_kazdy_den')->toContain('plan: zdarma')
         ->and($output)->toMatch('~quota 2026-12: \d+ of 3000 requests used \(0 %\), about \d+ MVP orders left; poll every \d+ min~')

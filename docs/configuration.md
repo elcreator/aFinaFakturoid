@@ -9,7 +9,7 @@ Every option of this package in one place. Details stay in the linked sections. 
 | Place | What goes there | Changed in |
 |---|---|---|
 | Connection fields | `label`, `account_slug`, `contact_email`, `vat_payer`, `plan` | The manager (aFina, Connections), `afina:connection:*` commands, agent tools, or the `config` of a connections file |
-| Connection credentials | `client_id`, `client_secret`, `webhook_token` | The manager, the console (standard input), or an environment variable named by `credentials_env` |
+| Connection credentials | `client_id`, `client_secret` | The manager, the console (standard input), or an environment variable named by `credentials_env` |
 | Package settings | Every key in the tables below | `core/custom/config/cms/settings/aFinaFakturoid.php` |
 | Connection `overrides` | The same keys, for one connection only | The connection's `overrides` setting |
 | Environment variables | Only `FAKTUROID_FAKE_STATE` (tests) | The process environment |
@@ -46,11 +46,10 @@ Details: [Connection](connection.md#connection).
 | `label` | Connection form | text, optional | Name in the manager |
 | `account_slug` | Connection form | lower-case letters, digits, dashes; required | The Fakturoid account, and the connection's account key |
 | `contact_email` | Connection form | e-mail; required | Technical contact sent in the `User-Agent` |
-| `vat_payer` | Connection form | `auto` (default), `yes`, `no` | `auto` reads the account's VAT mode |
+| `vat_payer` | Connection form | `auto` (default), `yes`, `no`, `identified` | `auto` reads the account's VAT mode, also an identified person |
 | `plan` | Connection form | `auto` (default), `zdarma`, `na_lehko`, `na_kazdy_den`, `na_maximum`, `test` | `auto` reads the account's plan. `test` only on a test connection |
 | `client_id` | Credential | secret; required | Of your OAuth 2 app in Fakturoid |
 | `client_secret` | Credential | secret; required | Stored encrypted |
-| `webhook_token` | Credential | secret; optional | Generated when webhooks are installed |
 
 A secret is never a package setting. For `credentials_env`, the variable names are yours, for example
 `FAKTUROID_CLIENT_ID` and `FAKTUROID_CLIENT_SECRET` in the [Connection](connection.md#creating-and-connecting)

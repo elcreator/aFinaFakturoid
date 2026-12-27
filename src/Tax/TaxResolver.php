@@ -60,9 +60,17 @@ final class TaxResolver
         $scenario = new TaxScenario((string) $value['oss'], (bool) $value['transferred_tax_liability'], $value['supply_code'] ?? null, $country, $key);
         $where = MappingDomains::TAX_SCENARIO . ':' . $key;
 
-        if (!$facts->vatPayer && ($scenario->oss() || $scenario->reverseCharge)) {
+        $identified = $facts->vatMode === AccountFacts::IDENTIFIED_PERSON;
+
+        if (!$facts->vatPayer && ($scenario->oss() || ($scenario->reverseCharge && !$identified))) {
             throw new OrderRefused(OrderRefused::TAX_SCENARIO_UNSUPPORTED, "The mapping {$where} asks for " . ($scenario->oss() ? 'OSS' : 'reverse charge')
                 . ', but the Fakturoid account charges no VAT (' . ($facts->vatMode ?? 'vat_payer setting no') . ').');
+        }
+
+        // At home an identified person is no VAT payer.
+        if ($identified && $scenario->reverseCharge && ($country === null || $country === $facts->country)) {
+            throw new OrderRefused(OrderRefused::TAX_SCENARIO_UNSUPPORTED, "The mapping {$where} asks for reverse charge, which an identified person may use for buyers in other countries only, but the buyer's billing country is "
+                . ($country === null ? 'not known' : "the account's own ({$country})") . '.');
         }
 
         if ($scenario->oss() && ($country === null || $country === $facts->country)) {
