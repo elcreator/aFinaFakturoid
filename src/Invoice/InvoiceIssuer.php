@@ -105,9 +105,10 @@ final class InvoiceIssuer
         $request = self::request($connection, $intent, $class);
 
         $refused = null;
+        $publicUrl = null; // kept out of the operation's stored result
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused): array {
+            function () use ($connection, $client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused, &$publicUrl): array {
                 try {
                     $found = $this->lookup($client, $customId, $type);
                 } catch (FakturoidException $e) {
@@ -123,7 +124,10 @@ final class InvoiceIssuer
                 }
 
                 if ($found !== []) {
-                    return IssuedInvoice::fromApi($found[0], $order->currency, true)->toArray();
+                    $adopted = IssuedInvoice::fromApi($found[0], $order->currency, true);
+                    $publicUrl = $adopted->publicUrl;
+
+                    return $adopted->toArray();
                 }
 
                 try {
@@ -142,7 +146,10 @@ final class InvoiceIssuer
                 $emailDue = $this->emails?->due($connection, $type) ?? false;
 
                 try {
-                    return IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency, false, $emailDue)->toArray();
+                    $created = IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency, false, $emailDue);
+                    $publicUrl = $created->publicUrl;
+
+                    return $created->toArray();
                 } catch (InDoubt $e) {
                     throw $e;
                 } catch (Transient $e) {
@@ -161,11 +168,13 @@ final class InvoiceIssuer
                     throw new OperationNotSentException($e->getMessage());
                 }
             },
-            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $customId, $type, $context),
+            function (OperationContext $context) use ($connection, $client, $customId, $type, &$publicUrl): Recovery {
+                return $this->recover($connection, $client, $customId, $type, $context, $publicUrl);
+            },
         );
 
         if ($result->succeeded() && (int) ($result->result['id'] ?? 0) > 0) {
-            $issued = IssuedInvoice::fromArray((array) $result->result);
+            $issued = IssuedInvoice::fromArray((array) $result->result)->withPublicUrl($publicUrl);
             $this->intents->issued($intent, $issued->id, $issued->variableSymbol);
 
             return $issued;
@@ -204,7 +213,7 @@ final class InvoiceIssuer
             });
 
             // Looked up for an order that is cancelled, gone or another service's: never emailed.
-            return IssuedInvoice::fromArray(['email_due' => false] + $found->toArray());
+            return $found->with(['email_due' => false]);
         } catch (FakturoidException $e) {
             if (!$absent) {
                 throw $e;
@@ -295,7 +304,7 @@ final class InvoiceIssuer
     }
 
     /** Nothing is decided before the last send is older than the HTTP timeout plus the margin (§18.2). */
-    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context): Recovery
+    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context, ?string &$publicUrl = null): Recovery
     {
         try {
             $found = $this->lookup($client, $customId, $type);
@@ -312,7 +321,10 @@ final class InvoiceIssuer
         }
 
         if (count($found) === 1) {
-            return Recovery::found(IssuedInvoice::fromApi($found[0], (string) ($found[0]['currency'] ?? ''))->toArray());
+            $recovered = IssuedInvoice::fromApi($found[0], (string) ($found[0]['currency'] ?? ''));
+            $publicUrl = $recovered->publicUrl;
+
+            return Recovery::found($recovered->toArray());
         }
 
         return $found === [] ? Recovery::absent() : Recovery::inconclusive(self::SEVERAL);

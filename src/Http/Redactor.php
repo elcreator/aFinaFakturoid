@@ -16,7 +16,10 @@ final class Redactor
     public const MASK = SecretMask::MASK;
 
     /** Keys masked at any depth, compared case-insensitively. */
-    public const KEYS = ['authorization', 'access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'webhook_token_next', 'password'];
+    public const KEYS = ['authorization', 'access_token', 'refresh_token', 'client_secret', 'client_id', 'token', 'auth_header', 'webhook_token', 'webhook_token_next', 'password', 'public_html_url'];
+
+    /** A Fakturoid public page `/{slug}/p/{token}/…`: the path itself opens the document. */
+    private const PUBLIC_PAGE = '~(fakturoid\.cz/[^/\s"\']+/p/)[^\s"\'<>]+~i';
 
     private const EMAIL = '~[\w.+\-]+(?:@|%40)[\w\-]+(?:\.[\w\-]+)+~i';
 
@@ -37,6 +40,8 @@ final class Redactor
     /** A URL with secret query values masked. */
     public static function url(string $url): string
     {
+        $url = (string) preg_replace(self::PUBLIC_PAGE, '$1' . self::MASK, $url);
+
         return (string) preg_replace_callback('~([?&])([^=&#]+)=([^&#]*)~', static function (array $m): string {
             return in_array(strtolower(urldecode($m[2])), self::KEYS, true) ? $m[1] . $m[2] . '=' . self::MASK : $m[0];
         }, $url);

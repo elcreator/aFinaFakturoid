@@ -7,6 +7,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Added
 
+- The buyer's public link of an invoice, proforma, tax document or correction is handed to aFina (FKLINK), which shows it in the shop's templates. Needs an aFina with `DocumentRegistry::setBuyerLink()` and its migrations run; with an older one nothing changes. No backfill. See [docs/invoicing.md](docs/invoicing.md#the-buyers-link)
 - Fakturoid can email new documents to the buyer (FKMAIL): `invoice.email`, `proforma.email` and `refunds.email`, per connection and off by default, on a paid plan. Each document is emailed once, never one issued before the setting was on or for the shop's history. A lost answer is never repeated: without proof in Fakturoid it is the review `EMAIL_UNCONFIRMED`. A refusal ends the job `fakturoid.email` with a named code, and never touches the invoice or its payment. On the plan Zdarma the connection check says that emails need a paid plan (`no_messages`). Upgrade: a site with its own minimisation policy for the package's consumers adds `/backfill` to it
 
 ### Fixed

@@ -196,6 +196,9 @@ final class DocumentRecorder
                 $this->enqueueEmail($connection, $order, $invoice, $reference, $final);
             }
 
+            // Before anyone else sees the document; afterwards only DocumentSync replaces the link, in the order of the answers.
+            BuyerLinks::keep($this->registry, $document->id, $invoice->publicUrl);
+
             return ['document_id' => $document->id, 'pdf' => $pdf instanceof Pdf ? 'stored' : 'pending'];
         });
     }

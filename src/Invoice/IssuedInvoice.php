@@ -30,7 +30,20 @@ final readonly class IssuedInvoice
         public ?string $variableSymbol = null,
         /** Created with its email setting on (EmailPolicy::due()); kept with the operation, so it is never decided later. */
         public bool $emailDue = false,
+        /** The buyer's page without a login (`public_html_url`): a secret, so never in toArray() and what is stored from it. */
+        #[\SensitiveParameter] public ?string $publicUrl = null,
     ) {
+    }
+
+    public function withPublicUrl(#[\SensitiveParameter] ?string $url): self
+    {
+        return $url === null ? $this : new self(...['publicUrl' => $url] + get_object_vars($this));
+    }
+
+    /** @param array<string, mixed> $changes keys of toArray(); everything else stays, the buyer's page too */
+    public function with(array $changes): self
+    {
+        return self::fromArray($changes + $this->toArray())->withPublicUrl($this->publicUrl);
     }
 
     /** @param array<string, mixed> $invoice an invoice of the API */
@@ -55,6 +68,7 @@ final readonly class IssuedInvoice
             self::rate($invoice['exchange_rate'] ?? null),
             is_scalar($invoice['variable_symbol'] ?? null) && (string) $invoice['variable_symbol'] !== '' ? substr((string) $invoice['variable_symbol'], 0, 32) : null,
             $emailDue,
+            is_string($invoice['public_html_url'] ?? null) && $invoice['public_html_url'] !== '' ? $invoice['public_html_url'] : null,
         );
     }
 
@@ -95,7 +109,7 @@ final readonly class IssuedInvoice
     {
         return new self($this->id, $this->number, $this->status, $this->currency, $this->totalMinor === null ? null : abs($this->totalMinor),
             $this->subtotalMinor === null ? null : abs($this->subtotalMinor), $this->issuedOn, $this->taxableOn, $this->dueOn, $this->numberFormatId, $this->adopted,
-            $this->createdAt, $this->exchangeRate, $this->variableSymbol, $this->emailDue);
+            $this->createdAt, $this->exchangeRate, $this->variableSymbol, $this->emailDue, $this->publicUrl);
     }
 
     /** The invoice's exchange rate as a plain decimal string, null when absent or unreadable. */

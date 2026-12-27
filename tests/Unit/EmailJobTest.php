@@ -344,6 +344,22 @@ it('keeps the decision to email a proforma that was issued but not recorded, unl
     'the order changed' => ['on', ['total' => 24200], 0],
 ]);
 
+it('takes up a proforma whose create has no kept answer, and emails nothing', function () {
+    ($this->boot)(['proforma' => ['email' => true]]);
+    ($this->order)();
+    $id = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console')['proforma_id'];
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA)->delete();
+    DB::table('afina_documents')->delete();
+    DB::table('afina_jobs')->delete();
+    // Sent, then the process died before the answer was stored.
+    expect(DB::table('afina_operations')->where('target', 'like', 'proforma:%')->update(['state' => 'unknown', 'result' => null]))->toBe(1);
+    fakturoidTravel($this->fake, 3600);
+    $again = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console');
+
+    expect($again['proforma_id'])->toBe($id)->and(($this->rows)())->toHaveCount(0)
+        ->and(DB::table('afina_operations')->where('target', 'like', 'proforma:%')->value('state'))->toBe('succeeded');
+});
+
 it('emails a correction under refunds.email only', function (bool $on) {
     ($this->boot)(['refunds' => ['email' => $on]]);
     ($this->order)();

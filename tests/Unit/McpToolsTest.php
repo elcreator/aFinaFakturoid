@@ -239,6 +239,10 @@ it('issues the invoice without a reason, logs the reason as null with the actor 
     $first = fakturoidMcpCall(Tools\InvoiceIssueTool::class, ['order' => '1001', 'confirm' => true]);
     $again = fakturoidMcpCall(Tools\InvoiceIssueTool::class, ['order' => '1001', 'confirm' => true]);
     $invoice = ($this->documents)('invoice')[0];
+
+    // The buyer's public link is a secret no tool answers or logs.
+    expect($invoice['public_html_url'])->toContain('fake-token-')
+        ->and((string) json_encode([$first, $again, $this->log->records, fakturoidMcpCall(Tools\StatusTool::class, ['order' => '1001'])]))->not->toContain('fake-token-');
     $context = $this->log->records[0]['context'];
 
     expect($first['ok'])->toBeTrue()

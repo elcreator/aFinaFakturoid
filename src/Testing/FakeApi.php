@@ -414,6 +414,7 @@ final class FakeApi
         $invoice = [
             'id' => $id,
             'custom_id' => $input['custom_id'] ?? null,
+            'public_html_url' => self::publicUrl($slug, $id),
             'document_type' => $type,
             'number' => $number,
             // A sent symbol is kept unless `variable_symbol_rewritten`: then Fakturoid derives it from the number anyway.
@@ -821,6 +822,7 @@ final class FakeApi
             'id' => $id,
             'custom_id' => null,
             'document_type' => $type,
+            'public_html_url' => self::publicUrl($slug, $id),
             'number' => ($type === 'tax_document' ? 'DD' : '') . substr($paidOn, 0, 4) . '-' . str_pad((string) $sequence, 4, '0', STR_PAD_LEFT),
             'status' => 'paid',
             'issued_on' => $paidOn,
@@ -845,6 +847,12 @@ final class FakeApi
     }
 
     // ---- Helpers --------------------------------------------------------------------------------------------
+
+    /** Shaped like a public page of Fakturoid; the token is obviously fake. */
+    private static function publicUrl(string $slug, int $id): string
+    {
+        return "https://app.fakturoid.cz/{$slug}/p/fake-token-{$id}/document";
+    }
 
     /** @return array<string, mixed> */
     private function state(FakeRequest $request): array
