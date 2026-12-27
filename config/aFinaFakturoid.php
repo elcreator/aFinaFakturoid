@@ -80,6 +80,9 @@ return [
         // A cancelled order's unpaid invoice of a VAT payer: correction (a full correction, LB-CZ-VAT-42) or review (a
         // person decides). A non-payer's is cancelled (LB-CZ-VAT-NON-PAYER); documents are never deleted (LB-CZ-ACC-NO-DELETE).
         'cancel_mode' => 'correction',
+        // true: Fakturoid emails each new invoice (a final invoice too) to its contact, once, with the account's own text.
+        // Needs a paid plan. The same for proforma.email and refunds.email; documents issued before are never emailed.
+        'email' => false,
     ],
 
     'payments' => ['thank_you_email' => false],
@@ -94,6 +97,7 @@ return [
         'vs_search_verified' => false,
         'due_days' => 7,
         'deposit_from_schedule' => false,
+        'email' => false,
     ],
 
     'advance' => [
@@ -121,6 +125,8 @@ return [
         'line_name' => ['en' => 'Refund'],
         // The reason a correction states (LB-CZ-VAT-45-1), per invoice language.
         'reason' => ['en' => 'Refund of a payment'],
+        // Emails every correction, also a cancelled order's (see invoice.email).
+        'email' => false,
     ],
 
     'poll' => ['min_minutes' => 5, 'budget_share' => 0.2],

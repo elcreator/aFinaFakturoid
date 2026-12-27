@@ -16,6 +16,7 @@ use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Account\Plans;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
@@ -64,9 +65,10 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
     public const PAYMENT_METHOD_UNKNOWN = 'payment_method_unknown';
     public const VS_CHECK_UNAVAILABLE = 'vs_check_unavailable';
     public const ACCOUNT_BLOCKED = 'account_blocked';
+    public const NO_MESSAGES = 'no_messages';
 
     /** What the plan or the bank account leaves out while everything the package does still works: no fault of the connection. */
-    private const LIMITS = [self::NO_WEBHOOKS, self::NO_PAIRING];
+    private const LIMITS = [self::NO_WEBHOOKS, self::NO_PAIRING, self::NO_MESSAGES];
 
     /** @var \Closure(): FakturoidClients */
     private \Closure $clients;
@@ -261,6 +263,10 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             $codes[] = self::NO_PAIRING;
         }
 
+        if ($features['messages'] === false && (new EmailPolicy($settings, $clients->quota()->clock()))->any($connection)) {
+            $codes[] = self::NO_MESSAGES;
+        }
+
         $inventory = $settings->get($connection, 'items.mode') === 'sku' || $settings->get($connection, 'items.require_inventory') === true;
 
         if ($inventory && $features['inventory'] === false) {
@@ -301,6 +307,7 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             'pairing' => $features['pairing'] === false ? false : $paired,
             'inventory' => $features['inventory'],
             'peppol' => $features['peppol'],
+            'messages' => $features['messages'],
             'quota_used' => $usage['used'],
             'quota_limit' => $usage['limit'],
             'orders_left' => $usage['orders_left'],

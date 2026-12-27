@@ -550,6 +550,19 @@ it('issues the final invoice on supply once every payment has its tax document, 
         ->and(count($this->fake->calls('POST', 'accounts/*/invoices.json')))->toBe(2);
 });
 
+it('queues the email of a final invoice under invoice.email, and none for its tax document', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4], 'email' => true]]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    ($this->order)(['status' => 4]);
+    $final = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated())->receipt['final']['final_invoice_id'];
+    $emails = DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->pluck('payload')->all();
+
+    expect($emails)->toHaveCount(1)->and(json_decode($emails[0], true)['invoice_id'])->toBe($final);
+});
+
 it('parks the supply on the order, issuing nothing, while a payment has no tax document', function () {
     ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]], 'advance' => ['scenario' => 'tax_document']]);
     $this->fake->switch('pairing_partial_amounts');
@@ -789,6 +802,37 @@ it('lists in skipped_closed the reviews the operator closed while the pass waite
         ->and($race ? str_contains(reset($skipped), (string) $removed[1]->id) : true)->toBeTrue();
 })->with([true, false]);
 
+it('emails the final invoice of a full payment, but not when that payment is more than a week old', function (string $paidOn, int $jobs) {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment'], 'invoice' => ['taxable_date' => 'issue_date', 'email' => true]]);
+    ($this->issue)();
+    ($this->bank)(121.00, $paidOn);
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+
+    expect(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1)
+        ->and(DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->count())->toBe($jobs);
+})->with([['2026-12-07', 1], ['2026-12-01', 1], ['2026-11-30', 0]]);
+
+it('emails a final invoice without waiting for a payment, but not while its advances are in review', function () {
+    ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment'], 'invoice' => ['taxable_date' => 'issue_date', 'email' => true, 'trigger' => 'on_payment']]);
+    ($this->issue)(['customer' => fakturoidCustomer(['email' => 'buyer@example.test'])]);
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s, 10);
+    $payload = json_decode((string) DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->value('payload'), true);
+    $id = $payload['invoice_id'];
+    $this->fake->merchant()->edit($id, ['status' => 'open']);
+    $review = $this->s['reviews']->raise($this->s['connection']->id(), 'live', \Elcreator\aFinaFakturoid\Advances\FinalInvoices::ADVANCES_MISMATCH, 'order:shop:1001', ['final_invoice_id' => $id]);
+    $run = fn () => $this->s['emailJob']->execute(new \Elcreator\aFina\Jobs\JobRequest(\Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE, 1, $payload,
+        new \Elcreator\aFina\Jobs\ExecutionContext('afinafakturoid', $this->s['connection']->id(), 'live'), '', '', new \Elcreator\aFina\Jobs\RetryPolicy(8, 60, 3600)), fakturoidRuntime(1));
+    $held = $run();
+    $this->s['reviews']->resolve($review->id, 'admin', 'checked');
+
+    expect($payload['document_type'])->toBe('final_invoice')
+        ->and($held->kind)->toBe(\Elcreator\aFina\Jobs\JobOutcome::DEFERRED)
+        ->and($run()->result)->toBe(['emailed' => $id]);
+});
+
 it('keeps a final invoice parked on an open review for longer than its retries, and issues it once the review is closed', function () {
     ($this->setUp)(['advance' => ['final_trigger' => 'on_full_payment']]);
     ($this->issue)();
@@ -933,6 +977,30 @@ it('compares paid_advances of a final invoice found after a lost answer with wha
         ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1)
         ->and($mismatch)->toHaveCount($case === 'same' ? 0 : 1);
 })->with(['differing', 'not_stored', 'same']);
+
+it('keeps the decision to email a final invoice that was issued but not recorded', function (bool $before, bool $after, int $jobs) {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'email' => $before]]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    $command = fn () => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\FinalInvoiceCommand(), ['order' => '1001', '--reason' => 'shipped by hand', '--supplied-on' => '2026-12-05'],
+        $this->s['reader'], $this->s['proformas'], $this->s['repo'], $this->s['clients'], $this->s['finals'], $this->s['reviews']);
+    $emails = fn () => DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE);
+    $first = $command();
+    $id = array_values(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))[0]['id'];
+    // As a crash right after Fakturoid's answer leaves it: no reference, no document, no job.
+    DB::table('afina_external_refs')->where('provider', 'fakturoid')->where('local_type', 'order')->where('role', \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_INVOICE)->delete();
+    DB::table('afina_documents')->where('external_id', (string) $id)->delete();
+    $emails()->delete();
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'email' => $after]]);
+    ($this->order)();
+    $again = $command();
+
+    expect([$first[0], $again[0]])->toBe([0, 0])
+        ->and($emails()->count())->toBe($jobs)
+        ->and(array_filter($this->fake->records('invoices'), static fn (array $i) => $i['document_type'] === 'final_invoice'))->toHaveCount(1);
+})->with(['on' => [true, true, 1], 'switched on only later' => [false, true, 0]]);
 
 // ---- Review findings ----------------------------------------------------------------------------------------------
 

@@ -104,6 +104,8 @@ final class FakeFakturoid
         'correction_ignores_price_mode' => false,
         // Whether fire.json answers the document. Off: 204 without a body; on: 200 with the document.
         'fire_returns_document' => false,
+        // Whether emailing a document sets its `sent_at`. Off: it does not, so a lost answer stays unproven; on: it does.
+        'message_sets_sent_at' => false,
     ];
 
     /** Rates the fake fills in when `exchange_rate_autofill` is on, per account currency. */
@@ -407,11 +409,12 @@ final class FakeFakturoid
         return match ($fault->kind) {
             Fault::RATE_LIMITED => FakeResponse::error(429, 'too_many_requests', 'Rate limit exceeded (injected by FakeFakturoid).')
                 ->withHeaders($this->rateHeaders($fault->reset)),
-            Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->status === 503 ? 'maintenance' : 'internal_error', 'Injected by FakeFakturoid.'),
+            Fault::SERVER_ERROR => FakeResponse::error($fault->status, $fault->status === 503 ? 'maintenance' : 'internal_error', $fault->message ?: 'Injected by FakeFakturoid.'),
             Fault::ACCOUNT_BLOCKED => FakeResponse::error(402, 'account_blocked', 'The account is blocked (injected by FakeFakturoid).'),
             Fault::GRANT_REVOKED => FakeResponse::error(400, 'invalid_grant', 'The authorization was revoked (injected by FakeFakturoid).'),
             Fault::UNAUTHORIZED => FakeResponse::error(401, 'unauthorized', 'The access token is not accepted (injected by FakeFakturoid).'),
             Fault::PDF_NOT_READY => new FakeResponse(204, '', $this->rateHeaders()),
+            Fault::FORBIDDEN => FakeResponse::error(403, $fault->message, 'Injected by FakeFakturoid.'),
             Fault::REFUSED => FakeResponse::invalid($fault->field, $fault->message),
             default => new FakeResponse(0, '', [], $fault),
         };

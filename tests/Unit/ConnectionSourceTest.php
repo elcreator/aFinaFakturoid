@@ -179,6 +179,16 @@ it('keeps the free plan active and says what it leaves out', function () {
         ->and($check['message'])->toBe('Connected to the Fakturoid account free-shop. The plan has no webhooks, so changes are read from Fakturoid at intervals. Bank transfers are not paired automatically: match them by hand in Fakturoid.');
 });
 
+it('says on the free plan that emails need a paid one once an email setting is on, and stays active', function () {
+    $s = fakturoidServices($this->fake, ['proforma' => ['email' => true]]);
+    $connection = fakturoidConnection($s, ['account_slug' => FakeFakturoid::FREE_ACCOUNT]);
+    $check = $s['manager']->lastCheck($connection->id());
+
+    expect($connection->status())->toBe('active')
+        ->and($check['checks'])->toMatchArray(['messages' => false, 'codes' => 'no_webhooks,no_pairing,no_messages'])
+        ->and($check['message'])->toEndWith('The plan sends no emails, so documents are not emailed to buyers: that needs a paid Fakturoid plan.');
+});
+
 it('activates Na maximum and Na každý den with a paired bank account', function (array $account, string $plan) {
     $this->fake->updateAccount(FakeFakturoid::ACCOUNT, $account);
 

@@ -14,6 +14,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
@@ -35,7 +36,9 @@ use Illuminate\Database\ConnectionInterface;
  *   older than the HTTP timeout plus `operations.absent_margin_seconds` (a send may still land), then is the same
  *   lookup: one invoice adopts it, several are IN_DOUBT_AMBIGUOUS, none is absent;
  * - a definite refusal (422, 403) leaves the operation pending, so the same key creates the invoice once the cause is
- *   fixed, and is thrown as it is.
+ *   fixed, and is thrown as it is;
+ * - whether Fakturoid is to email the document (EmailPolicy) is decided right before the create and kept with its
+ *   result; an adopted document is never emailed, one found after a lost answer included.
  *
  * The operation's body is the custom_id (and the type of a proforma): the payload changes between attempts (the
  * date of issue). The custom_id is the intent's (IssueIntents), fixed by the first attempt.
@@ -60,6 +63,7 @@ final class InvoiceIssuer
         private readonly Settings $settings,
         private readonly Clock $clock,
         ?IssueIntents $intents = null,
+        private readonly ?EmailPolicy $emails = null,
     ) {
         $this->intents = $intents ?? new IssueIntents();
     }
@@ -98,23 +102,12 @@ final class InvoiceIssuer
         $type = $intent->documentType;
         $customId = $intent->customId;
         $payload['custom_id'] = $customId;
-        $request = new OperationRequest(
-            idempotencyKey: $intent->operationKey,
-            class: $class,
-            // An invoice's body stays the custom_id alone: operations recorded before the proforma keep their hash.
-            body: ['custom_id' => $customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]),
-            scope: self::SCOPE,
-            connectionId: $connection->id(),
-            environment: $connection->environment(),
-            accountKey: $connection->accountKey(),
-            target: $type . ':' . substr(hash('sha256', $customId), 0, 32),
-            recovery: RecoveryStrategy::QUERY,
-        );
+        $request = self::request($connection, $intent, $class);
 
         $refused = null;
         $result = $this->runner->run(
             $request,
-            function () use ($client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused): array {
+            function () use ($connection, $client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused): array {
                 try {
                     $found = $this->lookup($client, $customId, $type);
                 } catch (FakturoidException $e) {
@@ -146,8 +139,10 @@ final class InvoiceIssuer
                     throw new OperationNotSentException($e->getMessage());
                 }
 
+                $emailDue = $this->emails?->due($connection, $type) ?? false;
+
                 try {
-                    return IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency)->toArray();
+                    return IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency, false, $emailDue)->toArray();
                 } catch (InDoubt $e) {
                     throw $e;
                 } catch (Transient $e) {
@@ -202,11 +197,14 @@ final class InvoiceIssuer
         $absent = false;
 
         try {
-            return $this->create($connection, $order, [], $client, $intent, [], static function () use (&$absent): void {
+            $found = $this->create($connection, $order, [], $client, $intent, [], static function () use (&$absent): void {
                 $absent = true;
 
                 throw new Transient(Transient::UNKNOWN, 'The document is only looked up, not created.', null, false);
             });
+
+            // Looked up for an order that is cancelled, gone or another service's: never emailed.
+            return IssuedInvoice::fromArray(['email_due' => false] + $found->toArray());
         } catch (FakturoidException $e) {
             if (!$absent) {
                 throw $e;
@@ -216,6 +214,40 @@ final class InvoiceIssuer
 
             return null;
         }
+    }
+
+    /**
+     * Whether the document of the intent was created by this package with its email due, for one read back from Fakturoid
+     * after a crash before it was recorded. The answer is the one kept with the create, never a new decision.
+     */
+    public function emailDue(Connection $connection, FakturoidClient $client, IssueIntent $intent): bool
+    {
+        $result = $this->runner->run(
+            self::request($connection, $intent, OperationClass::NORMAL_WRITE),
+            static fn (): array => throw new OperationNotSentException('Only the kept answer is read.'),
+            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $intent->customId, $intent->documentType, $context),
+        );
+        $issued = $result->succeeded() ? IssuedInvoice::fromArray((array) $result->result) : null;
+
+        return $issued !== null && $issued->emailDue && !$issued->adopted;
+    }
+
+    private static function request(Connection $connection, IssueIntent $intent, OperationClass $class): OperationRequest
+    {
+        $type = $intent->documentType;
+
+        return new OperationRequest(
+            idempotencyKey: $intent->operationKey,
+            class: $class,
+            // An invoice's body stays the custom_id alone: operations recorded before the proforma keep their hash.
+            body: ['custom_id' => $intent->customId] + ($type === self::INVOICE ? [] : ['document_type' => $type]),
+            scope: self::SCOPE,
+            connectionId: $connection->id(),
+            environment: $connection->environment(),
+            accountKey: $connection->accountKey(),
+            target: $type . ':' . substr(hash('sha256', $intent->customId), 0, 32),
+            recovery: RecoveryStrategy::QUERY,
+        );
     }
 
     /** The operation key of the order's invoice (the same since FK05, so creates recorded before the intents match). */

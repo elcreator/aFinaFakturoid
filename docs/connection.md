@@ -58,10 +58,11 @@ the kernel's `ConnectionManager` every way; connecting needs the manager, whatev
 3. an access grant refreshed from it; a revoked authorization or a refused app gives `needs_reauth`;
 4. `account.json` of the slug; a slug the authorization cannot use gives `error` with a pointer to `fakturoid:accounts`;
 5. a bank account exists;
-6. what the plan offers: webhooks, bank pairing, inventory, Peppol;
+6. what the plan offers: webhooks, bank pairing, inventory, Peppol, emailed documents;
 7. what is left of the monthly quota.
 
-The result is `active` also when the only codes are `no_webhooks` and `no_pairing`: the plan or the bank account leaves
+The result is `active` also when the only codes are `no_webhooks`, `no_pairing` and `no_messages` (the plan Zdarma sends
+no emails; shown only when `invoice.email`, `proforma.email` or `refunds.email` is on): the plan or the bank account leaves
 them out, the message says what happens instead, and invoicing works. It is `degraded` with any of these codes:
 `no_bank_account`, `no_inventory`
 (only when `items.mode` is `sku` or `items.require_inventory` is on), `quota_low`, `quota_exhausted`,

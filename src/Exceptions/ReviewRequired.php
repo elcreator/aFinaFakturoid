@@ -21,6 +21,8 @@ final class ReviewRequired extends FakturoidException
     public const PROFORMA_OPEN = 'PROFORMA_OPEN';
     public const ROUTE_PIN_CONFLICT = 'ROUTE_PIN_CONFLICT';
     public const PDF_NOT_READY = 'PDF_NOT_READY';
+    /** Whether Fakturoid emailed the document is not known (EmailJob); it is not emailed again by itself. */
+    public const EMAIL_UNCONFIRMED = 'EMAIL_UNCONFIRMED';
     public const DOCUMENT_CHANGED_AFTER_ISSUE = 'DOCUMENT_CHANGED_AFTER_ISSUE';
     public const PAYMENT_REMOVED = 'PAYMENT_REMOVED';
     public const PAYMENT_CHANGED = 'PAYMENT_CHANGED';

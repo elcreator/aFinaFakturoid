@@ -134,9 +134,10 @@ final class FinalInvoices
             $found = $this->issuer->documents($client, $intent->customId, InvoiceIssuer::FINAL);
 
             if (count($found) === 1) {
+                $emailDue = $this->issuer->emailDue($connection, $client, $intent);
                 $this->intents->issued($intent, (int) $found[0]['id'], null);
 
-                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, true), $proforma->id, self::sentIds($intent->terms), true, $intent);
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, !$emailDue, $emailDue), $proforma->id, self::sentIds($intent->terms), true, $intent);
             }
         }
 
@@ -327,7 +328,8 @@ final class FinalInvoices
         $intent = $this->intents->mergeTerms($intent, ['tax_document_ids' => $sent, 'final_invoice_id' => $final->id, 'advances_checked_at' => null,
             'waiting_reviews' => null, 'waiting_supplied_on' => null]);
         $terms = (array) ($this->references->proforma($connection, $order)?->metadata['proforma'] ?? []);
-        $recorded = $this->documents->record($connection, $order, $final, $client, OrderReferences::ROLE_INVOICE, is_string($terms['legal_role'] ?? null) ? $terms['legal_role'] : null);
+        $recorded = $this->documents->record($connection, $order, $final, $client, OrderReferences::ROLE_INVOICE, is_string($terms['legal_role'] ?? null) ? $terms['legal_role'] : null,
+            final: true);
 
         return ['final_invoice_id' => $final->id, 'number' => $final->number, 'proforma_id' => $proformaId, 'document_id' => $recorded['document_id'] ?? null]
             + array_filter(['adopted' => $adopted ?: null]) + $this->compare($connection, $order, $client, $intent);

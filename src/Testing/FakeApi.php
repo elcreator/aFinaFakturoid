@@ -4,6 +4,8 @@
 
 namespace Elcreator\aFinaFakturoid\Testing;
 
+use Elcreator\aFinaFakturoid\Account\Plans;
+
 /**
  * The endpoints of FakeFakturoid that FK01 to FK05 need (spec §28.1): OAuth (authorize, token, revoke), user, account,
  * bank accounts, number formats, subjects (index, detail, search, create), inventory items (index with `sku`, detail),
@@ -59,7 +61,8 @@ final class FakeApi
             ->route('POST', '/accounts/{slug}/invoices/{id}/payments.json', $this->createPayment(...))
             ->route('POST', '/accounts/{slug}/invoices/{id}/payments/{payment}/create_tax_document.json', $this->createTaxDocument(...))
             ->route('DELETE', '/accounts/{slug}/invoices/{id}/payments/{payment}.json', $this->deletePayment(...))
-            ->route('POST', '/accounts/{slug}/invoices/{id}/fire.json', $this->fire(...));
+            ->route('POST', '/accounts/{slug}/invoices/{id}/fire.json', $this->fire(...))
+            ->route('POST', '/accounts/{slug}/invoices/{id}/message.json', $this->message(...));
     }
 
     // ---- OAuth and user -------------------------------------------------------------------------------------
@@ -717,6 +720,36 @@ final class FakeApi
         }
 
         return $this->fake->switchOn('fire_returns_document') ? FakeResponse::json(200, $invoice) : new FakeResponse(204, '');
+    }
+
+    /** Emails a document (204). The free plan has no messages: 403 `upgrade_required`. Each send is kept in the account's `messages`. */
+    private function message(FakeRequest $request): FakeResponse
+    {
+        $slug = $request->params['slug'];
+        $invoice = $this->invoice($request);
+        $state = $this->state($request);
+        $input = $request->input();
+
+        if (Plans::normalize($state['account']['plan'] ?? null) === Plans::ZDARMA) {
+            return FakeResponse::error(403, 'upgrade_required', 'Messages need a paid plan.');
+        }
+
+        $email = $input['email'] ?? $state['subjects'][(string) $invoice['subject_id']]['email'] ?? null;
+
+        if (!is_string($email) || $email === '') {
+            return FakeResponse::invalid('email', "can't be blank");
+        }
+
+        $this->fake->state()->accounts[$slug]['messages'][] = ['invoice_id' => (int) $invoice['id'], 'email' => $email];
+
+        if ($this->fake->switchOn('message_sets_sent_at')) {
+            $invoice['sent_at'] ??= $this->timestamp();
+            $invoice['status'] = $invoice['status'] === 'open' ? 'sent' : $invoice['status'];
+            $invoice['updated_at'] = $this->timestamp();
+            $this->fake->state()->accounts[$slug]['invoices'][(string) $invoice['id']] = $invoice;
+        }
+
+        return new FakeResponse(204, '');
     }
 
     /**

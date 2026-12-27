@@ -432,6 +432,7 @@ it('registers the consumers of each connection, the PDF job and the export servi
         'afinafakturoid/' . $s['connection']->id() . '/refunds.v1'])
         ->and($app['config']->get('cms.settings.aFina.minimisation.recipients'))->toHaveKey($consumers[0])
         ->and($jobs->handler(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\PdfFetchJob::class)
+        ->and($jobs->handler(\Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\EmailJob::class)
         ->and($jobs->handler(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::class)
         ->and($app->make(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery::class);
 });

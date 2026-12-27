@@ -28,11 +28,13 @@ final readonly class IssuedInvoice
         public ?string $createdAt = null,
         public ?string $exchangeRate = null,
         public ?string $variableSymbol = null,
+        /** Created with its email setting on (EmailPolicy::due()); kept with the operation, so it is never decided later. */
+        public bool $emailDue = false,
     ) {
     }
 
     /** @param array<string, mixed> $invoice an invoice of the API */
-    public static function fromApi(array $invoice, string $currency, bool $adopted = false): self
+    public static function fromApi(array $invoice, string $currency, bool $adopted = false, bool $emailDue = false): self
     {
         $currency = is_string($invoice['currency'] ?? null) && $invoice['currency'] !== '' ? strtoupper($invoice['currency']) : $currency;
         $date = static fn (string $key): ?string => Dates::orNull($invoice[$key] ?? null);
@@ -52,6 +54,7 @@ final readonly class IssuedInvoice
             is_string($invoice['created_at'] ?? null) ? $invoice['created_at'] : null,
             self::rate($invoice['exchange_rate'] ?? null),
             is_scalar($invoice['variable_symbol'] ?? null) && (string) $invoice['variable_symbol'] !== '' ? substr((string) $invoice['variable_symbol'], 0, 32) : null,
+            $emailDue,
         );
     }
 
@@ -73,7 +76,7 @@ final readonly class IssuedInvoice
             'created_at' => $this->createdAt,
             'exchange_rate' => $this->exchangeRate,
             'variable_symbol' => $this->variableSymbol,
-        ];
+        ] + ($this->emailDue ? ['email_due' => true] : []);
     }
 
     /** @param array<string, mixed> $data toArray() output */
@@ -84,7 +87,7 @@ final readonly class IssuedInvoice
 
         return new self((int) ($data['id'] ?? 0), (string) ($data['number'] ?? ''), (string) ($data['status'] ?? 'open'), (string) ($data['currency'] ?? ''),
             $int('total_minor'), $int('subtotal_minor'), $string('issued_on'), $string('taxable_fulfillment_due'), $string('due_on'),
-            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'), $string('variable_symbol'));
+            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'), $string('variable_symbol'), ($data['email_due'] ?? false) === true);
     }
 
     /** The same document with unsigned totals: a correction's amounts as K44 keeps them (a credit note is told by its kind). */
@@ -92,7 +95,7 @@ final readonly class IssuedInvoice
     {
         return new self($this->id, $this->number, $this->status, $this->currency, $this->totalMinor === null ? null : abs($this->totalMinor),
             $this->subtotalMinor === null ? null : abs($this->subtotalMinor), $this->issuedOn, $this->taxableOn, $this->dueOn, $this->numberFormatId, $this->adopted,
-            $this->createdAt, $this->exchangeRate, $this->variableSymbol);
+            $this->createdAt, $this->exchangeRate, $this->variableSymbol, $this->emailDue);
     }
 
     /** The invoice's exchange rate as a plain decimal string, null when absent or unreadable. */

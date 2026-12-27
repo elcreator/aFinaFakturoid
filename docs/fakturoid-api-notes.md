@@ -34,6 +34,7 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `correction_non_vat_payer` | off | Whether a non-VAT payer may issue a correction (A.18) | 422 `document_type` (a rule of the UI): a partial refund of a non-payer is `PARTIAL_REFUND_NON_VAT` | Taken: the partial refund is corrected for its amount |
 | `correction_ignores_price_mode` | off | Whether a correction honours `vat_price_mode` (A.18) | It does | Its prices count without VAT: the total differs and the package raises `CORRECTION_TOTAL_MISMATCH` and pays nothing back |
 | `fire_returns_document` | off | What `fire.json` answers (A.22) | 204 without a body | 200 with the document. The package reads the document back either way |
+| `message_sets_sent_at` | off | Whether emailing a document (`invoices/{id}/message.json`) sets its `sent_at` | It does not: after a lost answer nothing proves the email, so the package raises `EMAIL_UNCONFIRMED` | It does: a lost answer is settled by `sent_at` |
 
 ## Assumptions without a switch
 
@@ -87,6 +88,20 @@ Set them with `FakeFakturoid::switch($name, $on)` or `POST /__fake/switches {"na
 | `mark_document_as_paid` | Never sent: Fakturoid is assumed to mark the invoice paid when the payments cover it | A.20 implies it |
 | PDF as issued | The job `fakturoid.pdf` is queued before the order points to the document; the PDF is then fetched once, right after the invoice is created and before any payment is posted; after a 204 or an error, for a document recorded earlier, or on a redelivery that finds no file, only by the job, which may run after a payment and then keeps whatever Fakturoid serves as the original | Whether a payment changes the PDF is not documented (switch `pdf_marks_paid`) |
 | `exchange_rate` in the answer | Recorded in K44 as printed, source `fakturoid_invoice`, dated by `taxable_fulfillment_due` (else `issued_on`) | A fixed rate has no date of its own; K44 requires one |
+
+## Emailing documents (FKMAIL)
+
+`POST invoices/{id}/message.json`, checked 2026-12-27 at <https://www.fakturoid.cz/api/v3/invoice-messages>: 204 on success.
+Fields: `subject`, `email`, `email_copy`, `message`, `deliver_now` (default false, matters only with a delivery window) and
+`replace_with_defaults` (default true; when false, `email`, `subject` and `message` are required). The package sends only
+`replace_with_defaults: true`, so the account's texts, recipient and delivery window apply.
+
+| Topic | What the package does | Why |
+|---|---|---|
+| 403 `upgrade_required`, `email_delivery_disabled`, `quota_exhausted` | `EMAIL_PLAN_REQUIRED` and `EMAIL_DELIVERY_DISABLED` are final; the daily quota is tried again the next day | The values are documented; that they come with 403 is not verified (with another status they are `EMAIL_REFUSED`, and nothing is sent again); the size of the daily quota and the hour it resets are not (midnight in `fakturoid.timezone` is assumed) |
+| `sent_at` | Read before a send (set: skipped) and as the only proof after a lost answer | Described as "Date and time of sending the document via email"; whether this endpoint sets it, or the status `sent`, is unverified |
+| Contact without an address | The contact is read first and the email refused as `EMAIL_NO_ADDRESS` | How Fakturoid answers is not documented; the fake answers 422 `email` |
+| Plan without messages | Not asked when the plan is known to be Zdarma | Messages are for paid plans |
 
 ## Assumptions of inbound sync (FK06)
 

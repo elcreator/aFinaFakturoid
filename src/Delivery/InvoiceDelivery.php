@@ -13,6 +13,7 @@ use Elcreator\aFina\Delivery\DeliveryQueries;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Events\Timestamp;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Advances\FinalInvoices;
 use Elcreator\aFinaFakturoid\Exceptions\NotOurOrder;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
@@ -74,7 +75,14 @@ final class InvoiceDelivery
         private readonly ?CancellationWaits $waits = null,
         private readonly ?CancellationOrigins $origins = null,
         private readonly OrderClaims $claims = new OrderClaims(),
+        private readonly ?EmailPolicy $emails = null,
     ) {
+    }
+
+    /** Nothing issued for an event of the shop's history is emailed. */
+    private function withEmailPolicy(IntegrationEvent $event, \Closure $handle): DeliveryOutcome
+    {
+        return $this->emails === null ? $handle() : $this->emails->during($event, $handle);
     }
 
     /**
@@ -83,6 +91,11 @@ final class InvoiceDelivery
      * KR-17) is corrected the same way.
      */
     public function refund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
+    {
+        return $this->withEmailPolicy($event, fn (): DeliveryOutcome => $this->onRefund($connectionId, $event));
+    }
+
+    private function onRefund(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
@@ -116,6 +129,11 @@ final class InvoiceDelivery
 
     /** `payments.v1`: a capture issues the invoice (`on_payment`) and is posted as a payment on it. */
     public function payment(string $connectionId, IntegrationEvent $event): DeliveryOutcome
+    {
+        return $this->withEmailPolicy($event, fn (): DeliveryOutcome => $this->onPayment($connectionId, $event));
+    }
+
+    private function onPayment(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
@@ -218,6 +236,11 @@ final class InvoiceDelivery
      * reaching one of `invoice.supply_statuses` issues its invoice.
      */
     public function order(string $connectionId, IntegrationEvent $event): DeliveryOutcome
+    {
+        return $this->withEmailPolicy($event, fn (): DeliveryOutcome => $this->onOrder($connectionId, $event));
+    }
+
+    private function onOrder(string $connectionId, IntegrationEvent $event): DeliveryOutcome
     {
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);

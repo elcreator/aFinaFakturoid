@@ -5,12 +5,17 @@ All notable changes to this package are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Fakturoid can email new documents to the buyer (FKMAIL): `invoice.email`, `proforma.email` and `refunds.email`, per connection and off by default, on a paid plan. Each document is emailed once, never one issued before the setting was on or for the shop's history. A lost answer is never repeated: without proof in Fakturoid it is the review `EMAIL_UNCONFIRMED`. A refusal ends the job `fakturoid.email` with a named code, and never touches the invoice or its payment. On the plan Zdarma the connection check says that emails need a paid plan (`no_messages`). Upgrade: a site with its own minimisation policy for the package's consumers adds `/backfill` to it
+
 ### Fixed
 
 - An identified person (Slovakia § 7a, Czechia § 6g to 6i) can invoice a business in another country with reverse charge when `fakturoid.tax_scenario` maps it; the order was refused with `TAX_SCENARIO_UNSUPPORTED`. Nothing changes without the mapping
 
 ### Changed
 
+- The tool `fakturoid.proforma.issue` no longer says that the buyer receives the proforma: Fakturoid emails it only with `proforma.email` on
 - The VAT setting of a connection has the choice `identified` next to `yes` and `no`. `auto` recognised an identified person already
 - A connection whose only limits are no webhooks and no bank pairing (the free plan Zdarma, for example) is `active` and says what happens instead; it was `degraded`. The codes stay in the check details. A connected shop shows it after the next check
 - The webhook token is no longer a field of the connection: `fakturoid:webhooks:install` makes it and `fakturoid:webhooks:rotate` replaces it. A stored token stays in use. Remove `webhook_token` from `credentials_env` of connections declared in config

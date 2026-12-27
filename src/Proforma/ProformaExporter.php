@@ -512,7 +512,9 @@ final class ProformaExporter
         $diff = $this->differences($connection, $order, $client, $intent, $state, $build);
 
         if ($intent->status === IssueIntents::ISSUED && $intent->documentId !== null) {
-            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency);
+            // An order that changed, stopped or is not Fakturoid's any more is not asked to pay by email.
+            $emailDue = $diff['fields'] === [] && !$gone && !$lookupOnly && $this->issuer->emailDue($connection, $client, $intent);
+            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency, false, $emailDue);
 
             return $this->settle($connection, $order, $client, $proforma, $intent, $diff, $gone);
         }

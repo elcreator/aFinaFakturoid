@@ -72,6 +72,8 @@ use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Console\RefundCommand;
 use Elcreator\aFinaFakturoid\Console\ReviewsCommand;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFinaFakturoid\Documents\EmailJob;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Export\OrderPayments;
@@ -212,7 +214,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         });
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
-            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class,
+            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, EmailJob::TYPE => EmailJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class,
                 TaxDocumentJob::TYPE => TaxDocumentJob::class, FinalInvoiceJob::TYPE => FinalInvoiceJob::class] as $type => $handler) {
                 if (!$jobs->has($type)) {
                     $jobs->register($type, $handler);
@@ -288,6 +290,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(FinalInvoices::class),
             new OutcomeMapper(),
             $app->make(ReviewQueue::class),
+            $app->make(EmailPolicy::class),
         ));
         $this->app->singleton(TaxDocumentJob::class, static fn ($app) => new TaxDocumentJob(
             $app->make(ConnectionRepository::class),
@@ -374,7 +377,18 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->app->singleton(OrderReferences::class, static fn ($app) => new OrderReferences($app->make(ExternalReferenceRepository::class)));
         $this->app->singleton(PaymentIntents::class, static fn () => new PaymentIntents());
         $this->app->singleton(IssueIntents::class, static fn () => new IssueIntents());
-        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(IssueIntents::class)));
+        $this->app->singleton(InvoiceIssuer::class, static fn ($app) => new InvoiceIssuer($app->make(OperationRunner::class), $app->make(Settings::class), $app->make(Clock::class), $app->make(IssueIntents::class),
+            $app->make(EmailPolicy::class)));
+        $this->app->singleton(EmailPolicy::class, static fn ($app) => new EmailPolicy($app->make(Settings::class), $app->make(Clock::class)));
+        $this->app->singleton(EmailJob::class, static fn ($app) => new EmailJob(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(OperationRunner::class),
+            $app->make(EmailPolicy::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
         $this->app->singleton(PaymentPoster::class, static fn ($app) => new PaymentPoster(
             $app->make(OperationRunner::class),
             $app->make(PaymentIntents::class),
@@ -478,6 +492,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(CancellationWaits::class),
             $app->make(CancellationOrigins::class),
             $app->make(OrderClaims::class),
+            $app->make(EmailPolicy::class),
         ));
         // Refunds and cancellations (FK09, spec §13).
         $this->app->singleton(Corrections::class, static fn ($app) => new Corrections(
