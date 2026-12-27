@@ -267,7 +267,7 @@ it('waits for an outage and a connection to fix, and sends once afterwards', fun
     $paused = ($this->run)();
     $this->s['repo']->transitionStatus($this->s['connection']->id(), 'active', 'test', ['paused']);
 
-    expect($outage->kind)->toBe(JobOutcome::RETRY)->and($unsent->kind)->toBe(JobOutcome::RETRY)->and($paused->kind)->toBe(JobOutcome::DEFERRED)
+    expect($outage->kind)->toBe(JobOutcome::DEFERRED)->and($unsent->kind)->toBe(JobOutcome::DEFERRED)->and($paused->kind)->toBe(JobOutcome::DEFERRED)
         ->and(($this->run)())->toEqual(JobOutcome::succeeded(['emailed' => $id]))
         ->and(($this->sent)())->toBe([$id]);
 });
@@ -342,6 +342,29 @@ it('runs from aFina\'s job worker five minutes after the issue', function () {
     fakturoidWork($this->s);
 
     expect($early)->toBe([])->and(($this->sent)())->toBe([$id])->and((($this->rows)())[0]->status)->toBe('succeeded');
+});
+
+it('keeps the worker away until the next day, without spending an attempt', function () {
+    ($this->boot)($this->manual);
+    ($this->issue)();
+    $this->fake->inject(Fault::forbidden('quota_exhausted'), 'POST', '**/message.json');
+    fakturoidTravel($this->fake, EmailJob::DELAY_SECONDS + 1);
+    fakturoidWork($this->s);
+    $row = ($this->rows)()[0];
+
+    expect((int) $row->attempts)->toBe(0)
+        ->and(\Carbon\Carbon::parse($row->available_at)->getTimestamp() - $this->s['clock']->now()->getTimestamp())->toBeGreaterThan(12 * 3600)
+        ->and(($this->sent)())->toBe([]);
+});
+
+it('queues no email for a document only looked up from its intent', function () {
+    ($this->boot)($this->manual);
+    ($this->issue)();
+    $order = fakturoidOrder(['total' => 12100]);
+    $intent = $this->s['issueIntents']->find($this->s['connection']->id(), \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer::invoiceKey($this->s['connection'], $order));
+
+    expect($this->s['orderRefs']->invoice($this->s['connection'], $order)->emailDue)->toBeTrue()
+        ->and($this->s['issuer']->find($this->s['connection'], $order, $this->s['client'], $intent)->emailDue)->toBeFalse();
 });
 
 it('tells an agent that the buyer gets a proforma only with its setting on', function () {

@@ -550,6 +550,19 @@ it('issues the final invoice on supply once every payment has its tax document, 
         ->and(count($this->fake->calls('POST', 'accounts/*/invoices.json')))->toBe(2);
 });
 
+it('queues the email of a final invoice under invoice.email, and none for its tax document', function () {
+    ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4], 'email' => true]]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    fakturoidWork($this->s);
+    ($this->order)(['status' => 4]);
+    $final = $this->s['delivery']->order($this->s['connection']->id(), fakturoidOrderUpdated())->receipt['final']['final_invoice_id'];
+    $emails = DB::table('afina_jobs')->where('job_type', \Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE)->pluck('payload')->all();
+
+    expect($emails)->toHaveCount(1)->and(json_decode($emails[0], true)['invoice_id'])->toBe($final);
+});
+
 it('parks the supply on the order, issuing nothing, while a payment has no tax document', function () {
     ($this->setUp)(['invoice' => ['taxable_date' => 'issue_date', 'supply_statuses' => [4]], 'advance' => ['scenario' => 'tax_document']]);
     $this->fake->switch('pairing_partial_amounts');

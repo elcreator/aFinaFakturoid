@@ -98,7 +98,7 @@ Fields: `subject`, `email`, `email_copy`, `message`, `deliver_now` (default fals
 
 | Topic | What the package does | Why |
 |---|---|---|
-| 403 `upgrade_required`, `email_delivery_disabled`, `quota_exhausted` | `EMAIL_PLAN_REQUIRED` and `EMAIL_DELIVERY_DISABLED` are final; the daily quota is tried again the next day | The values are documented; the size of the daily quota and the hour it resets are not (midnight in `fakturoid.timezone` is assumed) |
+| 403 `upgrade_required`, `email_delivery_disabled`, `quota_exhausted` | `EMAIL_PLAN_REQUIRED` and `EMAIL_DELIVERY_DISABLED` are final; the daily quota is tried again the next day | The values are documented; that they come with 403 is not verified (with another status they are `EMAIL_REFUSED`, and nothing is sent again); the size of the daily quota and the hour it resets are not (midnight in `fakturoid.timezone` is assumed) |
 | `sent_at` | Read before a send (set: skipped) and as the only proof after a lost answer | Described as "Date and time of sending the document via email"; whether this endpoint sets it, or the status `sent`, is unverified |
 | Contact without an address | The contact is read first and the email refused as `EMAIL_NO_ADDRESS` | How Fakturoid answers is not documented; the fake answers 422 `email` |
 | Plan without messages | Not asked when the plan is known to be Zdarma | Messages are for paid plans |

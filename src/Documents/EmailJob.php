@@ -67,6 +67,8 @@ final class EmailJob implements JobHandlerInterface
     public const UNPAID_RECHECK_SECONDS = 900;
     public const UNPAID_WAIT_SECONDS = 3600;
 
+    public const OUTAGE_RECHECK_SECONDS = 1800;
+
     public const PLAN_REQUIRED = 'EMAIL_PLAN_REQUIRED';
     public const DELIVERY_DISABLED = 'EMAIL_DELIVERY_DISABLED';
     public const QUOTA_EXHAUSTED = 'EMAIL_QUOTA_EXHAUSTED';
@@ -230,7 +232,7 @@ final class EmailJob implements JobHandlerInterface
                 $e instanceof AuthFailed, $e instanceof AccountBlocked, $e instanceof ConnectionInactive, $e instanceof NotConnected
                     => self::later($stop, JobOutcome::deferred($e->errorCode . ': the email waits for the connection.', 3600)),
                 // An InDoubt here is a read's: nothing was sent.
-                $e instanceof Transient, $e instanceof InDoubt => self::later($stop, JobOutcome::retry($e->getMessage())),
+                $e instanceof Transient, $e instanceof InDoubt => self::later($stop, JobOutcome::deferred($e->getMessage(), self::OUTAGE_RECHECK_SECONDS)),
                 $e instanceof PolicyRefused && $e->policy === 'upgrade_required' => self::rejected(self::PLAN_REQUIRED, 'The Fakturoid plan of the account sends no emails (HTTP 403).'),
                 $e instanceof PolicyRefused && $e->policy === 'email_delivery_disabled' => self::rejected(self::DELIVERY_DISABLED, 'Sending emails is disabled for the Fakturoid account (HTTP 403).'),
                 default => self::rejected(self::REFUSED, "Fakturoid refused to email the document ({$e->errorCode}" . ($e->httpStatus === null ? '' : ", HTTP {$e->httpStatus}") . ').'),

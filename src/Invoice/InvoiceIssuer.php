@@ -208,11 +208,14 @@ final class InvoiceIssuer
         $absent = false;
 
         try {
-            return $this->create($connection, $order, [], $client, $intent, [], static function () use (&$absent): void {
+            $found = $this->create($connection, $order, [], $client, $intent, [], static function () use (&$absent): void {
                 $absent = true;
 
                 throw new Transient(Transient::UNKNOWN, 'The document is only looked up, not created.', null, false);
             });
+
+            // Looked up for an order that is cancelled, gone or another service's: never emailed.
+            return IssuedInvoice::fromArray(['email_due' => false] + $found->toArray());
         } catch (FakturoidException $e) {
             if (!$absent) {
                 throw $e;
