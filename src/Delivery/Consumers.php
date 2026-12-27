@@ -28,10 +28,12 @@ final class Consumers
         // Whole, so an empty list (a payment of no order) stays in the view; its members name no person.
         '/allocations', '/amount_minor', '/currency',
         '/ledger_kind', '/method_code', '/provider', '/provider_ref', '/fact_id', '/captured_at', '/payment_id', '/environment',
+        // Marks the shop's history: what is issued for it is not emailed (EmailPolicy).
+        '/backfill',
     ];
     /** `payments.v1` plus what a refund adds (spec §26.2); `reason` is free text and stays out. */
     public const REFUNDS_ALLOW = [...self::PAYMENTS_ALLOW, '/refund_of', '/lines', '/refunded_at', '/refund_id'];
-    public const ORDERS_ALLOW = ['/status', '/payment_status', '/environment', '/deleted'];
+    public const ORDERS_ALLOW = ['/status', '/payment_status', '/environment', '/deleted', '/backfill'];
 
     /** @param \Closure(): InvoiceDelivery $delivery */
     public function __construct(private readonly Settings $settings, private readonly \Closure $delivery)

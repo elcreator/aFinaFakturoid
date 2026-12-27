@@ -34,6 +34,7 @@ use Illuminate\Support\Facades\DB;
 use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
+use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Support\Clock;
@@ -58,6 +59,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   a document without its PDF always has a job that fetches it or raises the review PDF_NOT_READY on its last
  *   attempt, and a woken payment finds the invoice as issued. Its role comes from LegalOriginal. A redelivery that
  *   finds no file queues the job again.
+ * - A document issued with its email setting on (IssuedInvoice::$emailDue) queues the job `fakturoid.email` in the same
+ *   transaction, only when it is recorded for the first time.
  */
 final class DocumentRecorder
 {
@@ -189,6 +192,10 @@ final class DocumentRecorder
 
             $this->references->attachDocument($connection, $order, $reference, $invoice, $document->id);
 
+            if ($invoice->emailDue && !$invoice->adopted) {
+                $this->enqueueEmail($connection, $order, $invoice, $reference);
+            }
+
             return ['document_id' => $document->id, 'pdf' => $pdf instanceof Pdf ? 'stored' : 'pending'];
         });
     }
@@ -251,6 +258,20 @@ final class DocumentRecorder
             Carbon::instance($this->clock->now())->addSeconds(self::JOB_DELAY_SECONDS)->toIso8601String(),
             new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, 3600),
         ));
+    }
+
+    private function enqueueEmail(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference): void
+    {
+        $now = $this->clock->now();
+        $created = $invoice->createdAt === null ? false : strtotime($invoice->createdAt);
+        $type = match ($reference) {
+            OrderReferences::ROLE_PROFORMA => InvoiceIssuer::PROFORMA,
+            OrderReferences::ROLE_INVOICE => InvoiceIssuer::INVOICE,
+            default => InvoiceIssuer::CORRECTION,
+        };
+
+        $this->jobs->enqueue(EmailJob::request($connection, $invoice->id, $invoice->number, $type, self::subjectKey($order, 'email:' . $invoice->id),
+            $created === false ? $now : (new \DateTimeImmutable())->setTimestamp($created), $now));
     }
 
     /** Stores the bytes and attaches them; a document that holds another original raises a review instead. */

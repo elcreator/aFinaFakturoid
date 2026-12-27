@@ -605,7 +605,8 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
             || (new \Elcreator\aFina\Finance\External\ExternalOrigins())->mayExport($connectionId, $paymentId),
         $s['exportOriginsService']);
     $s['issueIntents'] = new \Elcreator\aFinaFakturoid\Invoice\IssueIntents();
-    $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents']);
+    $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents'],
+        $s['emails'] = new \Elcreator\aFinaFakturoid\Documents\EmailPolicy($s['settings'], $s['clock']));
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
@@ -663,9 +664,11 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['invoiceActions'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['exporter'], $s['reviews'], $s['clock'], null, $s['claims']);
     $s['proformaActions'] = new \Elcreator\aFinaFakturoid\Proforma\ProformaActions($s['reader'], $s['router'], $s['repo'], $s['clients'], $s['proformas'], $s['reviews'], $s['issueIntents'], null, $s['claims']);
     $s['delivery'] = new \Elcreator\aFinaFakturoid\Delivery\InvoiceDelivery($s['repo'], $s['clients'], $s['reader'], $s['exporter'],
-        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], claims: $s['claims']);
+        new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], claims: $s['claims'], emails: $s['emails']);
     $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB, $s['pdfJob']);
+    $s['emailJob'] = new \Elcreator\aFinaFakturoid\Documents\EmailJob($s['repo'], $s['clients'], $s['runner'], $s['emails'], $s['reviews'], $s['settings'], $s['clock']);
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE, $s['emailJob']);
 
     return $s;
 }
@@ -821,7 +824,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         $waits = new \Elcreator\aFinaFakturoid\Refunds\CancellationWaits($s['settings']),
         new \Elcreator\aFinaFakturoid\Refunds\CancellationOrigins($s['reader'], $waits, new \Elcreator\aFina\Checkpoints\CheckpointRepository(),
             new \Elcreator\aFina\Delivery\DeliveryQueries(), interface_exists(\Elcreator\aFina\Commerce\OrderStatusHistoryInterface::class) ? new \Elcreator\aFina\Commerce\JournalOrderStatusHistory() : null),
-        $s['claims']);
+        $s['claims'], $s['emails']);
     $s['inboundJob'] = new \Elcreator\aFinaFakturoid\Inbound\InboundJob($s['repo'], $s['clients'], $s['targets'], $s['sync'], $s['captures'],
         new \Elcreator\aFinaFakturoid\Inbound\InvoiceLocker($s['runner'], $s['settings']));
     $s['taxdocJob'] = new \Elcreator\aFinaFakturoid\Advances\TaxDocumentJob($s['repo'], $s['clients'], $s['targets'], $s['advances'], $s['runner'], $s['proformas'], $s['reviews'],
@@ -886,4 +889,39 @@ function fakturoidOrder1001Updated(string $at = '2026-12-08T11:00:00.000Z'): \El
 {
     return new \Elcreator\aFina\Events\IntegrationEvent(\Illuminate\Support\Str::uuid()->toString(), 'OrderUpdated', 1, FAKTUROID_TEST_SOURCE, 'order', '1001', null,
         $at, $at, \Illuminate\Support\Str::uuid()->toString(), null, ['environment' => 'live']);
+}
+
+/** A job runtime at attempt `$attempt`. */
+function fakturoidRuntime(int $attempt): \Elcreator\aFina\Jobs\JobRuntime
+{
+    return new class ($attempt) implements \Elcreator\aFina\Jobs\JobRuntime {
+        public function __construct(private readonly int $attempt)
+        {
+        }
+
+        public function jobId(): \Elcreator\aFina\Jobs\JobId
+        {
+            return new \Elcreator\aFina\Jobs\JobId(1);
+        }
+
+        public function attempt(): int
+        {
+            return $this->attempt;
+        }
+
+        public function cancellationRequested(): bool
+        {
+            return false;
+        }
+
+        public function heartbeat(): bool
+        {
+            return true;
+        }
+
+        public function progress(string $message, ?int $percent = null): bool
+        {
+            return true;
+        }
+    };
 }

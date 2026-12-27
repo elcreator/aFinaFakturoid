@@ -3,51 +3,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aFina\Documents\DocumentFile;
-use Elcreator\aFina\Jobs\JobId;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
-use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
 use Elcreator\aFinaFakturoid\Documents\LegalOriginal;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
-
-/** A job runtime at attempt `$attempt`. */
-function fakturoidRuntime(int $attempt): JobRuntime
-{
-    return new class ($attempt) implements JobRuntime {
-        public function __construct(private readonly int $attempt)
-        {
-        }
-
-        public function jobId(): JobId
-        {
-            return new JobId(1);
-        }
-
-        public function attempt(): int
-        {
-            return $this->attempt;
-        }
-
-        public function cancellationRequested(): bool
-        {
-            return false;
-        }
-
-        public function heartbeat(): bool
-        {
-            return true;
-        }
-
-        public function progress(string $message, ?int $percent = null): bool
-        {
-            return true;
-        }
-    };
-}
 
 beforeEach(function () {
     fakturoidBoot();

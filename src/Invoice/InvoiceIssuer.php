@@ -14,6 +14,7 @@ use Elcreator\aFina\Operations\OperationRunner;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Operations\Recovery;
 use Elcreator\aFina\Operations\RecoveryStrategy;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\InDoubt;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
@@ -35,7 +36,9 @@ use Illuminate\Database\ConnectionInterface;
  *   older than the HTTP timeout plus `operations.absent_margin_seconds` (a send may still land), then is the same
  *   lookup: one invoice adopts it, several are IN_DOUBT_AMBIGUOUS, none is absent;
  * - a definite refusal (422, 403) leaves the operation pending, so the same key creates the invoice once the cause is
- *   fixed, and is thrown as it is.
+ *   fixed, and is thrown as it is;
+ * - whether Fakturoid is to email the document (EmailPolicy) is decided right before the create and kept with its
+ *   result; an adopted document is never emailed, one found after a lost answer included.
  *
  * The operation's body is the custom_id (and the type of a proforma): the payload changes between attempts (the
  * date of issue). The custom_id is the intent's (IssueIntents), fixed by the first attempt.
@@ -60,6 +63,7 @@ final class InvoiceIssuer
         private readonly Settings $settings,
         private readonly Clock $clock,
         ?IssueIntents $intents = null,
+        private readonly ?EmailPolicy $emails = null,
     ) {
         $this->intents = $intents ?? new IssueIntents();
     }
@@ -114,7 +118,7 @@ final class InvoiceIssuer
         $refused = null;
         $result = $this->runner->run(
             $request,
-            function () use ($client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused): array {
+            function () use ($connection, $client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused): array {
                 try {
                     $found = $this->lookup($client, $customId, $type);
                 } catch (FakturoidException $e) {
@@ -146,8 +150,10 @@ final class InvoiceIssuer
                     throw new OperationNotSentException($e->getMessage());
                 }
 
+                $emailDue = $this->emails?->due($connection, $type) ?? false;
+
                 try {
-                    return IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency)->toArray();
+                    return IssuedInvoice::fromApi($client->post('invoices.json', $payload)->data, $order->currency, false, $emailDue)->toArray();
                 } catch (InDoubt $e) {
                     throw $e;
                 } catch (Transient $e) {

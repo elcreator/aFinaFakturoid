@@ -18,7 +18,8 @@ namespace Elcreator\aFinaFakturoid\Testing;
  * - `pdf_not_ready`: 204 from `download.pdf` while the PDF "renders";
  * - `duplicate_custom_id`: the create is applied twice, as if a second process had raced it, so a lookup by
  *   custom_id finds two records;
- * - `refused`: 422 with `errors: {<field>: [<message>]}`, nothing applied (e.g. "Tax document cannot be created").
+ * - `refused`: 422 with `errors: {<field>: [<message>]}`, nothing applied (e.g. "Tax document cannot be created");
+ * - `forbidden`: 403 with `error: <code>`, nothing applied (e.g. `quota_exhausted` of the emails).
  */
 final class Fault
 {
@@ -32,6 +33,7 @@ final class Fault
     public const PDF_NOT_READY = 'pdf_not_ready';
     public const DUPLICATE_CUSTOM_ID = 'duplicate_custom_id';
     public const REFUSED = 'refused';
+    public const FORBIDDEN = 'forbidden';
 
     /** Kinds that let the request through to the handler. */
     public const APPLYING = [self::TIMEOUT_AFTER_WRITE, self::DUPLICATE_CUSTOM_ID];
@@ -102,6 +104,11 @@ final class Fault
         return new self(self::REFUSED, 422, 0, 0.0, $field, $message);
     }
 
+    public static function forbidden(string $error): self
+    {
+        return new self(self::FORBIDDEN, 403, message: $error);
+    }
+
     public function appliesRequest(): bool
     {
         return in_array($this->kind, self::APPLYING, true);
@@ -115,7 +122,8 @@ final class Fault
     public function toArray(): array
     {
         return ['kind' => $this->kind, 'status' => $this->status, 'reset' => $this->reset, 'delay' => $this->delaySeconds]
-            + ($this->kind === self::REFUSED ? ['field' => $this->field, 'message' => $this->message] : []);
+            + ($this->kind === self::REFUSED ? ['field' => $this->field, 'message' => $this->message] : [])
+            + ($this->kind === self::FORBIDDEN ? ['message' => $this->message] : []);
     }
 
     public static function fromArray(array $data): self
@@ -133,6 +141,7 @@ final class Fault
             self::PDF_NOT_READY => self::pdfNotReady(),
             self::DUPLICATE_CUSTOM_ID => self::duplicateCustomId(),
             self::REFUSED => self::refused((string) ($data['field'] ?? 'base'), (string) ($data['message'] ?? 'is invalid')),
+            self::FORBIDDEN => self::forbidden((string) ($data['message'] ?? 'forbidden')),
             default => throw new \InvalidArgumentException('Unknown fault kind.'),
         };
     }

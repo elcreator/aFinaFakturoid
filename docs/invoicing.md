@@ -129,6 +129,42 @@ only by its members, and a view without `allocations`, or with an allocation mis
   delivery with a remedy. When Fakturoid's total differs from the order's (its VAT rounding), the delivery's receipt
   shows `drift_minor`; the issued invoice is never changed.
 
+## Emailing documents
+
+By default the package emails nothing: the shop sends its own messages, or a person sends the document from Fakturoid.
+Three settings, each per connection and off by default, let Fakturoid email a document as soon as it is issued:
+`invoice.email` (invoices and final invoices), `proforma.email` and `refunds.email` (every correction, also a cancelled
+order's). A tax document for a received payment is not emailed. Emails need a paid Fakturoid plan; the subject and text
+are the ones set in the Fakturoid account, and the recipient is the email address of the document's contact there.
+
+- **Only new documents.** The setting is read when the document is created. Not emailed: a document issued before the
+  setting was on, one found in Fakturoid instead of created (after a lost answer too), one Fakturoid issues itself (the
+  final document of a paid proforma), and the shop's history, which is an event marked `backfill` or one that happened
+  more than 7 days before it is handled. A site with its own minimisation policy for the package's consumers must allow
+  `/backfill`, or the package cannot see that mark.
+- **Once.** The job `fakturoid.email` starts five minutes after the document is recorded. With `invoice.trigger`
+  `on_payment` it waits up to an hour for the invoice to be paid in Fakturoid, so the buyer is not asked for money
+  already paid; after that the invoice is emailed as it is. It reads the document first and skips a cancelled one, one
+  with `sent_at` set (somebody emailed it) and a paid proforma. Switching the setting off stops emails still waiting.
+- **A lost answer is not repeated.** When Fakturoid's answer to the email does not arrive, the document is read again: with
+  `sent_at` set the email counts as sent, otherwise the review `EMAIL_UNCONFIRMED` asks a person to look in
+  Fakturoid. Closing the review sends nothing.
+- **Refusals are final.** The job ends with one of these codes and a remedy, and the document has to be sent by hand:
+
+| Code | Why |
+|---|---|
+| `EMAIL_PLAN_REQUIRED` | The plan sends no emails. The connection stays active; its check says so with `no_messages` |
+| `EMAIL_DELIVERY_DISABLED` | Fakturoid disabled emails for the account |
+| `EMAIL_NO_ADDRESS` | The contact has no email address |
+| `EMAIL_SHARED_CONTACT` | The document is issued to `subjects.catch_all_subject_id`, whose address is not the buyer's |
+| `EMAIL_QUOTA_EXHAUSTED` | The account's daily email quota was used up on every try. The job tries again shortly after midnight, for at most 3 days after the issue |
+| `EMAIL_TOO_LATE` | The connection or Fakturoid was not usable for 3 days after the issue |
+| `EMAIL_REFUSED` | Any other refusal, with its HTTP status |
+
+Neither the invoice nor its payment waits for the email or fails with it. The buyer's address is not written to jobs,
+operations, reviews or logs. `payments.thank_you_email` is a separate email of Fakturoid: with both on, a buyer gets both.
+Each email costs up to three requests of the monthly quota, and one more for each time the job waits for the payment.
+
 ## Proformas
 
 A proforma (Fakturoid's payment request, `document_type=proforma`) asks the buyer to pay by bank transfer before

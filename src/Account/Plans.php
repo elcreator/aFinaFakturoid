@@ -32,15 +32,15 @@ final class Plans
     ];
 
     /**
-     * Features by plan (A.24, A.33): webhooks and Peppol on paid plans, bank pairing from Na každý den, inventory on
+     * Features by plan (A.24, A.33): webhooks, Peppol and emailed documents (`messages`) on paid plans, bank pairing from Na každý den, inventory on
      * Na maximum. What a developer test account offers is not documented; it is assumed to have everything.
      */
     public const FEATURES = [
-        self::ZDARMA => ['webhooks' => false, 'pairing' => false, 'inventory' => false, 'peppol' => false],
-        self::NA_LEHKO => ['webhooks' => true, 'pairing' => false, 'inventory' => false, 'peppol' => true],
-        self::NA_KAZDY_DEN => ['webhooks' => true, 'pairing' => true, 'inventory' => false, 'peppol' => true],
-        self::NA_MAXIMUM => ['webhooks' => true, 'pairing' => true, 'inventory' => true, 'peppol' => true],
-        self::TEST => ['webhooks' => true, 'pairing' => true, 'inventory' => true, 'peppol' => true],
+        self::ZDARMA => ['webhooks' => false, 'pairing' => false, 'inventory' => false, 'peppol' => false, 'messages' => false],
+        self::NA_LEHKO => ['webhooks' => true, 'pairing' => false, 'inventory' => false, 'peppol' => true, 'messages' => true],
+        self::NA_KAZDY_DEN => ['webhooks' => true, 'pairing' => true, 'inventory' => false, 'peppol' => true, 'messages' => true],
+        self::NA_MAXIMUM => ['webhooks' => true, 'pairing' => true, 'inventory' => true, 'peppol' => true, 'messages' => true],
+        self::TEST => ['webhooks' => true, 'pairing' => true, 'inventory' => true, 'peppol' => true, 'messages' => true],
     ];
 
     private const ALIASES = [
@@ -98,9 +98,9 @@ final class Plans
         return self::normalize($account['plan'] ?? null) ?? self::fromLimit($account['api_calls_limit'] ?? null);
     }
 
-    /** @return array{webhooks: ?bool, pairing: ?bool, inventory: ?bool, peppol: ?bool} null where the plan is unknown */
+    /** @return array{webhooks: ?bool, pairing: ?bool, inventory: ?bool, peppol: ?bool, messages: ?bool} null where the plan is unknown */
     public static function features(?string $plan): array
     {
-        return self::FEATURES[$plan] ?? ['webhooks' => null, 'pairing' => null, 'inventory' => null, 'peppol' => null];
+        return self::FEATURES[$plan] ?? ['webhooks' => null, 'pairing' => null, 'inventory' => null, 'peppol' => null, 'messages' => null];
     }
 }

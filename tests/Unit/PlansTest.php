@@ -34,11 +34,11 @@ it('prefers the plan setting, then the account plan, then its limit', function (
 
 it('knows the §19.2 limits and the A.24 features, and nothing for an unknown plan', function () {
     expect(Plans::LIMITS)->toBe(['zdarma' => 1500, 'na_lehko' => 1500, 'na_kazdy_den' => 3000, 'na_maximum' => 20000, 'test' => 10000])
-        ->and(Plans::features('zdarma'))->toBe(['webhooks' => false, 'pairing' => false, 'inventory' => false, 'peppol' => false])
-        ->and(Plans::features('na_lehko'))->toBe(['webhooks' => true, 'pairing' => false, 'inventory' => false, 'peppol' => true])
+        ->and(Plans::features('zdarma'))->toBe(['webhooks' => false, 'pairing' => false, 'inventory' => false, 'peppol' => false, 'messages' => false])
+        ->and(Plans::features('na_lehko'))->toBe(['webhooks' => true, 'pairing' => false, 'inventory' => false, 'peppol' => true, 'messages' => true])
         ->and(Plans::features('na_kazdy_den')['pairing'])->toBeTrue()
         ->and(Plans::features('na_maximum')['inventory'])->toBeTrue()
-        ->and(Plans::features(null))->toBe(['webhooks' => null, 'pairing' => null, 'inventory' => null, 'peppol' => null]);
+        ->and(Plans::features(null))->toBe(['webhooks' => null, 'pairing' => null, 'inventory' => null, 'peppol' => null, 'messages' => null]);
 });
 
 it('merges the overrides of a connection over the package settings and falls back on a bad time zone', function () {

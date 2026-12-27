@@ -88,7 +88,7 @@ final class Operations
     /** @param array<string, mixed> $a */
     public function invoiceIssue(array $a): array
     {
-        [$order, $reason] = $this->issueArguments($a, 'This issues a Fakturoid invoice, a tax document that is never deleted.');
+        [$order, $reason] = $this->issueArguments($a, 'This issues a Fakturoid invoice, a tax document that is never deleted. With invoice.email on, Fakturoid emails it to the buyer.');
 
         return $this->issued(fn () => $this->app->make(InvoiceActions::class)->issue($order, $reason, $this->access->actorId()), $order);
     }
@@ -96,7 +96,7 @@ final class Operations
     /** @param array<string, mixed> $a */
     public function proformaIssue(array $a): array
     {
-        [$order, $reason] = $this->issueArguments($a, 'This issues a Fakturoid proforma, a payment request the buyer receives.');
+        [$order, $reason] = $this->issueArguments($a, 'This issues a Fakturoid proforma, a payment request. The buyer gets it from Fakturoid only with proforma.email on; else it is yours to send.');
 
         return $this->issued(fn () => $this->app->make(ProformaActions::class)->issue($order, $reason, $this->access->actorId()), $order);
     }
