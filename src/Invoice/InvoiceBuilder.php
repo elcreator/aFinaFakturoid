@@ -211,7 +211,8 @@ final class InvoiceBuilder
             null => $gross ?? (MappingDomains::rate($totals->shippingTaxRate) === '0' ? $net
                 : throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The account charges no VAT, so the invoice needs the shipping cost the buyer paid, but the order stores it only without VAT.')),
             self::WITH_VAT => $gross ?? throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices with VAT, but the order stores the shipping cost only without VAT.'),
-            default => $net ?? throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices without VAT, but the order stores the shipping cost only with VAT.'),
+            default => $net ?? (MappingDomains::rate($totals->shippingTaxRate) === '0' ? $gross
+                : throw new OrderRefused(OrderRefused::PRICE_MISSING, 'The invoice has prices without VAT, but the order stores the shipping cost only with VAT.')),
         };
 
         $rate = $facts->vatPayer ? $this->tax->shippingRate($connection, $facts, $scenario, $totals, $order->source) : null;

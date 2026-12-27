@@ -198,6 +198,17 @@ it('builds an invoice that adds up to the order total and carries an explicit VA
         'lines' => [['Water filter', '1', '100.00', null]],
         'header' => ['transferred_tax_liability' => true, 'supply_code' => '3', 'client_vat_no' => 'CZ12345679'],
     ]],
+    'reverse charge of the Slovak identified person: shipping stored only with VAT, at 0 %' => [fn () => [
+        'slug' => FakeFakturoid::SK_ACCOUNT,
+        'order' => fakturoidOrder(['currency' => 'EUR', 'total' => 10500, 'customer' => fakturoidCustomer(['vatId' => 'CZ12345679']),
+            'billing' => fakturoidAddress(['country' => 'CZ']), 'shipping' => ['method' => 'Courier'], 'deliveryRequired' => true,
+            'totals' => new OrderTotals(shippingGross: new Elcreator\aFina\Events\Money(500, 'EUR'), shippingTaxRate: '0'),
+            'lines' => [fakturoidLine(['currency' => 'EUR', 'unit' => 10000, 'taxRate' => '0', 'pricesIncludeTax' => true])]]),
+        'mappings' => [['fakturoid.tax_scenario', 'country:CZ', ['oss' => 'disabled', 'transferred_tax_liability' => true]]],
+        'mode' => null,
+        'lines' => [['Water filter', '1', '100.00', null], ['Courier', '1', '5.00', null]],
+        'header' => ['transferred_tax_liability' => true],
+    ]],
     'rounding within the tolerance: a visible 0 % line' => [fn () => [
         'slug' => FakeFakturoid::ACCOUNT,
         'order' => fakturoidOrder(['total' => 12100, 'lines' => [fakturoidLine(['quantity' => '3', 'unit' => 3333])]]),
