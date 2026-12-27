@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aFina\Documents\BuyerLink;
+use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Security\Crypt;
@@ -58,7 +59,7 @@ it('gives aFina the link of an issued invoice and keeps the address nowhere else
     $receipt = ($this->issue)();
 
     expect(($this->link)($receipt['document_id']))->toBe(($this->linkOf)($receipt['invoice_id']))
-        ->and(($this->everywhere)())->not->toContain('/p/fake-token');
+        ->and(($this->everywhere)())->not->toContain('fake-token-');
 })->skip($old, 'This aFina keeps no links of documents.');
 
 it('replaces a link changed in Fakturoid and keeps it when the answer has none', function () {
@@ -96,7 +97,17 @@ it('issues once although aFina refuses the link, and logs no address', function 
         ->and($again['invoice_id'])->toBe($receipt['invoice_id'])
         ->and($this->fake->records('invoices'))->toHaveCount(1)
         ->and(($this->link)($receipt['document_id']))->toBeNull()
-        ->and(($this->everywhere)())->toContain('was not kept')->not->toContain('/p/fake-token');
+        ->and(($this->everywhere)())->toContain('was not kept')->not->toContain('fake-token-');
+
+    // The sync transaction goes on: the send is reported and the state saved.
+    $this->fake->merchant()->send($receipt['invoice_id']);
+    $job = $this->s['inboundQueue']->enqueue($this->connection, $receipt['invoice_id']);
+    fakturoidWork($this->s);
+    $result = (string) DB::table('afina_jobs')->where('id', $job->value)->value('result');
+
+    expect($this->s['states']->find($this->connection->id(), $receipt['invoice_id'])['sent_at'])->not->toBeNull()
+        ->and(json_decode($result, true)['k44'] ?? null)->toBe(['delivery:sent'])
+        ->and(($this->link)($receipt['document_id']))->toBeNull();
 })->skip($old, 'This aFina keeps no links of documents.');
 
 it('gives the links of the proforma, the documents of its payments and a correction', function () {
@@ -114,10 +125,12 @@ it('gives the links of the proforma, the documents of its payments and a correct
     foreach (DB::table('afina_documents')->get() as $row) {
         $kinds[] = $row->kind;
         expect(($this->link)($row->uuid))->toBe(($this->linkOf)((int) $row->external_id), $row->kind);
+        // aFina lists a document to the buyer only when it is linked to the order itself.
+        expect(($this->s['queries']->find($row->uuid))->links)->toContainEqual(DocumentLink::order('shop', $row->kind === LegalDocument::INVOICE || $row->kind === LegalDocument::CREDIT_NOTE ? '1001' : '1002'));
     }
 
     expect($kinds)->toContain(LegalDocument::ADVANCE_INVOICE, LegalDocument::TAX_INVOICE, LegalDocument::INVOICE, LegalDocument::CREDIT_NOTE)
-        ->and(($this->everywhere)())->not->toContain('/p/fake-token');
+        ->and(($this->everywhere)())->not->toContain('fake-token-');
 })->skip($old, 'This aFina keeps no links of documents.');
 
 it('keeps the address out of what is stored from an invoice', function () {
