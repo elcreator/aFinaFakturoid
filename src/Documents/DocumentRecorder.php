@@ -158,6 +158,7 @@ final class DocumentRecorder
         }
 
         $this->references->attachDocument($connection, $order, $reference, $invoice, $document->id);
+        BuyerLinks::keep($this->registry, $document->id, $invoice->publicUrl);
 
         return ['document_id' => $document->id, 'pdf' => $document->files !== [] ? 'held' : 'pending'];
     }
@@ -177,7 +178,7 @@ final class DocumentRecorder
             $pdf = null; // the job fetches it
         }
 
-        return DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference, $links, $final): array {
+        $recorded = DB::connection()->transaction(function () use ($connection, $order, $invoice, $role, $subjectKey, $pdf, $reference, $links, $final): array {
             try {
                 $document = $this->registry->record($this->change($connection, $order, $invoice, $reference, $links))->document;
             } catch (DocumentConflictException $e) {
@@ -198,6 +199,11 @@ final class DocumentRecorder
 
             return ['document_id' => $document->id, 'pdf' => $pdf instanceof Pdf ? 'stored' : 'pending'];
         });
+
+        // After the commit: a link aFina refuses must not take the record with it.
+        BuyerLinks::keep($this->registry, $recorded['document_id'], $invoice->publicUrl);
+
+        return $recorded;
     }
 
     /**
@@ -207,6 +213,10 @@ final class DocumentRecorder
     public function ensurePdf(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $documentId, string $reference = OrderReferences::ROLE_INVOICE, ?string $role = null): ?string
     {
         $document = $this->queries->find($documentId);
+
+        if ($document !== null) {
+            BuyerLinks::keep($this->registry, $documentId, $invoice->publicUrl);
+        }
 
         // Held, or the job gave up: queuing it again would hold the payments once more.
         if ($document === null || $document->files !== [] || $this->gaveUp($connection, $order, $reference)) {

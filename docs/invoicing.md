@@ -167,6 +167,17 @@ Neither the invoice nor its payment waits for the email or fails with it. The bu
 operations, reviews or logs. `payments.thank_you_email` is a separate email of Fakturoid: with both on, a buyer gets both.
 Each email costs up to three requests of the monthly quota, and one more for each time the job waits for the payment.
 
+## The buyer's link
+
+Fakturoid gives every document a public page the buyer opens without a login (`public_html_url`). With an aFina that keeps
+such links (`DocumentRegistry::setBuyerLink()`), the package hands it over when it records an invoice, proforma, tax
+document or correction, and again when a poll or webhook reads another address. An answer without the field changes
+nothing, and a link aFina refuses never fails or repeats the issue. Documents recorded before the update get it at their
+next read; old ones are not backfilled. Shop templates show it with aFina's
+[Blade example](https://github.com/elcreator/aFina/blob/main/docs/scommerce-adapter.md#your-invoice-on-the-order-page-and-in-e-mails).
+Whoever has the address can read the document, so the package does not put it into its logs, job data or operation
+results.
+
 ## Proformas
 
 A proforma (Fakturoid's payment request, `document_type=proforma`) asks the buyer to pay by bank transfer before

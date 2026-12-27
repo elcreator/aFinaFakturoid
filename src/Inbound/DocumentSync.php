@@ -9,6 +9,7 @@ use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\StatusReport;
+use Elcreator\aFinaFakturoid\Documents\BuyerLinks;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
@@ -139,6 +140,11 @@ final class DocumentSync
                 'payments' => $payments,
                 'remote_updated_at' => self::text($invoice['updated_at'] ?? null),
             ]);
+
+            // Under the document's lock and past the stale check, so an older answer never replaces a newer link.
+            if (($documentId = $this->documentId($target)) !== null) {
+                BuyerLinks::keep($this->registry, $documentId, $current->publicUrl);
+            }
 
             return $receipt;
         });

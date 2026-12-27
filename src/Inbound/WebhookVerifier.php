@@ -56,7 +56,21 @@ final class WebhookVerifier implements ConnectorWebhookVerifierInterface
         $body = json_decode($request->rawBody, true);
         $event = is_array($body) && is_string($body['event_name'] ?? null) ? substr($body['event_name'], 0, 128) : '';
 
-        return new VerifiedWebhook($connection->environment(), $event, self::eventId($request->header('Idempotency-Key')));
+        return new VerifiedWebhook($connection->environment(), $event, self::eventId($request->header('Idempotency-Key')),
+            storedBody: self::withoutPublicUrl($body));
+    }
+
+    /** The body kept by the kernel without the buyer's secret link; null (keep as received) when it has none. */
+    private static function withoutPublicUrl(mixed $body): ?string
+    {
+        if (!is_array($body) || !isset($body['body']['public_html_url'])) {
+            return null;
+        }
+
+        unset($body['body']['public_html_url']);
+        $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return $json === false ? null : $json;
     }
 
     /** The delivery key as the event id: a plain key as is, anything else bounded and told apart by its hash. */
