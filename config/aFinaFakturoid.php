@@ -80,11 +80,13 @@ return [
         // A cancelled order's unpaid invoice of a VAT payer: correction (a full correction, LB-CZ-VAT-42) or review (a
         // person decides). A non-payer's is cancelled (LB-CZ-VAT-NON-PAYER); documents are never deleted (LB-CZ-ACC-NO-DELETE).
         'cancel_mode' => 'correction',
+        // With aFina 0.1.91+ none of the email settings here has an effect: aFina's E-mail tab decides. Before it,
         // true: Fakturoid emails each new invoice (a final invoice too) to its contact, once, with the account's own text.
         // Needs a paid plan. The same for proforma.email and refunds.email; documents issued before are never emailed.
         'email' => false,
     ],
 
+    // Without effect since aFina 0.1.91 (see invoice.email).
     'payments' => ['thank_you_email' => false],
 
     'proforma' => [

@@ -16,6 +16,7 @@ use Elcreator\aFina\Connections\OAuth\OAuthProfile;
 use Elcreator\aFina\Connections\ValidatingConnectionSource;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Account\Plans;
+use Elcreator\aFinaFakturoid\Documents\BuyerMailGate;
 use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
 use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
@@ -66,15 +67,20 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
     public const VS_CHECK_UNAVAILABLE = 'vs_check_unavailable';
     public const ACCOUNT_BLOCKED = 'account_blocked';
     public const NO_MESSAGES = 'no_messages';
+    /** A setting of the package about e-mails is on, but aFina decides about them now. */
+    public const OLD_EMAIL_SETTINGS = 'old_email_settings';
 
     /** What the plan or the bank account leaves out while everything the package does still works: no fault of the connection. */
-    private const LIMITS = [self::NO_WEBHOOKS, self::NO_PAIRING, self::NO_MESSAGES];
+    private const LIMITS = [self::NO_WEBHOOKS, self::NO_PAIRING, self::NO_MESSAGES, self::OLD_EMAIL_SETTINGS];
 
     /** @var \Closure(): FakturoidClients */
     private \Closure $clients;
 
-    /** @param callable(): FakturoidClients $clients resolved when a check needs Fakturoid */
-    public function __construct(callable $clients)
+    /**
+     * @param callable(): FakturoidClients $clients resolved when a check needs Fakturoid
+     * @param (\Closure(): BuyerMailGate)|null $mails
+     */
+    public function __construct(callable $clients, private ?\Closure $mails = null)
     {
         $this->clients = \Closure::fromCallable($clients);
     }
@@ -263,8 +269,16 @@ final class FakturoidConnectionSource implements ValidatingConnectionSource, OAu
             $codes[] = self::NO_PAIRING;
         }
 
-        if ($features['messages'] === false && (new EmailPolicy($settings, $clients->quota()->clock()))->any($connection)) {
+        $policy = new EmailPolicy($settings, $clients->quota()->clock());
+        $mails = $this->mails === null ? null : ($this->mails)();
+        $ledger = $mails?->active() ?? false;
+
+        if ($features['messages'] === false && ($ledger ? $mails->serviceSends($connection->environment()) : $policy->any($connection))) {
             $codes[] = self::NO_MESSAGES;
+        }
+
+        if ($ledger && ($policy->any($connection) || filter_var($settings->get($connection, 'payments.thank_you_email', false), FILTER_VALIDATE_BOOLEAN))) {
+            $codes[] = self::OLD_EMAIL_SETTINGS;
         }
 
         $inventory = $settings->get($connection, 'items.mode') === 'sku' || $settings->get($connection, 'items.require_inventory') === true;

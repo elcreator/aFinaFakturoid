@@ -72,8 +72,15 @@ use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Console\RefundCommand;
 use Elcreator\aFinaFakturoid\Console\ReviewsCommand;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFina\BuyerMail\BuyerMails;
+use Elcreator\aFina\BuyerMail\BuyerMailSenders;
+use Elcreator\aFina\BuyerMail\BuyerMailSetting;
+use Elcreator\aFinaFakturoid\Documents\BuyerMailGate;
+use Elcreator\aFinaFakturoid\Documents\BuyerMailReports;
 use Elcreator\aFinaFakturoid\Documents\EmailJob;
 use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
+use Elcreator\aFinaFakturoid\Documents\EmailProofJob;
+use Elcreator\aFinaFakturoid\Documents\FakturoidMailSender;
 use Elcreator\aFinaFakturoid\Documents\PdfFetchJob;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Export\OrderPayments;
@@ -111,6 +118,7 @@ use Elcreator\aFinaFakturoid\Orders\OrderReader;
 use Elcreator\aFinaFakturoid\Payments\PaymentIntents;
 use Elcreator\aFinaFakturoid\Payments\ExportOrigins;
 use Elcreator\aFinaFakturoid\Payments\PaymentPoster;
+use Elcreator\aFinaFakturoid\Payments\PaymentThanks;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewInputs;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewNotices;
 use Elcreator\aFinaFakturoid\Review\FakturoidReviewSource;
@@ -210,11 +218,13 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
                 return;
             }
 
-            $sources->add(new FakturoidConnectionSource(static fn () => $app->make(FakturoidClients::class)));
+            $sources->add(new FakturoidConnectionSource(static fn () => $app->make(FakturoidClients::class), static fn () => $app->make(BuyerMailGate::class)));
         });
+        // By name: an older aFina has no such class, and the callback never runs.
+        $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, Container $app) => $senders->register($app->make(FakturoidMailSender::class)));
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));
         $this->whenResolved(JobHandlerRegistry::class, static function (JobHandlerRegistry $jobs): void {
-            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, EmailJob::TYPE => EmailJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class,
+            foreach ([DocumentRecorder::JOB => PdfFetchJob::class, EmailJob::TYPE => EmailJob::class, EmailProofJob::TYPE => EmailProofJob::class, InboundJob::TYPE => InboundJob::class, PollJob::TYPE => PollJob::class, FollowupJob::TYPE => FollowupJob::class,
                 TaxDocumentJob::TYPE => TaxDocumentJob::class, FinalInvoiceJob::TYPE => FinalInvoiceJob::class] as $type => $handler) {
                 if (!$jobs->has($type)) {
                     $jobs->register($type, $handler);
@@ -263,6 +273,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(OrderReferences::class),
             $app->make(DocumentRecorder::class),
             static fn (Connection $connection, int $id) => $app->make(Poller::class)->openDocumentCreated($connection, $id),
+            $app->make(EmailPolicy::class),
         ));
         $this->app->singleton(Advances::class, static fn () => new Advances());
         $this->app->singleton(CaptureRecorder::class, static fn ($app) => new CaptureRecorder(
@@ -388,7 +399,34 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),
+            $app->make(BuyerMailReports::class),
         ));
+        $this->app->singleton(BuyerMailGate::class, static fn ($app) => new BuyerMailGate(
+            static fn (): ?BuyerMails => class_exists(BuyerMails::class) ? $app->make(BuyerMails::class) : null,
+            static fn (): BuyerMailSetting => $app->make(BuyerMailSetting::class),
+        ));
+        $this->app->singleton(BuyerMailReports::class, static fn ($app) => new BuyerMailReports(
+            $app->make(BuyerMailGate::class),
+            $app->make(DocumentQueries::class),
+            $app->make(OrderReader::class),
+            $app->make(FakturoidClients::class),
+            $app->make(OperationQueries::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(EmailProofJob::class, static fn ($app) => new EmailProofJob($app->make(ConnectionRepository::class), $app->make(FakturoidClients::class), $app->make(BuyerMailGate::class)));
+        // Resolved by aFina's list of senders only.
+        $this->app->singleton(FakturoidMailSender::class, static fn ($app) => new FakturoidMailSender(
+            $app->make(ConnectionRepository::class),
+            $app->make(FakturoidClients::class),
+            $app->make(DocumentQueries::class),
+            $app->make(TaskQueue::class),
+            $app->make(ReviewQueue::class),
+            $app->make(Settings::class),
+            $app->make(Clock::class),
+        ));
+        $this->app->singleton(PaymentThanks::class, static fn ($app) => new PaymentThanks($app->make(BuyerMailGate::class), $app->make(EmailPolicy::class)));
         $this->app->singleton(PaymentPoster::class, static fn ($app) => new PaymentPoster(
             $app->make(OperationRunner::class),
             $app->make(PaymentIntents::class),
@@ -397,6 +435,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             static fn (string $connectionId, string $paymentId): bool => !class_exists(ExternalOrigins::class) || $app->make(ExternalOrigins::class)->mayExport($connectionId, $paymentId),
             $app->make(ExportOrigins::class),
+            $app->make(PaymentThanks::class),
         ));
         $this->app->singleton(ExportOrigins::class, static fn ($app) => new ExportOrigins(
             static fn (): ?object => class_exists(ExternalOrigins::class) ? $app->make(ExternalOrigins::class) : null,
@@ -411,6 +450,8 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(Settings::class),
             $app->make(Clock::class),
             $app->make(ReviewQueue::class),
+            $app->make(BuyerMailGate::class),
+            $app->make(EmailPolicy::class),
         ));
         $this->app->singleton(PdfFetchJob::class, static fn ($app) => new PdfFetchJob(
             $app->make(ConnectionRepository::class),

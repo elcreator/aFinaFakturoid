@@ -595,7 +595,12 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['orderRefs'] = new \Elcreator\aFinaFakturoid\Export\OrderReferences($s['references']);
     $mappings = new \Elcreator\aFinaFakturoid\Mappings\FakturoidMappings(new \Elcreator\aFina\Mappings\MappingRepository(), $s['settings']);
     $s['router'] = new \Elcreator\aFinaFakturoid\Routing\Router($s['connections'], $s['references'], $s['settings']);
-    $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews']);
+    // MAIL3: aFina's ledger of e-mails; off by default, so the suite also covers a kernel without it. fakturoidLedger() turns it on.
+    $s['mailLedger'] = new \ArrayObject(['mails' => null, 'settings' => null]);
+    $s['mailGate'] = new \Elcreator\aFinaFakturoid\Documents\BuyerMailGate(static fn () => $s['mailLedger']['mails'], static fn () => $s['mailLedger']['settings']);
+    $s['emails'] = new \Elcreator\aFinaFakturoid\Documents\EmailPolicy($s['settings'], $s['clock']);
+    $s['recorder'] = new \Elcreator\aFinaFakturoid\Documents\DocumentRecorder($s['registry'], $s['queries'], $s['files'], $s['queue'], $s['orderRefs'], $s['settings'], $s['clock'], $s['reviews'],
+        $s['mailGate'], $s['emails']);
     // ACC-07fk-b: `on` false stands for a kernel without ExternalOrigins; `object` replaces it.
     $s['exportOrigins'] = new \ArrayObject(['on' => true, 'object' => null]);
     $s['exportOriginsService'] = new \Elcreator\aFinaFakturoid\Payments\ExportOrigins(static fn (): ?object => $s['exportOrigins']['object']
@@ -603,10 +608,10 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['poster'] = new \Elcreator\aFinaFakturoid\Payments\PaymentPoster($s['runner'], $s['intents'], $s['references'], $s['settings'], $s['clock'],
         static fn (string $connectionId, string $paymentId): bool => !class_exists(\Elcreator\aFina\Finance\External\ExternalOrigins::class)
             || (new \Elcreator\aFina\Finance\External\ExternalOrigins())->mayExport($connectionId, $paymentId),
-        $s['exportOriginsService']);
+        $s['exportOriginsService'], new \Elcreator\aFinaFakturoid\Payments\PaymentThanks($s['mailGate'], $s['emails']));
     $s['issueIntents'] = new \Elcreator\aFinaFakturoid\Invoice\IssueIntents();
     $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents'],
-        $s['emails'] = new \Elcreator\aFinaFakturoid\Documents\EmailPolicy($s['settings'], $s['clock']));
+        $s['emails']);
     $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
@@ -667,7 +672,9 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
         new \Elcreator\aFinaFakturoid\Http\OutcomeMapper(), $s['reviews'], $s['settings'], $s['proformas'], claims: $s['claims'], emails: $s['emails']);
     $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB, $s['pdfJob']);
-    $s['emailJob'] = new \Elcreator\aFinaFakturoid\Documents\EmailJob($s['repo'], $s['clients'], $s['runner'], $s['emails'], $s['reviews'], $s['settings'], $s['clock']);
+    $s['emailJob'] = new \Elcreator\aFinaFakturoid\Documents\EmailJob($s['repo'], $s['clients'], $s['runner'], $s['emails'], $s['reviews'], $s['settings'], $s['clock'],
+        new \Elcreator\aFinaFakturoid\Documents\BuyerMailReports($s['mailGate'], $s['queries'], $s['reader'], $s['clients'], new \Elcreator\aFina\Operations\OperationQueries(), $s['reviews'], $s['settings'], $s['clock']));
+    $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\EmailProofJob::TYPE, new \Elcreator\aFinaFakturoid\Documents\EmailProofJob($s['repo'], $s['clients'], $s['mailGate']));
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE, $s['emailJob']);
 
     return $s;
@@ -777,7 +784,7 @@ function fakturoidInbound(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake,
         }, $s['targets']);
     $poller = new \ArrayObject();
     $s['followupJob'] = new \Elcreator\aFinaFakturoid\Inbound\FollowupJob($s['repo'], $s['clients'], $s['targets'], $s['orderRefs'], $s['recorder'],
-        static fn (\Elcreator\aFina\Connections\Connection $connection, int $id) => $poller['poller']->openDocumentCreated($connection, $id));
+        static fn (\Elcreator\aFina\Connections\Connection $connection, int $id) => $poller['poller']->openDocumentCreated($connection, $id), $s['emails']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Inbound\FollowupJob::TYPE, $s['followupJob']);
     // FK08: advances, Finance (a real InternalPayments on the suite's database) and the capture of bank payments.
     $s['advances'] = new \Elcreator\aFinaFakturoid\Advances\Advances();
@@ -924,4 +931,30 @@ function fakturoidRuntime(int $attempt): \Elcreator\aFina\Jobs\JobRuntime
             return true;
         }
     };
+}
+
+/**
+ * Turns aFina's ledger of e-mails on for the services (aFina 0.1.91+), as an update of aFina does.
+ *
+ * @param array<string, string|null> $senders by purpose: `service`, `afina` or null for off
+ * @param array<string, object> $s
+ */
+function fakturoidLedger(array $s, array $senders): object
+{
+    $settings = Container::getInstance()->make(\Elcreator\aFina\BuyerMail\BuyerMailSetting::class);
+    $key = \Elcreator\aFina\BuyerMail\BuyerMailSetting::key('live');
+    $current = $settings->read($key);
+    $value = array_map(static fn (?string $sender) => ['on' => $sender !== null, 'sender' => $sender], $senders);
+    \Illuminate\Support\Facades\DB::transaction(static fn () => $settings->write($key, $settings->validate($key, $value, $current, false), $current, new \Elcreator\aFina\Settings\SettingDecision('manager:1')));
+
+    if ($s['mailLedger']['mails'] !== null) {
+        return $s['mailLedger']['mails'];
+    }
+
+    $registry = new \Elcreator\aFina\BuyerMail\BuyerMailSenders();
+    $registry->register($s['mailLedger']['sender'] = new \Elcreator\aFinaFakturoid\Documents\FakturoidMailSender($s['repo'], $s['clients'], $s['queries'], $s['queue'], $s['reviews'], $s['settings'], $s['clock']));
+    $s['mailLedger']['senders'] = $registry;
+    $s['mailLedger']['settings'] = $settings;
+
+    return $s['mailLedger']['mails'] = new \Elcreator\aFina\BuyerMail\BuyerMails($settings, $registry, $s['queries'], $s['issuers'], $s['issuerRegistry']);
 }

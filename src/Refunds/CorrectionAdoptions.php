@@ -217,7 +217,7 @@ final class CorrectionAdoptions
         }
 
         self::check($actor, $reason, $requireReason);
-        $issued = IssuedInvoice::fromApi($doc, $currency);
+        $issued = IssuedInvoice::fromApi($doc, $currency)->withMail(IssuedInvoice::FOUND);
         $note = [];
 
         try {

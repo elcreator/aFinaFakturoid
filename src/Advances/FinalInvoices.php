@@ -134,10 +134,11 @@ final class FinalInvoices
             $found = $this->issuer->documents($client, $intent->customId, InvoiceIssuer::FINAL);
 
             if (count($found) === 1) {
-                $emailDue = $this->issuer->emailDue($connection, $client, $intent);
+                $kept = $this->issuer->kept($connection, $client, $intent);
+                $emailDue = $kept !== null && $kept->emailDue && !$kept->adopted;
                 $this->intents->issued($intent, (int) $found[0]['id'], null);
 
-                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, !$emailDue, $emailDue), $proforma->id, self::sentIds($intent->terms), true, $intent);
+                return $this->record($connection, $order, $client, IssuedInvoice::fromApi($found[0], $order->currency, !$emailDue, $emailDue)->withMail($kept?->mailOrigin() ?? IssuedInvoice::OWN), $proforma->id, self::sentIds($intent->terms), true, $intent);
             }
         }
 

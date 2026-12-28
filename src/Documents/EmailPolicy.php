@@ -48,6 +48,12 @@ final class EmailPolicy
         return array_filter(array_keys(self::SETTINGS), fn (string $type) => $this->on($connection, $type)) !== [];
     }
 
+    /** Whether what is handled now is history. */
+    public function history(): bool
+    {
+        return $this->history;
+    }
+
     /** Whether a document of the type created now is to be emailed. */
     public function due(Connection $connection, string $type): bool
     {

@@ -96,6 +96,10 @@ Fields: `subject`, `email`, `email_copy`, `message`, `deliver_now` (default fals
 `replace_with_defaults` (default true; when false, `email`, `subject` and `message` are required). The package sends only
 `replace_with_defaults: true`, so the account's texts, recipient and delivery window apply.
 
+With aFina's ledger of e-mails it also sends `email`, the address of the order (checked 2026-12-28 on the same page:
+`replace_with_defaults` replaces *empty* fields, so a given `email` stays). `email_copy` is left out and so comes from the contact;
+whether an empty one can be sent to prevent that is not documented.
+
 | Topic | What the package does | Why |
 |---|---|---|
 | 403 `upgrade_required`, `email_delivery_disabled`, `quota_exhausted` | `EMAIL_PLAN_REQUIRED` and `EMAIL_DELIVERY_DISABLED` are final; the daily quota is tried again the next day | The values are documented; that they come with 403 is not verified (with another status they are `EMAIL_REFUSED`, and nothing is sent again); the size of the daily quota and the hour it resets are not (midnight in `fakturoid.timezone` is assumed) |

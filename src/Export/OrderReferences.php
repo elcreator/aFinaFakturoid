@@ -88,7 +88,7 @@ final class OrderReferences
         return $invoice->id === (int) $reference->externalId ? $invoice
             : new IssuedInvoice((int) $reference->externalId, $invoice->number, $invoice->status, $invoice->currency ?: $order->currency, $invoice->totalMinor,
                 $invoice->subtotalMinor, $invoice->issuedOn, $invoice->taxableOn, $invoice->dueOn, $invoice->numberFormatId, $invoice->adopted, $invoice->createdAt, $invoice->exchangeRate,
-                $invoice->variableSymbol);
+                $invoice->variableSymbol, mail: $invoice->mail);
     }
 
     /** The id of the K44 document of the order's invoice (or of its document of `$role`), once recorded. */

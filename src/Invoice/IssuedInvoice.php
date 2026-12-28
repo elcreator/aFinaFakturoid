@@ -13,6 +13,13 @@ use Elcreator\aFinaFakturoid\Support\Decimal;
  */
 final readonly class IssuedInvoice
 {
+    /** Whose document it is for an e-mail through aFina's ledger: asked for by this package, also when found again after a lost answer. */
+    public const OWN = 'own';
+    /** Found in Fakturoid without a request of this package on record. */
+    public const FOUND = 'found';
+    /** Only looked up for an order that changed, is gone or is another service's: aFina is told nothing about an e-mail. */
+    public const UNMAILED = 'unmailed';
+
     public function __construct(
         public int $id,
         public string $number,
@@ -32,12 +39,24 @@ final readonly class IssuedInvoice
         public bool $emailDue = false,
         /** The buyer's page without a login (`public_html_url`): a secret, so never in toArray() and what is stored from it. */
         #[\SensitiveParameter] public ?string $publicUrl = null,
+        /** OWN, FOUND or UNMAILED; null as mailOrigin() tells (also what was stored before aFina's ledger). */
+        public ?string $mail = null,
     ) {
     }
 
     public function withPublicUrl(#[\SensitiveParameter] ?string $url): self
     {
         return $url === null ? $this : new self(...['publicUrl' => $url] + get_object_vars($this));
+    }
+
+    public function mailOrigin(): string
+    {
+        return $this->mail ?? ($this->adopted ? self::FOUND : self::OWN);
+    }
+
+    public function withMail(string $origin): self
+    {
+        return new self(...['mail' => $origin] + get_object_vars($this));
     }
 
     /** @param array<string, mixed> $changes keys of toArray(); everything else stays, the buyer's page too */
@@ -90,7 +109,7 @@ final readonly class IssuedInvoice
             'created_at' => $this->createdAt,
             'exchange_rate' => $this->exchangeRate,
             'variable_symbol' => $this->variableSymbol,
-        ] + ($this->emailDue ? ['email_due' => true] : []);
+        ] + ($this->emailDue ? ['email_due' => true] : []) + ($this->mail === null ? [] : ['mail' => $this->mail]);
     }
 
     /** @param array<string, mixed> $data toArray() output */
@@ -101,7 +120,8 @@ final readonly class IssuedInvoice
 
         return new self((int) ($data['id'] ?? 0), (string) ($data['number'] ?? ''), (string) ($data['status'] ?? 'open'), (string) ($data['currency'] ?? ''),
             $int('total_minor'), $int('subtotal_minor'), $string('issued_on'), $string('taxable_fulfillment_due'), $string('due_on'),
-            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'), $string('variable_symbol'), ($data['email_due'] ?? false) === true);
+            $string('number_format_id'), (bool) ($data['adopted'] ?? false), $string('created_at'), $string('exchange_rate'), $string('variable_symbol'), ($data['email_due'] ?? false) === true,
+            mail: $string('mail'));
     }
 
     /** The same document with unsigned totals: a correction's amounts as K44 keeps them (a credit note is told by its kind). */
@@ -109,7 +129,7 @@ final readonly class IssuedInvoice
     {
         return new self($this->id, $this->number, $this->status, $this->currency, $this->totalMinor === null ? null : abs($this->totalMinor),
             $this->subtotalMinor === null ? null : abs($this->subtotalMinor), $this->issuedOn, $this->taxableOn, $this->dueOn, $this->numberFormatId, $this->adopted,
-            $this->createdAt, $this->exchangeRate, $this->variableSymbol, $this->emailDue, $this->publicUrl);
+            $this->createdAt, $this->exchangeRate, $this->variableSymbol, $this->emailDue, $this->publicUrl, $this->mail);
     }
 
     /** The invoice's exchange rate as a plain decimal string, null when absent or unreadable. */

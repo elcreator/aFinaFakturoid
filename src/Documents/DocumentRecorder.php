@@ -60,7 +60,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  *   attempt, and a woken payment finds the invoice as issued. Its role comes from LegalOriginal. A redelivery that
  *   finds no file queues the job again.
  * - A document issued with its email setting on (IssuedInvoice::$emailDue) queues the job `fakturoid.email` in the same
- *   transaction, only when it is recorded for the first time.
+ *   transaction, only when it is recorded for the first time. With aFina's ledger of e-mails the job is queued for every
+ *   kind that can be e-mailed, whatever the settings, as aFina keeps the decision not to send too.
  */
 final class DocumentRecorder
 {
@@ -78,6 +79,8 @@ final class DocumentRecorder
         private readonly Settings $settings,
         private readonly Clock $clock,
         private readonly ?ReviewQueue $reviews = null,
+        private readonly ?BuyerMailGate $mails = null,
+        private readonly ?EmailPolicy $emails = null,
     ) {
     }
 
@@ -192,7 +195,12 @@ final class DocumentRecorder
 
             $this->references->attachDocument($connection, $order, $reference, $invoice, $document->id);
 
-            if ($invoice->emailDue && !$invoice->adopted) {
+            if ($this->mails?->active() ?? false) {
+                if ($invoice->mailOrigin() !== IssuedInvoice::UNMAILED && !str_starts_with($reference, OrderReferences::ROLE_TAX_DOCUMENT . ':')) {
+                    $this->enqueueEmail($connection, $order, $invoice, $reference, $final,
+                        ['backfill' => $this->emails?->history() ?? false, 'by_person' => $invoice->mailOrigin() === IssuedInvoice::FOUND]);
+                }
+            } elseif ($invoice->emailDue && !$invoice->adopted) {
                 $this->enqueueEmail($connection, $order, $invoice, $reference, $final);
             }
 
@@ -263,7 +271,7 @@ final class DocumentRecorder
         ));
     }
 
-    private function enqueueEmail(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference, bool $final): void
+    private function enqueueEmail(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference, bool $final, array $facts = []): void
     {
         $now = $this->clock->now();
         $created = $invoice->createdAt === null ? false : strtotime($invoice->createdAt);
@@ -274,7 +282,7 @@ final class DocumentRecorder
         };
 
         $this->jobs->enqueue(EmailJob::request($connection, $invoice->id, $invoice->number, $type, self::subjectKey($order, 'email:' . $invoice->id),
-            $created === false ? $now : (new \DateTimeImmutable())->setTimestamp($created), $now));
+            $created === false ? $now : (new \DateTimeImmutable())->setTimestamp($created), $now, $facts));
     }
 
     /** Stores the bytes and attaches them; a document that holds another original raises a review instead. */

@@ -90,6 +90,7 @@ return [
     'limit_no_webhooks' => 'The plan has no webhooks, so changes are read from Fakturoid at intervals.',
     'limit_no_pairing' => 'Bank transfers are not paired automatically: match them by hand in Fakturoid.',
     'limit_no_messages' => 'The plan sends no emails, so documents are not emailed to buyers: that needs a paid Fakturoid plan.',
+    'limit_old_email_settings' => 'An email setting of the Fakturoid package is still on (invoice.email, proforma.email, refunds.email or payments.thank_you_email). It has no effect any more: choose in aFina, tab E-mail, which emails buyers get and who sends them, then turn the old setting off.',
     'check_degraded' => 'Connected to the Fakturoid account :slug, with limits: :codes.',
 
     // Degraded codes of the check.
@@ -97,7 +98,8 @@ return [
     'code_no_webhooks' => 'The plan has no webhooks (Zdarma). Fakturoid is polled instead, within the monthly request quota.',
     'code_no_pairing' => 'No bank pairing: it needs the plan Na každý den or higher and a bank account with pairing turned on. Bank transfers are then matched by hand in Fakturoid.',
     'code_no_inventory' => 'Inventory items need the plan Na maximum; items.mode sku or items.require_inventory cannot work on this plan.',
-    'code_no_messages' => 'Emails to buyers are on, but the plan (Zdarma) sends none. Upgrade the Fakturoid plan, or turn invoice.email, proforma.email and refunds.email off.',
+    'code_no_messages' => 'Emails to buyers are on, but the plan (Zdarma) sends none. Upgrade the Fakturoid plan, or choose another sender in aFina, tab E-mail (with an aFina before 0.1.91: turn invoice.email, proforma.email and refunds.email off).',
+    'code_old_email_settings' => 'invoice.email, proforma.email, refunds.email or payments.thank_you_email is on, but aFina decides about emails to buyers now. Set them in aFina, tab E-mail, and turn the old setting off.',
     'code_quota_low' => '75 % or more of the monthly Fakturoid request quota is used. Polling slows down to save the rest.',
     'code_quota_exhausted' => 'The monthly Fakturoid request quota is used up. Fakturoid bills the overage; with quota.on_exhausted defer, requests wait for the next month.',
     'code_advance_scenario_unset' => 'Proformas are on, advance.scenario is not set and the VAT status of the account is unknown. Set vat_payer or advance.scenario (final_on_payment, tax_document or manual); the accountant confirms it.',

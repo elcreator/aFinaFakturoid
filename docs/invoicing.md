@@ -129,7 +129,42 @@ only by its members, and a view without `allocations`, or with an allocation mis
   delivery with a remedy. When Fakturoid's total differs from the order's (its VAT rounding), the delivery's receipt
   shows `drift_minor`; the issued invoice is never changed.
 
-## Emailing documents
+## Emails through aFina
+
+With aFina 0.1.91 or later, aFina decides which emails about documents and payments buyers get, and who sends them: aFina through
+the site's mail, or Fakturoid. Set it in aFina, tab E-mail; everything is off by default. The settings `invoice.email`,
+`proforma.email`, `refunds.email` and `payments.thank_you_email` have no effect any more. While one is still on, the connection
+check says so with `old_email_settings` and the connection stays active.
+
+- **What is told.** Every new invoice, final invoice, proforma and correction, five minutes after it is recorded; also one found
+  again after a lost answer, when the package has its own request for it on record, and the invoice Fakturoid issues for a paid
+  proforma. aFina is told when a document was made by a person or belongs to the shop's history, and mails neither. A tax
+  document for a received payment is not e-mailed. An invoice waits up to an hour for its payment under `invoice.trigger` `on_payment`.
+- **When Fakturoid sends.** Only when aFina hands an e-mail over, once. The recipient is the address of the order, so buyers who
+  share one contact work too. Subject and text are those of the Fakturoid account. The contact's address for copies, if it has one,
+  gets a copy: leave it empty on a shared contact.
+- **A lost answer is not repeated.** The job `fakturoid.email_proof` looks once whether `sent_at` proves the e-mail. If not, aFina's
+  Reviews ask a person. "Send again" in aFina works.
+- **Thanks for a payment.** Asked right before the payment is written. Fakturoid thanks only when aFina chose Fakturoid for it and
+  no invoice is e-mailed for the order. The payment never waits for it. When Fakturoid could not take the payment at first, the
+  thanks may be left out, and it cannot be sent again without a new payment (`EMAIL_THANKS_WITH_PAYMENT_ONLY`).
+
+Codes in aFina's list of e-mails: `EMAIL_PLAN_REQUIRED`, `EMAIL_DELIVERY_DISABLED` and `EMAIL_REFUSED` are final, as in the table below;
+`EMAIL_QUOTA_EXHAUSTED` is tried again for 3 days. In addition:
+
+| Code | Why |
+|---|---|
+| `EMAIL_NO_CONNECTION` | The connection of the document is gone |
+| `EMAIL_DOCUMENT_CANCELLED`, `EMAIL_PROFORMA_PAID` | The document is cancelled in Fakturoid, or nothing is left to pay |
+| `EMAIL_ADVANCES_IN_REVIEW` | The review `FINAL_INVOICE_ADVANCES_MISMATCH` is open; tried again |
+| `EMAIL_PACKAGE_DISABLED`, `EMAIL_NOT_SENT` | The package is off, or the e-mail could not be prepared; tried again |
+| `EMAIL_NO_ANSWER`, `EMAIL_PAYMENT_NO_ANSWER` | The answer was lost |
+| `EMAIL_PAYMENT_NOT_WRITTEN` | The payment that was to carry the thanks was not written |
+
+**Update.** Stop the workers while you update aFina or this package. An email queued before is then decided by aFina, except one
+that was already sent or may have been: that one is only looked up. Everything is off in the E-mail tab until you set it.
+
+## Emailing documents before aFina 0.1.91
 
 By default the package emails nothing: the shop sends its own messages, or a person sends the document from Fakturoid.
 Three settings, each per connection and off by default, let Fakturoid email a document as soon as it is issued:

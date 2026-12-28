@@ -47,6 +47,10 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * The job `fakturoid.email`: asks Fakturoid to email one document to its contact (`POST invoices/{id}/message.json`,
  * the account's own subject and text), queued with the document's record (DocumentRecorder) when EmailPolicy says so.
  *
+ * With aFina's ledger of e-mails (BuyerMailGate) it sends nothing: it tells aFina about the document (BuyerMailReports), also
+ * when it was queued before the update. Only an e-mail this job began before is still looked up here. The rest is for an
+ * older aFina.
+ *
  * - One operation per document, and its recovery never answers "absent": an email whose answer was lost is never sent
  *   again. `sent_at` proves it; without that proof it is the review EMAIL_UNCONFIRMED.
  * - Right before the send the document is read: a cancelled one, one sent meanwhile and a paid proforma are skipped.
@@ -86,13 +90,15 @@ final class EmailJob implements JobHandlerInterface
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
+        private readonly ?BuyerMailReports $reports = null,
     ) {
     }
 
-    public static function request(Connection $connection, int $documentId, string $number, string $type, string $subjectKey, \DateTimeInterface $issuedAt, \DateTimeInterface $now): JobRequest
+    /** @param array{backfill?: bool, by_person?: bool} $facts for aFina's ledger: what is known only at the issue */
+    public static function request(Connection $connection, int $documentId, string $number, string $type, string $subjectKey, \DateTimeInterface $issuedAt, \DateTimeInterface $now, array $facts = []): JobRequest
     {
         return new JobRequest(self::TYPE, 1,
-            ['connection_id' => $connection->id(), 'invoice_id' => $documentId, 'number' => $number, 'document_type' => $type, 'subject_key' => $subjectKey, 'issued_at' => $issuedAt->getTimestamp()],
+            ['connection_id' => $connection->id(), 'invoice_id' => $documentId, 'number' => $number, 'document_type' => $type, 'subject_key' => $subjectKey, 'issued_at' => $issuedAt->getTimestamp()] + $facts,
             new ExecutionContext('afinafakturoid', $connection->id(), $connection->environment()), 'email:' . $connection->id() . ':' . $documentId,
             \DateTimeImmutable::createFromInterface($now)->modify('+' . self::DELAY_SECONDS . ' seconds')->format(\DATE_ATOM), new RetryPolicy(self::ATTEMPTS, 60, 3600));
     }
@@ -116,12 +122,19 @@ final class EmailJob implements JobHandlerInterface
             return JobOutcome::permanent('The job names no document.');
         }
 
+        $key = InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/document.email/' . $id);
+        $ledger = $this->reports?->active() ?? false;
+
+        if ($ledger && !$this->reports->handledBefore($key)) {
+            return $this->reports->report($connection, $id, $p);
+        }
+
         /** @var JobOutcome|null $stop what this run ended with before anything was sent */
         $stop = null;
         $unproven = false;
         $result = $this->runner->run(
             new OperationRequest(
-                idempotencyKey: InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/document.email/' . $id),
+                idempotencyKey: $key,
                 class: OperationClass::NORMAL_WRITE,
                 body: ['document_id' => $id],
                 scope: self::SCOPE,
@@ -131,7 +144,12 @@ final class EmailJob implements JobHandlerInterface
                 target: 'invoice:' . $id,
                 recovery: RecoveryStrategy::QUERY,
             ),
-            function () use ($connection, $id, $p, &$stop): array {
+            function () use ($connection, $id, $p, $ledger, &$stop): array {
+                if ($ledger) {
+                    // Not sent before after all: the next run asks aFina.
+                    throw self::later($stop, JobOutcome::deferred('aFina decides about the email.', 60));
+                }
+
                 return $this->send($connection, $id, (string) ($p['document_type'] ?? ''), (int) ($p['issued_at'] ?? 0), $stop);
             },
             function (OperationContext $context) use ($connection, $id, &$unproven): Recovery {
@@ -146,7 +164,7 @@ final class EmailJob implements JobHandlerInterface
                 }
 
                 $sentAt = $context->lastDispatchedAt ?? $context->createdAt;
-                $unproven = $sentAt === null || $this->clock->now()->getTimestamp() - $sentAt->getTimestamp() > $this->window($connection);
+                $unproven = $sentAt === null || $this->clock->now()->getTimestamp() - $sentAt->getTimestamp() > self::window($this->settings, $connection);
 
                 return Recovery::inconclusive('sent_at does not say whether the email was sent');
             },
@@ -159,7 +177,7 @@ final class EmailJob implements JobHandlerInterface
         if ($result->state === OperationState::UNKNOWN) {
             return $unproven || $runtime->attempt() >= $request->retryPolicy->maxAttempts
                 ? $this->unconfirmed($connection, $id, $p)
-                : JobOutcome::retry('Whether Fakturoid sent the email is not known; the document is read again, nothing is sent again.', $this->window($connection) + 1);
+                : JobOutcome::retry('Whether Fakturoid sent the email is not known; the document is read again, nothing is sent again.', self::window($this->settings, $connection) + 1);
         }
 
         if ($result->state === OperationState::FAILED) {
@@ -193,7 +211,7 @@ final class EmailJob implements JobHandlerInterface
             throw self::rejected(self::PLAN_REQUIRED, 'The Fakturoid plan of the account sends no emails.');
         }
 
-        if ($type === InvoiceIssuer::FINAL && $this->advancesInReview($connection, $id)) {
+        if ($type === InvoiceIssuer::FINAL && self::advancesInReview($this->reviews, $connection->id(), $id)) {
             throw self::later($stop, JobOutcome::deferred('The payments settled by the final invoice are in review; the email waits until the review is closed.', self::OUTAGE_RECHECK_SECONDS));
         }
 
@@ -248,9 +266,10 @@ final class EmailJob implements JobHandlerInterface
         }
     }
 
-    private function advancesInReview(Connection $connection, int $id): bool
+    /** Whether the review about the payments a final invoice settles is open. */
+    public static function advancesInReview(ReviewQueue $reviews, string $connectionId, int $id): bool
     {
-        foreach ($this->reviews->open($connection->id(), FinalInvoices::ADVANCES_MISMATCH, 500) as $item) {
+        foreach ($reviews->open($connectionId, FinalInvoices::ADVANCES_MISMATCH, 500) as $item) {
             if ((int) ($item->details['final_invoice_id'] ?? 0) === $id) {
                 return true;
             }
@@ -296,9 +315,9 @@ final class EmailJob implements JobHandlerInterface
     }
 
     /** Seconds after a send in which its effect may still show (as for a lost create, spec §18.2). */
-    private function window(Connection $connection): int
+    public static function window(Settings $settings, Connection $connection): int
     {
-        return (int) $this->settings->get($connection, 'http.timeout', 30) + (int) $this->settings->get($connection, 'operations.absent_margin_seconds', 120);
+        return (int) $settings->get($connection, 'http.timeout', 30) + (int) $settings->get($connection, 'operations.absent_margin_seconds', 120);
     }
 
     private static function later(?JobOutcome &$stop, JobOutcome $outcome): OperationNotSentException

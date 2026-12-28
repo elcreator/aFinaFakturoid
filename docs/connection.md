@@ -61,9 +61,10 @@ the kernel's `ConnectionManager` every way; connecting needs the manager, whatev
 6. what the plan offers: webhooks, bank pairing, inventory, Peppol, emailed documents;
 7. what is left of the monthly quota.
 
-The result is `active` also when the only codes are `no_webhooks`, `no_pairing` and `no_messages` (the plan Zdarma sends
-no emails; shown only when `invoice.email`, `proforma.email` or `refunds.email` is on): the plan or the bank account leaves
-them out, the message says what happens instead, and invoicing works. It is `degraded` with any of these codes:
+The result is `active` also when the only codes are `no_webhooks`, `no_pairing`, `no_messages` (the plan Zdarma sends
+no emails; shown only when Fakturoid is to email documents: in aFina's E-mail tab, or before aFina 0.1.91 with `invoice.email`,
+`proforma.email` or `refunds.email`) and `old_email_settings` (one of those settings or `payments.thank_you_email` is on, but
+the E-mail tab decides): the plan, the bank account or the setting leaves them out, the message says what happens instead, and invoicing works. It is `degraded` with any of these codes:
 `no_bank_account`, `no_inventory`
 (only when `items.mode` is `sku` or `items.require_inventory` is on), `quota_low`, `quota_exhausted`,
 `advance_scenario_unset` (only when proformas are issued automatically or for payment methods, `advance.scenario`

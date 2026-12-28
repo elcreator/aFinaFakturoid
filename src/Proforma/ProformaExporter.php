@@ -513,8 +513,9 @@ final class ProformaExporter
 
         if ($intent->status === IssueIntents::ISSUED && $intent->documentId !== null) {
             // An order that changed, stopped or is not Fakturoid's any more is not asked to pay by email.
-            $emailDue = $diff['fields'] === [] && !$gone && !$lookupOnly && $this->issuer->emailDue($connection, $client, $intent);
-            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency, false, $emailDue);
+            $kept = $diff['fields'] === [] && !$gone && !$lookupOnly ? $this->issuer->kept($connection, $client, $intent) : null;
+            $proforma = IssuedInvoice::fromApi($client->get("invoices/{$intent->documentId}.json")->data, $order->currency, false, $kept !== null && $kept->emailDue && !$kept->adopted)
+                ->withMail($kept?->mailOrigin() ?? IssuedInvoice::UNMAILED);
 
             return $this->settle($connection, $order, $client, $proforma, $intent, $diff, $gone);
         }
