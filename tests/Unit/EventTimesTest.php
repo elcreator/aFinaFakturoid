@@ -21,11 +21,12 @@ use Illuminate\Support\Facades\Schema;
 const FAKTUROID_TIMES_MIGRATION = 'database/migrations/2026_12_28_100001_add_fakturoid_event_times.php';
 
 beforeEach(function () {
+    $this->zoneBefore = date_default_timezone_get();
+
     if (!class_exists(EventTime::class)) {
         $this->markTestSkipped('Needs aFina 0.1.89.');
     }
 
-    $this->zoneBefore = date_default_timezone_get();
     fakturoidBoot();
     $this->fake = FakeFakturoid::seeded();
     fakturoidFreeze($this->fake, '2026-12-08T10:00:00Z');
