@@ -15,6 +15,7 @@ use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Review\ReviewItem;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Lang;
+use Elcreator\aFinaFakturoid\Support\Times;
 use Illuminate\Console\Command;
 
 /**
@@ -193,7 +194,7 @@ class ReviewsCommand extends Command
         }
 
         $this->table(['id', 'code', 'subject', 'count', 'created_at'],
-            array_map(static fn ($i) => [$i->id, $i->code, $i->subjectKey, $i->count, $i->createdAt], $items));
+            array_map(static fn ($i) => [$i->id, $i->code, $i->subjectKey, $i->count, Times::text($i->raised(), $i->dayZone)], $items));
 
         return self::SUCCESS;
     }

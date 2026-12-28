@@ -7,6 +7,7 @@ namespace Elcreator\aFinaFakturoid\Refunds;
 use Carbon\Carbon;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Elcreator\aFinaFakturoid\Support\Times;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
@@ -37,32 +38,45 @@ final class CancellationWaits
 
     public function since(Connection $connection, string $orderSource, string $orderLocalId): ?Carbon
     {
-        $since = $this->row($connection, $orderSource, $orderLocalId)->value('waiting_since');
+        $row = $this->row($connection, $orderSource, $orderLocalId)->first();
 
-        return $since === null ? null : Carbon::parse($since);
+        return $row === null ? null : Times::read($row, 'waiting_since', Times::LATER);
     }
 
     /** When the order was cancelled whose cancellation the package began; null when it began none. */
     public function cancelledAt(Connection $connection, string $orderSource, string $orderLocalId): ?Carbon
     {
-        $at = $this->row($connection, $orderSource, $orderLocalId)->value('cancelled_at');
+        $row = $this->row($connection, $orderSource, $orderLocalId)->first();
 
-        return $at === null ? null : Carbon::parse($at);
+        // Of two possible moments the earlier: a later cancellation is then asked about, never run as this one.
+        return $row === null ? null : Times::read($row, 'cancelled_at', Times::EARLIER);
     }
 
     /** Notes that the cancellation of `$at` is begun; another one of the same order starts the wait anew. */
     public function begin(Connection $connection, string $orderSource, string $orderLocalId, Carbon $at): void
     {
-        $at = $at->copy()->setTimezone(Carbon::now()->getTimezone());
-        $this->db()->table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'order_source' => $orderSource,
-            'order_local_id' => $orderLocalId, 'cancelled_at' => $at]);
-        $this->row($connection, $orderSource, $orderLocalId)->where('cancelled_at', '!=', $at)->update(['cancelled_at' => $at, 'waiting_since' => null]);
+        $values = Times::columns($this->db(), self::TABLE, 'cancelled_at', $at) + Times::zone($this->db(), self::TABLE);
+
+        if ($this->db()->table(self::TABLE)->insertOrIgnore(['connection_id' => $connection->id(), 'order_source' => $orderSource,
+            'order_local_id' => $orderLocalId] + $values) === 1) {
+            return;
+        }
+
+        $row = $this->row($connection, $orderSource, $orderLocalId)->first();
+
+        if ($row !== null && !Times::same($row, 'cancelled_at', $at)) {
+            $this->row($connection, $orderSource, $orderLocalId)->update($values + Times::columns($this->db(), self::TABLE, 'waiting_since', null));
+        } elseif (isset($row->cancelled_ts) && (int) $row->cancelled_ts !== $at->getTimestamp()) {
+            // A worker of an older version began this cancellation and left the seconds of the one before.
+            $this->row($connection, $orderSource, $orderLocalId)->update($values);
+        }
     }
 
     /** Starts the count of a begun cancellation's wait unless it runs already. */
     public function wait(Connection $connection, string $orderSource, string $orderLocalId): void
     {
-        $this->row($connection, $orderSource, $orderLocalId)->whereNull('waiting_since')->update(['waiting_since' => Carbon::now()]);
+        $this->row($connection, $orderSource, $orderLocalId)->whereNull('waiting_since')
+            ->update(Times::columns($this->db(), self::TABLE, 'waiting_since', Carbon::now(), Times::LATER));
     }
 
     public function end(Connection $connection, string $orderSource, string $orderLocalId): void

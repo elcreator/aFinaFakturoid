@@ -172,7 +172,8 @@ final class Cancellations
         $intent = $this->references->correction($connection, $order) !== null ? null
             : $this->intents?->find($connection->id(), Corrections::operationKey($connection, $order, Corrections::CANCEL));
 
-        return $intent?->sentAt === null ? null : Carbon::parse($intent->sentAt);
+        // Written from the Clock, so in UTC (InvoiceIssuer::create()).
+        return $intent?->sentAt === null ? null : Carbon::parse($intent->sentAt, 'UTC');
     }
 
     /**
@@ -186,10 +187,9 @@ final class Cancellations
     public function ask(Connection $connection, OrderSnapshot $order, FakturoidClient $client, ?Carbon $at): array
     {
         $subject = SubjectResolver::orderKey($order);
-        $since = $at === null ? '1970-01-01 00:00:00' : $at->copy()->setTimezone(Carbon::now()->getTimezone())->format('Y-m-d H:i:s');
 
         foreach (self::ASKED as $code) {
-            if (($ids = $this->reviews->idsSince($connection->id(), $code, $subject, $since)) !== []) {
+            if (($ids = $this->reviews->idsSince($connection->id(), $code, $subject, $at)) !== []) {
                 return ['skipped' => 'asked', 'review_id' => end($ids)];
             }
         }

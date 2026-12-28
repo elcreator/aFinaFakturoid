@@ -956,7 +956,7 @@ it('lists with an unlinked refund under review the order\'s items it may belong 
     $row = DB::table('fakturoid_refunds')->first();
     $key = "order:{$row->order_source}:{$row->order_local_id}";
     DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE, 'created_at' => '2026-12-08 10:00:00']);
-    $at = fn (int $id, string $time) => DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $id)->update(['created_at' => $time]);
+    $at = fn (int $id, string $time) => DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $id)->update(['created_at' => $time, 'created_ts' => null]);
     $before = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, $key);
     $at($before->id, '2026-12-08 09:59:59');
     $this->s['reviews']->resolve($before->id, 'admin', 'an earlier refund');
@@ -1001,8 +1001,9 @@ it('keeps the close time of a refund\'s review item in UTC when the app runs in 
     $item = $this->s['reviews']->raise($this->s['connection']->id(), 'test', ReviewRequired::REFUND_ON_ADVANCE, "fakturoid_refund:{$row->id}");
     DB::table('fakturoid_refunds')->where('id', $row->id)->update(['status' => 'review', 'review_code' => ReviewRequired::REFUND_ON_ADVANCE, 'review_id' => $item->id]);
     $this->s['reviews']->resolve($item->id, 'admin-7', 'corrected');
-    // Written by Carbon::now() in Prague time (UTC+1 in December).
-    DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $item->id)->update(['updated_at' => '2026-12-10 09:30:00']);
+    // Written by Carbon::now() in Prague time (UTC+1 in December), before the rows kept seconds and a zone.
+    DB::table(\Elcreator\aFinaFakturoid\Review\ReviewQueue::TABLE)->where('id', $item->id)
+        ->update(['updated_at' => '2026-12-10 09:30:00', 'updated_ts' => null, 'day_zone' => null, 'day_zone_from' => null]);
     fakturoidFreeze($this->fake, '2026-12-11T10:00:00Z');
     $zone = date_default_timezone_get();
     date_default_timezone_set('Europe/Prague');
@@ -1028,10 +1029,10 @@ it('resolves a refund under review once: a second person is refused and the firs
     $command = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\AdvancesCommand(), $input, $advances, $this->s['refundDeadlines']);
 
     // Two people who both read the row while it was still open: only the first update lands.
-    $first = $log->resolve((int) $row->id, null, 'corrected by hand', 'alice', '2026-12-09 10:00:00');
-    $second = $log->resolve((int) $row->id, null, 'twice', 'bob', '2026-12-09 10:00:01');
+    $first = $log->resolve((int) $row->id, null, 'corrected by hand', 'alice', new DateTimeImmutable('2026-12-09 10:00:00 UTC'));
+    $second = $log->resolve((int) $row->id, null, 'twice', 'bob', new DateTimeImmutable('2026-12-09 10:00:01 UTC'));
     // A linked item's pass does not take it over either.
-    $linkedPass = $log->resolve((int) $row->id, 99, 'the item was closed', 'admin', '2026-12-09 10:00:02');
+    $linkedPass = $log->resolve((int) $row->id, 99, 'the item was closed', 'admin', new DateTimeImmutable('2026-12-09 10:00:02 UTC'));
     $refused = $this->s['refundDeadlines']->resolveUnlinked((int) $row->id, 'third', 'console');
     [$code, $out] = $command(['--resolve-refund' => (string) $row->id, '--reason' => 'fourth']);
     $after = DB::table('fakturoid_refunds')->first();

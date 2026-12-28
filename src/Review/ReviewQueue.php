@@ -11,6 +11,7 @@ use Elcreator\aFina\Delivery\Parking;
 use Elcreator\aFina\Delivery\Subject;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Http\Redactor;
+use Elcreator\aFinaFakturoid\Support\Times;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -48,6 +49,7 @@ final class ReviewQueue
         }
 
         $now = Carbon::now();
+        $changed = Times::columns($this->db(), self::TABLE, 'updated_at', $now);
         $json = json_encode(self::safeDetails($details), JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
 
         $open = $this->openQuery($connectionId, $code, $subjectKey);
@@ -62,14 +64,12 @@ final class ReviewQueue
             'count' => 1,
             'status' => ReviewItem::OPEN,
             'open_marker' => true,
-            'created_at' => $now,
-            'updated_at' => $now,
-        ]) === 1) {
+        ] + Times::columns($this->db(), self::TABLE, 'created_at', $now) + $changed + Times::zone($this->db(), self::TABLE)) === 1) {
             return self::hydrate($open->clone()->first() ?? throw new \RuntimeException('The review item was not stored.'));
         }
 
         // Already open: count the repeat on that item.
-        $open->clone()->update(['count' => DB::raw('count + 1'), 'details' => $json, 'updated_at' => $now]);
+        $open->clone()->update(['count' => DB::raw('count + 1'), 'details' => $json] + $changed);
         $row = $open->first();
 
         // Closed between the insert and the update: open a new one.
@@ -177,11 +177,14 @@ final class ReviewQueue
         return $row === null ? null : self::hydrate($row);
     }
 
-    /** @return list<int> ids of the items of a connection, code and subject raised since `$since` (its second included), oldest first */
-    public function idsSince(string $connectionId, string $code, string $subjectKey, string $since): array
+    /** @return list<int> ids of the items of a connection, code and subject raised since `$since` (its second included; null: ever), oldest first */
+    public function idsSince(string $connectionId, string $code, string $subjectKey, ?\DateTimeInterface $since): array
     {
         return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('code', $code)->where('subject_key', $subjectKey)
-            ->where('created_at', '>=', $since)->orderBy('id')->pluck('id')->map(static fn ($id) => (int) $id)->all();
+            ->orderBy('id')->get()
+            // In the hour the clocks repeat the later moment counts, so an item already raised is not raised again.
+            ->filter(static fn (object $row) => $since === null || Times::fixed($row, 'created_at', Times::LATER)?->getTimestamp() >= $since->getTimestamp())
+            ->map(static fn (object $row) => (int) $row->id)->values()->all();
     }
 
     /** The latest closed (resolved or dismissed) item of a connection, code and subject, if any. */
@@ -240,7 +243,14 @@ final class ReviewQueue
     public function openCount(?\DateTimeInterface $since = null): int
     {
         return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)
-            ->when($since !== null, static fn ($q) => $q->where('created_at', '>=', Carbon::instance($since)->setTimezone(Carbon::now()->getTimezone())->format('Y-m-d H:i:s')))
+            ->when($since !== null, function ($q) use ($since) {
+                $local = Carbon::instance($since)->setTimezone(date_default_timezone_get())->format('Y-m-d H:i:s');
+
+                return Times::has($this->db(), self::TABLE, 'created_ts')
+                    ? $q->where(static fn ($q) => $q->where('created_ts', '>=', $since->getTimestamp())
+                        ->orWhere(static fn ($q) => $q->whereNull('created_ts')->where('created_at', '>=', $local)))
+                    : $q->where('created_at', '>=', $local);
+            })
             ->count();
     }
 
@@ -317,8 +327,7 @@ final class ReviewQueue
             'open_marker' => null,
             'resolved_by' => trim($actorId),
             'reason' => trim($reason) === '' ? null : Redactor::text(trim($reason), [], 500),
-            'updated_at' => Carbon::now(),
-        ]);
+        ] + Times::columns($this->db(), self::TABLE, 'updated_at', Carbon::now()) + Times::zone($this->db(), self::TABLE));
     }
 
     private function openQuery(string $connectionId, string $code, string $subjectKey): \Illuminate\Database\Query\Builder
@@ -344,6 +353,11 @@ final class ReviewQueue
             $row->reason === null ? null : (string) $row->reason,
             (string) $row->created_at,
             (string) $row->updated_at,
+            Times::fixed($row, 'created_at')?->getTimestamp(),
+            // The later one: a worker of an older version may have closed the item without the seconds.
+            Times::read($row, 'updated_at', Times::LATER)?->getTimestamp(),
+            isset($row->day_zone) ? (string) $row->day_zone : null,
+            isset($row->day_zone_from) ? (string) $row->day_zone_from : null,
         );
     }
 
