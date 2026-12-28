@@ -127,6 +127,8 @@ use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ResolvesWithNotice;
 use Elcreator\aFina\Review\ReviewSources;
+use Elcreator\aFina\Setup\PackageSetup;
+use Elcreator\aFina\Setup\SetupChecks;
 use Elcreator\aFinaFakturoid\Routing\Router;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
 use Elcreator\aFinaFakturoid\Quota\QuotaBudget;
@@ -220,6 +222,11 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
 
             $sources->add(new FakturoidConnectionSource(static fn () => $app->make(FakturoidClients::class), static fn () => $app->make(BuyerMailGate::class)));
         });
+        // aFina compares the zone the invoices are dated in with the time zone of the business (TZ15b, aFina TZ16a+).
+        if (property_exists(PackageSetup::class, 'booksZone')) {
+            $this->whenResolved(SetupChecks::class, static fn (SetupChecks $checks, Container $app) => $checks->describe(self::PROVIDER,
+                static fn (Connection $connection): PackageSetup => new PackageSetup(booksZone: $app->make(Settings::class)->timeZone($connection)->getName())));
+        }
         // By name: an older aFina has no such class, and the callback never runs.
         $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, Container $app) => $senders->register($app->make(FakturoidMailSender::class)));
         $this->whenResolved(SubscriptionRegistry::class, fn (SubscriptionRegistry $registry, Container $app) => $this->subscribe($registry, $app));

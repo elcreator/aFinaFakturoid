@@ -23,6 +23,7 @@ use Elcreator\aFina\References\ExternalIdentity;
 use Elcreator\aFina\References\ExternalReferenceRepository;
 use Elcreator\aFina\References\ReferenceBinding;
 use Elcreator\aFina\References\ReferenceQuery;
+use Elcreator\aFina\Support\EventTime;
 use Elcreator\aFina\Support\SiteDay;
 use Elcreator\aFinaFakturoid\Account\AccountSnapshots;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
@@ -1074,17 +1075,35 @@ final class CaptureRecorder
      * document). A part of what is open is adopted by itself: advances on a proforma come in parts. Its variable symbol
      * is the reference that links it to a receipt a person recorded in the shop with the same one; it is no part of
      * the movement's identity. An aFina with days of the website (SiteDay, 0.1.87+) is told the day itself, an older one
-     * the time.
+     * the time. With the day goes `fakturoid.timezone`, the zone it is a day of (providerZone()).
      *
      * @param list<AdoptionTarget> $candidates
      */
     private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt, ?string $day): ExternalMovement
     {
         $siteDays = class_exists(SiteDay::class);
+        $told = $siteDays ? ['occurredOn' => $day] : [];
+
+        // A movement recorded before keeps its zone; the ledger takes this one for a new movement only.
+        if ($siteDays && $day !== null && ($zone = $this->providerZone($connection)) !== null) {
+            $told['dayZone'] = $zone;
+        }
 
         return new ExternalMovement(self::SOURCE, $connection->id(), $connection->environment(), $connection->accountKey(), ExternalMovement::PAYMENT, (string) $payment['id'],
             new Money((int) $payment['amount_minor'], $currency), $candidates, '', ExternalMovement::REMOTE, null, true, $siteDays ? null : $occurredAt, self::METHOD, $kind,
-            $payment['variable_symbol'], ...($siteDays ? ['occurredOn' => $day] : []));
+            $payment['variable_symbol'], ...$told);
+    }
+
+    /** `fakturoid.timezone` for an aFina that takes the zone of a movement; null without one, or when it is no IANA name. */
+    private function providerZone(Connection $connection): ?string
+    {
+        if (!property_exists(ExternalMovement::class, 'dayZone')) {
+            return null;
+        }
+
+        $zone = (string) $this->settings->get($connection, 'fakturoid.timezone', 'Europe/Prague');
+
+        return EventTime::isZone($zone) ? $zone : null;
     }
 
     /**
@@ -1099,14 +1118,19 @@ final class CaptureRecorder
     }
 
     /**
-     * The time of a capture, null while its day has not begun at the website, as Finance refuses events from the future. On
+     * The time of a capture, null while its day has not begun, as Finance refuses events from the future: at the website,
+     * and in Fakturoid's zone where the movement names it (providerZone()). Both, as a movement recorded before keeps the
+     * website's. On
      * an aFina before 0.1.87 it is noon, or the start of its UTC day while noon is still ahead, and null while that day has
      * not begun (just after midnight east of UTC).
      */
     private function capturedAt(Connection $connection, string $paidOn): ?string
     {
         if (class_exists(SiteDay::class)) {
-            return SiteDay::hasBegun($paidOn) ? SiteDay::at($paidOn)->format(self::TIME) : null;
+            $zone = $this->providerZone($connection);
+            $begun = SiteDay::hasBegun($paidOn) && ($zone === null || SiteDay::hasBegun($paidOn, $zone));
+
+            return $begun ? SiteDay::at($paidOn)->format(self::TIME) : null;
         }
 
         $noon = $this->noon($connection, $paidOn);

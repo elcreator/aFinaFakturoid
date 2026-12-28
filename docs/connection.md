@@ -183,6 +183,20 @@ aFina's integration guide describes. The older columns are still written as befo
 - With an older aFina the columns stay empty and everything works as before. They are filled only for rows written
   after aFina is updated; older ones are read in the website's time zone.
 
+### The zone of Fakturoid's days
+
+`fakturoid.timezone` is the zone of the days Fakturoid tells and of the dates the package writes. It is neither the
+website's time zone nor the time zone of the business, and none of the three is taken from another.
+
+- **Bank payments.** With an aFina that takes the zone of a movement, the day of a bank payment is reported together with
+  `fakturoid.timezone`, and aFina keeps both. The payment is recorded once its day has begun there and at the website.
+  A movement recorded before keeps its zone, and nothing is reported again. A value that is no IANA name, such as an
+  offset, is not passed on: the website's zone is kept.
+- **Invoices** keep taking `issued_on` in `fakturoid.timezone`. With an aFina that has the setting *Time zone of the
+  business*, its setup check `business_zone` names a connection whose days can differ from the business's. Nothing is
+  changed or held back.
+- With an older aFina all stays as it was.
+
 ## MCP tools for AI agents
 
 With eMCP (evolution-cms/emcp, optional) installed, the package adds four tools to aFina's MCP server. They are not registered when the package (`enabled`) or `mcp.enabled` is false, and a site without eMCP loads nothing of them. `mcp.server` names another eMCP server.

@@ -321,7 +321,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   itself, and days follow the website's time zone (the EVO setting `site_timezone`): Finance records the payment on that
   day at the website. A payment whose day has not begun at the website waits without a review (held, `day_ahead`) until
   the hourly `fakturoid:advances`, as Finance takes no time ahead. One dated later than today both at the website and in
-  `fakturoid.timezone` is held for a person (`date_invalid`). An older aFina compares UTC days: there the payment is
+  `fakturoid.timezone` is held for a person (`date_invalid`). An aFina that takes the zone of a movement is told the day as
+  one of `fakturoid.timezone`: the payment also waits until the day has begun there, and Finance records it on that day in
+  that zone ([The zone of Fakturoid's days](connection.md#the-zone-of-fakturoids-days)). An older aFina compares UTC days: there the payment is
   dated noon of its day in `fakturoid.timezone`, or the start of the same UTC day while noon is still ahead, and waits
   until that UTC day has begun. Either way the day told never depends on when the payment is read.
 - **A changed day is asked about once.** With aFina 0.1.86 and later (and its migrations run), a day changed in Fakturoid
