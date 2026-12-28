@@ -379,7 +379,8 @@ final class InvoiceDelivery
             return $hold() + ['cancellation' => ['skipped' => 'other_environment']];
         }
 
-        $origin = $this->origins?->judge($connection, $event, $order, $this->cancellations->correctionSentAt($connection, $order)) ?? new CancellationOrigin(CancellationOrigin::ASK);
+        $sentAt = $this->cancellations->correctionSentAt($connection, $order);
+        $origin = $this->origins?->judge($connection, $event, $order, $sentAt) ?? new CancellationOrigin(CancellationOrigin::ASK);
 
         if ($origin->verdict === CancellationOrigin::LATER) {
             return $receipt + ['cancellation' => ['skipped' => 'later_event']];
@@ -389,8 +390,10 @@ final class InvoiceDelivery
             return $receipt + ['cancellation' => $this->cancellations->ask($connection, $order, $this->clients->forConnection($connection), $origin->at)];
         }
 
+        // aFina's record of the change is gone: a correction already sent keeps the day it was sent with.
+        $day = !$origin->recorded && $sentAt?->greaterThanOrEqualTo($origin->at) ? $this->cancellations->correctionSentDay($connection, $order) : null;
+        $day ??= $origin->at->copy()->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
         $this->waits?->begin($connection, $event->source, $event->source_entity_id, $origin->at);
-        $day = $origin->at->copy()->setTimezone($this->settings->timeZone($connection))->format('Y-m-d');
 
         try {
             $cancellation = $this->cancellations->order($connection, $order, $this->clients->forConnection($connection), $day,

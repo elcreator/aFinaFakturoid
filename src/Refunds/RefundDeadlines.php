@@ -13,6 +13,7 @@ use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\Dates;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Elcreator\aFinaFakturoid\Support\Times;
 
 /**
  * The deadline of a refund's correction and its alerts (owner default 2026-12-08, as for advances):
@@ -102,7 +103,7 @@ final class RefundDeadlines
                 $item = $row->status === RefundLog::REVIEW ? $this->closedItem($row) : null;
 
                 if ($item !== null) {
-                    if ($this->log->resolve((int) $row->id, $item->id, $item->reason, $item->resolvedBy, self::utc($item->updatedAt))) {
+                    if ($this->log->resolve((int) $row->id, $item->id, $item->reason, $item->resolvedBy, $item->changed(), $item->dayZone, $item->dayZoneFrom)) {
                         $out['closed'] += $this->close($connection, $row, 'The refund\'s review was closed.');
                     }
 
@@ -153,7 +154,7 @@ final class RefundDeadlines
             return 'connection_unknown';
         }
 
-        if (!$this->log->resolve($rowId, null, $reason, $by, self::utc($this->clock->now()))) {
+        if (!$this->log->resolve($rowId, null, $reason, $by, $this->clock->now())) {
             return 'already_resolved';
         }
 
@@ -181,7 +182,7 @@ final class RefundDeadlines
         }
 
         return $this->reviews->idsSince((string) $row->connection_id, (string) $row->review_code,
-            substr("order:{$row->order_source}:{$row->order_local_id}", 0, 128), (string) $row->created_at);
+            substr("order:{$row->order_source}:{$row->order_local_id}", 0, 128), Times::fixed($row, 'created_at'));
     }
 
     /** @return list<object> */
@@ -262,13 +263,5 @@ final class RefundDeadlines
         $item = $row->review_id !== null ? $this->reviews->find((int) $row->review_id) : null;
 
         return $item !== null && !$item->isOpen() ? $item : null;
-    }
-
-    private static function utc(\DateTimeInterface|string $at): string
-    {
-        // A stored time without a zone was written by Carbon::now() in the default (app) zone.
-        $time = is_string($at) ? new \DateTimeImmutable($at) : \DateTimeImmutable::createFromInterface($at);
-
-        return $time->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 }

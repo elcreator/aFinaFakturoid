@@ -7,7 +7,9 @@ namespace Elcreator\aFinaFakturoid\Console;
 use Elcreator\aFinaFakturoid\Advances\AdvanceDeadlines;
 use Elcreator\aFinaFakturoid\Advances\RemovedImports;
 use Elcreator\aFinaFakturoid\Refunds\RefundDeadlines;
+use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Support\Lang;
+use Elcreator\aFinaFakturoid\Support\Times;
 use Illuminate\Console\Command;
 
 /**
@@ -55,7 +57,7 @@ class AdvancesCommand extends Command
 
             if ($error === 'already_resolved') {
                 $row = $refunds->row((int) $resolve);
-                $this->error(Lang::get('console_refund_resolve_taken', ['id' => $resolve, 'by' => $row?->resolved_by ?? '-', 'at' => $row?->resolved_at ?? '-',
+                $this->error(Lang::get('console_refund_resolve_taken', ['id' => $resolve, 'by' => $row?->resolved_by ?? '-', 'at' => $row === null ? '-' : Times::text(RefundLog::resolvedAt($row), $row->resolved_zone ?? null),
                     'reason' => $row?->resolution_reason ?? '-']));
 
                 return self::FAILURE;

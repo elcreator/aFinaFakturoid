@@ -4,7 +4,6 @@
 
 namespace Elcreator\aFinaFakturoid\Review;
 
-use Carbon\Carbon;
 use Elcreator\aFina\Review\ResolvesWithAction;
 use Elcreator\aFina\Review\ResolvesWithActionInputs;
 use Elcreator\aFina\Review\ReviewAction;
@@ -102,7 +101,7 @@ class FakturoidReviewSource implements ResolvesWithAction
             (string) $item->id,
             $item->code,
             $item->subjectKey,
-            Carbon::parse($item->createdAt),
+            $item->raised(),
             Lang::has("error_{$code}") ? Lang::get("error_{$code}") : Lang::get('review_title', ['code' => $item->code]),
             Lang::has("remedy_{$code}") ? Lang::get("remedy_{$code}") : Lang::get('review_remedy'),
             $details,
