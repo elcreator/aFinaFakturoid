@@ -402,7 +402,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(BuyerMailReports::class),
         ));
         $this->app->singleton(BuyerMailGate::class, static fn ($app) => new BuyerMailGate(
-            static fn (): ?BuyerMails => class_exists(BuyerMails::class) ? $app->make(BuyerMails::class) : null,
+            static fn (): ?BuyerMails => $app->bound(BuyerMails::class) ? $app->make(BuyerMails::class) : null,
             static fn (): BuyerMailSetting => $app->make(BuyerMailSetting::class),
         ));
         $this->app->singleton(BuyerMailReports::class, static fn ($app) => new BuyerMailReports(
