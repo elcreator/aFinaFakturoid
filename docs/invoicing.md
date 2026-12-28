@@ -501,7 +501,7 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `fakturoid_refund:<id>`), so two refunds of one order are closed apart. A refund under review from before that link
   which could not be linked unambiguously is listed by `fakturoid:advances --unlinked-refunds` and resolved by hand
   with `--resolve-refund=<id> --reason="…"` (its alert names the action); the row keeps the reason, who and when
-  (`resolution_reason`, `resolved_by`, `resolved_at`). A refund whose own item a person closes is resolved with that
+  (`resolution_reason`, `resolved_by`, `resolved_at` in UTC). A refund whose own item a person closes is resolved with that
   person, time and reason copied from the item. Either way only the first close counts: a second one is refused with
   who resolved it, and the first reason stays. **Known limit:** the backfill links a legacy refund only to the one item
   of its order and code raised since the row's second, raised after it, that no other refund of the order made by then
@@ -754,7 +754,9 @@ A tax document cannot be taken back, so the package asks aFina what the event di
   order is dead in aFina's Deliveries, redelivering it lets the package do the same by itself. `fakturoid:refund` is not for this: it records money sent back.
 - **Dates of a correction.** Its taxable supply date is the day the order's status changed, in `fakturoid.timezone`, as
   aFina recorded it: for a change only its scan sees, a minute or so later, and several changes between two scans are one. A
-  Slovak one keeps the invoice's (LB-SK-VAT-74-3C). Its date of issue is the day it is issued.
+  Slovak one keeps the invoice's (LB-SK-VAT-74-3C). Its date of issue is the day it is issued. When aFina's record of the
+  change is erased, a correction already sent keeps the day it was sent with on every retry; one sent before the package
+  kept that day is dated by the time it was sent.
 - **aFina's version.** The record is read through aFina's `OrderStatusHistoryInterface`. An aFina without it knows no
   cancellation to be fresh, so every cancelled order with an open document gets the review. The same holds for an order
   source other than sCommerce that neither keeps aFina's source journal nor binds that interface.

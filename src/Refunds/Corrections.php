@@ -77,6 +77,8 @@ final class Corrections
     /** What a cancelled order leaves of its unpaid invoice after a partial correction: aFina's ledger holds it, Fakturoid takes no second correction. */
     public const CANCEL_REST = 'cancel-rest';
     public const GROSS = 'from_total_with_vat';
+    /** The term of a correction's intent that keeps the day it was sent with. */
+    public const SENT_DAY = 'corrected_on';
 
     public function __construct(
         private readonly InvoiceIssuer $issuer,
@@ -244,7 +246,8 @@ final class Corrections
             ], static fn ($v) => $v !== null);
 
             try {
-                $correction = $this->issuer->create($connection, $order, $payload, $client, $intent, ['total_minor' => -$expectedMinor, 'currency' => $issued->currency],
+                $correction = $this->issuer->create($connection, $order, $payload, $client, $intent,
+                    ['total_minor' => -$expectedMinor, 'currency' => $issued->currency, 'terms' => [self::SENT_DAY => $day]],
                     function (ConnectionInterface $db) use ($intent, $order, $issued): void {
                         if ($this->intents->othersMayExist($intent, $db)) {
                             throw self::exists($order, $issued, null);

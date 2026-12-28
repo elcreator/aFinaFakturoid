@@ -65,6 +65,7 @@ it('ships the table migration and the quota warning day, and creates the four §
         '2026_12_22_100002_add_fakturoid_payment_intents_export_unended.php',
         '2026_12_22_100003_split_fakturoid_refunds_allocation_decision.php',
         '2026_12_24_100001_add_fakturoid_advances_day_changed.php',
+        '2026_12_28_100001_add_fakturoid_event_times.php',
     ]);
 
     ($this->migration)()->up();

@@ -95,7 +95,7 @@ final class CancellationOrigins
         foreach ([$this->waits->cancelledAt($connection, $order->source, $order->localId), $sent] as $begun) {
             // Begun before the latest cancellation: that was an earlier one, and the order was restored since.
             if ($begun !== null && ($at === null || $begun->greaterThanOrEqualTo($at))) {
-                return new CancellationOrigin(CancellationOrigin::RUN, $at ?? $begun);
+                return new CancellationOrigin(CancellationOrigin::RUN, $at ?? $begun, $at !== null);
             }
         }
 

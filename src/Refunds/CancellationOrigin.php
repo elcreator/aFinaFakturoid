@@ -16,8 +16,11 @@ final readonly class CancellationOrigin
     /** Old, or not known to be fresh: a person decides. */
     public const ASK = 'ask';
 
-    /** @param Carbon|null $at when the order was cancelled, to the second; never null for RUN */
-    public function __construct(public string $verdict, public ?Carbon $at = null)
+    /**
+     * @param Carbon|null $at when the order was cancelled, to the second; never null for RUN
+     * @param bool $recorded whether `$at` is aFina's record of the change; false: what the package kept or sent
+     */
+    public function __construct(public string $verdict, public ?Carbon $at = null, public bool $recorded = true)
     {
     }
 }

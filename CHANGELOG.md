@@ -13,6 +13,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Fixed
 
+- Times keep their moment and time zone (TZ10, aFina 0.1.89 and later). A payment the package sent in the hour the clocks repeat in autumn is no longer taken for a bank payment. The time a cancellation's correction was sent is read in UTC, as it is written: it was off by the website's offset, and could date the correction when aFina's record of the cancellation was erased. A retry of such a correction keeps the day it was sent with. The wait of a cancelled order for an open payment, and the day of the cancellation, no longer move with the website's time zone. `fakturoid:reviews` and `fakturoid:advances --resolve-refund` name the time zone of the times they show. Upgrade: stop the workers, run the migration (new columns in four tables, older columns unchanged) with aFina 0.1.89 or later, and look in the log for rows in the repeated hour. With an older aFina only the reading in UTC and the kept day change. See [docs/connection.md](docs/connection.md#times-and-time-zones)
 - An identified person (Slovakia § 7a, Czechia § 6g to 6i) can invoice a business in another country with reverse charge when `fakturoid.tax_scenario` maps it; the order was refused with `TAX_SCENARIO_UNSUPPORTED`. Nothing changes without the mapping
 
 ### Changed

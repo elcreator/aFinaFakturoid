@@ -278,8 +278,8 @@ final class CorrectionAdoptions
             return $this->reviews->dismiss($item->id, $actor, $reason);
         }
 
-        return $this->close($blocked['row'], $item, ['status' => RefundLog::RESOLVED, 'decision' => RefundLog::NOT_DUE, 'resolution_reason' => mb_substr($reason, 0, 191), 'resolved_by' => mb_substr($actor, 0, 64),
-            'resolved_at' => Carbon::now()], fn () => $this->reviews->dismiss($item->id, $actor, $reason));
+        return $this->close($blocked['row'], $item, ['status' => RefundLog::RESOLVED, 'decision' => RefundLog::NOT_DUE, 'resolution_reason' => mb_substr($reason, 0, 191), 'resolved_by' => mb_substr($actor, 0, 64)]
+            + $this->log->resolution(Carbon::now()), fn () => $this->reviews->dismiss($item->id, $actor, $reason));
     }
 
     /**

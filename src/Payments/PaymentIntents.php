@@ -9,6 +9,7 @@ use Elcreator\aFinaFakturoid\Advances\Advances;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Export\Capture;
 use Elcreator\aFinaFakturoid\Support\Locks;
+use Elcreator\aFinaFakturoid\Support\Times;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -253,16 +254,16 @@ final class PaymentIntents
     /**
      * Notes that the intent's payment is about to be sent: the window it may appear in.
      *
-     * @return array{first_sent_at: mixed, sent_at: mixed} what was there before, for restoreSent()
+     * @return array<string, mixed> what was there before (`first_sent_at`, `sent_at` and their seconds), for restoreSent()
      */
     public function markSent(PaymentIntent $intent, \DateTimeInterface $at): array
     {
-        // Stored in the default timezone, as classify() reads it back.
-        $at = Carbon::instance($at)->setTimezone(date_default_timezone_get());
-        $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first(['first_sent_at', 'sent_at']);
-        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(['first_sent_at' => $row?->first_sent_at ?? $at, 'sent_at' => $at, 'updated_at' => Carbon::now()]);
+        $first = Times::columns($this->db(), self::TABLE, 'first_sent_at', $at);
+        $last = Times::columns($this->db(), self::TABLE, 'sent_at', $at, Times::LATER);
+        $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first(array_keys($first + $last));
+        $this->db()->table(self::TABLE)->where('id', $intent->id)->update(($row?->first_sent_at === null ? $first : []) + $last + ['updated_at' => Carbon::now()]);
 
-        return ['first_sent_at' => $row?->first_sent_at, 'sent_at' => $row?->sent_at];
+        return $row === null ? array_fill_keys(array_keys($first + $last), null) : (array) $row;
     }
 
     /** aFina could not end the intent's export as failed although nothing was sent: fakturoid:poll tries again. */
@@ -333,7 +334,7 @@ final class PaymentIntents
     /**
      * Undoes markSent() for an attempt that did not leave.
      *
-     * @param array{first_sent_at: mixed, sent_at: mixed} $previous
+     * @param array<string, mixed> $previous
      */
     public function restoreSent(PaymentIntent $intent, array $previous): void
     {
@@ -399,7 +400,6 @@ final class PaymentIntents
             }
 
             $time = static fn (mixed $v): ?int => is_string($v) && $v !== '' && strtotime($v) !== false ? strtotime($v) : null;
-            $stamp = static fn (mixed $v): ?int => $v === null || $v === '' ? null : Carbon::parse((string) $v)->getTimestamp();
 
             foreach ($groups as $key => $group) {
                 [$amount, $paidOn] = explode('|', $key, 2);
@@ -408,8 +408,10 @@ final class PaymentIntents
                 foreach ($rows as $r) {
                     if ($r->status === self::PENDING && $r->payment_id === null && $r->sent_at !== null && (int) $r->amount_minor === (int) $amount
                         && strtoupper((string) $r->currency) === strtoupper($currency) && substr((string) $r->paid_on, 0, 10) === $paidOn) {
-                        $sent = (int) $stamp($r->sent_at);
-                        $windows[(int) $r->id] = ['from' => (int) $stamp($r->first_sent_at ?? $r->sent_at), 'until' => $sent + $marginSeconds, 'passed' => $now > $sent + $marginSeconds];
+                        // Where a row allows two moments (the hour the clocks repeat) the wider window: own money is never taken for a bank payment.
+                        $sent = (int) Times::read($r, 'sent_at', Times::LATER)?->getTimestamp();
+                        $from = (int) (Times::read($r, 'first_sent_at', Times::EARLIER) ?? Times::read($r, 'sent_at', Times::EARLIER))?->getTimestamp();
+                        $windows[(int) $r->id] = ['from' => $from, 'until' => $sent + $marginSeconds, 'passed' => $now > $sent + $marginSeconds];
                     }
                 }
 

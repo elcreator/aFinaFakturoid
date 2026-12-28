@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
+use Elcreator\aFinaFakturoid\Support\Times;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
 
@@ -147,9 +148,10 @@ final class RefundLog
 
     /**
      * Resolves a row still under review and linked to `$reviewId` (null: to no item), keeping who, when and why; answers
-     * false when it was not so any more (another person or pass got there first), and nothing is overwritten.
+     * false when it was not so any more (another person or pass got there first), and nothing is overwritten. `$zone` is
+     * the time zone kept with the decision; null for the website's.
      */
-    public function resolve(int $id, ?int $reviewId, ?string $reason, ?string $by, string $at): bool
+    public function resolve(int $id, ?int $reviewId, ?string $reason, ?string $by, \DateTimeInterface $at, ?string $zone = null, ?string $zoneFrom = null): bool
     {
         $query = $this->db()->table(self::TABLE)->where('id', $id)->where('status', self::REVIEW);
         $query = $reviewId === null ? $query->whereNull('review_id') : $query->where('review_id', $reviewId);
@@ -158,9 +160,31 @@ final class RefundLog
             'status' => self::RESOLVED,
             'resolution_reason' => $reason === null || $reason === '' ? null : mb_substr($reason, 0, 191),
             'resolved_by' => $by === null || $by === '' ? null : mb_substr($by, 0, 64),
-            'resolved_at' => $at,
             'updated_at' => Carbon::now(),
-        ]) === 1;
+            'resolved_at' => Carbon::instance($at)->utc(), // in UTC as ever, unlike the other columns
+        ] + $this->resolution($at, $zone, $zoneFrom)) === 1;
+    }
+
+    /**
+     * When a refund was resolved in local time, with the seconds and the zone where the table has them.
+     *
+     * @return array<string, mixed>
+     */
+    public function resolution(\DateTimeInterface $at, ?string $zone = null, ?string $zoneFrom = null): array
+    {
+        return Times::columns($this->db(), self::TABLE, 'resolved_at', $at) + Times::zone($this->db(), self::TABLE, 'resolved_zone', $zone, $zoneFrom);
+    }
+
+    /** When the row was resolved. Without its seconds: `resolved_at` is in UTC, only NOT_DUE was written in local time. */
+    public static function resolvedAt(object $row): ?Carbon
+    {
+        if (($row->resolved_at ?? null) === null || isset($row->resolved_ts)) {
+            return isset($row->resolved_at) ? Carbon::createFromTimestamp((int) $row->resolved_ts) : null;
+        }
+
+        return ($row->decision ?? null) === self::NOT_DUE
+            ? Times::fixed((object) ['resolved_at' => $row->resolved_at, 'day_zone' => $row->resolved_zone ?? null], 'resolved_at')
+            : Carbon::parse((string) $row->resolved_at, 'UTC');
     }
 
     /**
