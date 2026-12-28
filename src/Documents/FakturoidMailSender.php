@@ -45,6 +45,8 @@ final class FakturoidMailSender implements SendsBuyerMail
     public const CANCELLED = 'EMAIL_DOCUMENT_CANCELLED';
     public const PROFORMA_PAID = 'EMAIL_PROFORMA_PAID';
     public const ADVANCES_IN_REVIEW = 'EMAIL_ADVANCES_IN_REVIEW';
+    /** The contact all private buyers share has an address for copies, which would get every buyer's document. */
+    public const SHARED_COPY = 'EMAIL_SHARED_CONTACT_COPY';
     /** Fakturoid thanks only by a flag on a payment that is being written. */
     public const THANKS_WITH_PAYMENT = 'EMAIL_THANKS_WITH_PAYMENT_ONLY';
 
@@ -117,6 +119,14 @@ final class FakturoidMailSender implements SendsBuyerMail
             // Somebody e-mailed it from Fakturoid. A person who has it sent again knows that.
             if ($sentAt !== null && $mail->resendOf === null) {
                 return MailOutcome::sent();
+            }
+
+            $contact = (int) ($document['subject_id'] ?? 0);
+
+            // Fakturoid adds the contact's copy address by itself, and no documented field prevents it.
+            if ($contact > 0 && $contact === (int) $this->settings->get($connection, 'subjects.catch_all_subject_id')
+                && trim((string) (((array) $client->get("subjects/{$contact}.json")->data)['email_copy'] ?? '')) !== '') {
+                return MailOutcome::refused(self::SHARED_COPY);
             }
 
             $this->jobs->enqueue(EmailProofJob::request($connection, $id, $claim, $sentAt, $this->clock->now(), EmailJob::window($this->settings, $connection) + 1));

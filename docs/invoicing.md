@@ -143,7 +143,7 @@ check says so with `old_email_settings` and the connection stays active.
 - **When Fakturoid sends.** Only when aFina hands an e-mail over, once. aFina does so with its command `afina:buyer-mails:send`, which
   the CMS scheduler runs every minute and which needs the shop's order source; without it the e-mail is given up after 3 days. The recipient is the address of the order, so buyers who
   share one contact work too. Subject and text are those of the Fakturoid account. The contact's address for copies, if it has one,
-  gets a copy: leave it empty on a shared contact.
+  gets a copy. On the contact all private buyers share leave it empty: while it is set, nothing is e-mailed for them.
 - **A lost answer is not repeated.** The job `fakturoid.email_proof` looks once whether `sent_at` proves the e-mail. If not, aFina's
   Reviews ask a person. "Send again" in aFina works.
 - **Thanks for a payment.** Asked right before the payment is written. Fakturoid thanks only when aFina chose Fakturoid for it and
@@ -156,6 +156,7 @@ Codes in aFina's list of e-mails: `EMAIL_PLAN_REQUIRED`, `EMAIL_DELIVERY_DISABLE
 | Code | Why |
 |---|---|
 | `EMAIL_NO_CONNECTION` | The connection of the document is gone |
+| `EMAIL_SHARED_CONTACT_COPY` | The contact all private buyers share (`subjects.catch_all_subject_id`) has an address for copies, which would get every buyer's document. Remove it in Fakturoid, then have the e-mail sent again |
 | `EMAIL_DOCUMENT_CANCELLED`, `EMAIL_PROFORMA_PAID` | The document is cancelled in Fakturoid, or nothing is left to pay |
 | `EMAIL_ADVANCES_IN_REVIEW` | The review `FINAL_INVOICE_ADVANCES_MISMATCH` is open; tried again |
 | `EMAIL_PACKAGE_DISABLED`, `EMAIL_NOT_SENT` | The package is off, or the e-mail could not be prepared; tried again |

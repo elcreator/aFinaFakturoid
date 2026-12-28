@@ -127,6 +127,18 @@ it('works for buyers who share one contact', function () {
     expect(array_column(($this->messages)(), 'email'))->toBe([FAKTUROID_ORDER_EMAIL]);
 });
 
+it('does not send while the shared contact has an address for copies, and does for a contact of one buyer', function (bool $shared) {
+    ($this->boot)(['invoice' => 'service'], ['invoice' => ['trigger' => 'manual'], 'subjects' => ['catch_all_subject_id' => $shared ? 4242 : 4343]]);
+    $id = ($this->issue)()['invoice_id'];
+    $account = &$this->fake->state()->accounts[FakeFakturoid::ACCOUNT];
+    $account['subjects']['4242'] = ['id' => 4242, 'email_copy' => 'copies@example.test'] + $account['subjects'][(string) $account['invoices'][(string) $id]['subject_id']];
+    $account['invoices'][(string) $id]['subject_id'] = 4242;
+    ($this->work)();
+
+    expect(($this->posts)())->toBe($shared ? 0 : 1)
+        ->and(($this->row)())->toMatchObject($shared ? ['status' => 'failed', 'error_code' => 'EMAIL_SHARED_CONTACT_COPY'] : ['status' => 'sent']);
+})->with(['shared' => [true], 'own' => [false]]);
+
 it('e-mails an invoice found again after a lost answer, but not one without a request on record', function () {
     ($this->boot)(['invoice' => 'service'], ['invoice' => ['trigger' => 'manual']]);
     $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json');
