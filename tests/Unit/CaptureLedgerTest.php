@@ -1058,6 +1058,18 @@ it('names fakturoid.timezone as the zone of the bank\'s day and waits until that
     'ahead of the website' => ['Europe/Bratislava', 'Pacific/Auckland', '2027-01-01', '2026-12-31T11:30:00Z', '2026-12-31T23:30:00Z'],
 ])->skip($noProviderZone, 'this aFina takes no zone with a movement');
 
+it('keeps the zone of Fakturoid, not of the business or the website, with three different zones', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => 'America/Chicago']]);
+    ($this->siteZone)('Europe/Bratislava');
+    DB::table('afina_settings')->insert(['kind' => 'business_zone', 'setting_id' => 'time_zone', 'value' => json_encode('America/Los_Angeles'), 'version' => 1]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+
+    expect(Elcreator\aFina\Support\BusinessZone::current()->zone)->toBe('America/Los_Angeles')
+        ->and(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'occurred_on' => '2026-12-07', 'day_zone' => 'America/Chicago']);
+})->skip(fn () => !class_exists('Elcreator\aFina\Support\BusinessZone'), 'this aFina has no time zone of the business');
+
 it('keeps the day of a bank payment through the repeated hour of autumn', function () {
     ($this->setUp)(['fakturoid' => ['timezone' => 'America/New_York']]);
     ($this->siteZone)('Europe/Bratislava');

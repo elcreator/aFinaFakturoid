@@ -224,8 +224,13 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         });
         // aFina compares the zone the invoices are dated in with the time zone of the business (TZ15b, aFina TZ16a+).
         if (property_exists(PackageSetup::class, 'booksZone')) {
-            $this->whenResolved(SetupChecks::class, static fn (SetupChecks $checks, Container $app) => $checks->describe(self::PROVIDER,
-                static fn (Connection $connection): PackageSetup => new PackageSetup(booksZone: $app->make(Settings::class)->timeZone($connection)->getName())));
+            $this->whenResolved(SetupChecks::class, static function (SetupChecks $checks, Container $app): void {
+                // A second describe() throws.
+                if (!in_array(self::PROVIDER, $checks->describedProviders(), true)) {
+                    $checks->describe(self::PROVIDER, static fn (Connection $connection): PackageSetup => new PackageSetup(
+                        booksZone: $app->make(Settings::class)->timeZone($connection)->getName()));
+                }
+            });
         }
         // By name: an older aFina has no such class, and the callback never runs.
         $this->whenResolved(BuyerMailSenders::class, static fn (BuyerMailSenders $senders, Container $app) => $senders->register($app->make(FakturoidMailSender::class)));

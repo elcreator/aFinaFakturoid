@@ -1119,8 +1119,8 @@ final class CaptureRecorder
 
     /**
      * The time of a capture, null while its day has not begun, as Finance refuses events from the future: at the website,
-     * and in Fakturoid's zone where the movement names it (providerZone()). Both, as a movement recorded before keeps the
-     * website's. On
+     * and in `fakturoid.timezone` where aFina takes the zone of a movement (providerZone()). Both, as a movement recorded
+     * before keeps the website's. On
      * an aFina before 0.1.87 it is noon, or the start of its UTC day while noon is still ahead, and null while that day has
      * not begun (just after midnight east of UTC).
      */
