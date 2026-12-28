@@ -131,7 +131,8 @@ in Fakturoid) becomes a review item in `fakturoid_reviews`. With aFina 0.1.19 or
 aFina's **Reviews** tab (source *Fakturoid*), its daily digest and health, each with what to do; **Resolve** and
 **Dismiss** there ask for a reason and keep it with the item, with the manager as the actor.
 
-- `php artisan fakturoid:reviews [--code=CODE] [--page=N]`: lists the open items (50 per page).
+- `php artisan fakturoid:reviews [--code=CODE] [--page=N]`: lists the open items (50 per page). `created_at` names its
+  time zone: the website's when the item was raised.
 - `php artisan fakturoid:reviews --resolve=<id> --reason="…"` or `--dismiss=<id> --reason="…"`: closes one, exactly
   as the tab does, with the actor `console`.
 
@@ -157,6 +158,29 @@ Decisions that take values get them with `--input=key=value`, once per value: a 
 [Splitting a refund over the invoice lines](invoicing.md#splitting-a-refund-over-the-invoice-lines)) and a correction
 issued by hand (`--action=record_external --input=document=<Fakturoid id>`). `--show=<id>` prints the invoice lines of
 a refund to split, what is left of each, the invoice's corrections in aFina and the correction deadline.
+
+### Times and time zones
+
+With aFina 0.1.89 and later the package keeps moments as whole seconds since 1970 UTC beside the older columns, as
+aFina's integration guide describes. The older columns are still written as before.
+
+| Table | Moments | Time zone |
+| --- | --- | --- |
+| `fakturoid_payment_intents` | `first_sent_ts`, `sent_ts` | none: technical times |
+| `fakturoid_cancellation_waits` | `cancelled_ts`, `waiting_since_ts` | `day_zone`: of the cancellation |
+| `fakturoid_refunds` | `resolved_ts` | `resolved_zone`: of the decision. `refunded_on` is a day in `fakturoid.timezone` |
+| `fakturoid_reviews` | `created_ts`, `updated_ts` | `day_zone`: of the raising, once closed of the decision |
+
+- `sent_at` of `fakturoid_issue_intents` always was in UTC and is read so.
+- **Older rows** get the website's time zone (`site_timezone`) of the day the migration runs, marked `assumed` in the
+  `…_from` column. A time in the hour the clocks repeat in autumn can mean two moments: its seconds stay empty and the
+  migration names the rows in the log. Until then such a payment has the wider send window, so it is never taken for a
+  bank payment, and such a cancellation is asked about instead of run twice.
+- **Update.** Stop the workers and the scheduler, put the website in maintenance, update the code, run the migrations
+  with an aFina of 0.1.89 or later, then start them again. A worker of the older version writes only the older columns.
+  Where the two disagree, the package takes the side on which nothing is sent or captured twice.
+- With an older aFina the columns stay empty and everything works as before. They are filled only for rows written
+  after aFina is updated; older ones are read in the website's time zone.
 
 ## MCP tools for AI agents
 

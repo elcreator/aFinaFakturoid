@@ -34,6 +34,7 @@ use Elcreator\aFinaFakturoid\Export\OrderReferences;
 use Elcreator\aFinaFakturoid\Http\FakturoidClient;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Invoice\IssuedInvoice;
+use Elcreator\aFinaFakturoid\Invoice\IssueIntent;
 use Elcreator\aFinaFakturoid\Invoice\IssueIntents;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Subjects\SubjectResolver;
@@ -169,11 +170,25 @@ final class Cancellations
     /** When the correction of the cancelled order was sent, while it is not attached yet; null when none is in flight. */
     public function correctionSentAt(Connection $connection, OrderSnapshot $order): ?Carbon
     {
-        $intent = $this->references->correction($connection, $order) !== null ? null
-            : $this->intents?->find($connection->id(), Corrections::operationKey($connection, $order, Corrections::CANCEL));
+        $intent = $this->sentCorrection($connection, $order);
 
         // Written from the Clock, so in UTC (InvoiceIssuer::create()).
         return $intent?->sentAt === null ? null : Carbon::parse($intent->sentAt, 'UTC');
+    }
+
+    /** The day (YYYY-MM-DD) that correction was sent with; null when none is in flight, or it was sent before the day was kept. */
+    public function correctionSentDay(Connection $connection, OrderSnapshot $order): ?string
+    {
+        $intent = $this->sentCorrection($connection, $order);
+        $day = $intent?->sentAt === null ? null : ($intent->terms[Corrections::SENT_DAY] ?? null);
+
+        return is_string($day) ? $day : null;
+    }
+
+    private function sentCorrection(Connection $connection, OrderSnapshot $order): ?IssueIntent
+    {
+        return $this->references->correction($connection, $order) !== null ? null
+            : $this->intents?->find($connection->id(), Corrections::operationKey($connection, $order, Corrections::CANCEL));
     }
 
     /**

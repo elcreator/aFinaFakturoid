@@ -2304,6 +2304,43 @@ it('finishes on a later event what it began, under the day of the cancellation',
         ->and(DB::table('fakturoid_cancellation_waits')->count())->toBe(0);
 })->with(['begun', 'the record was erased', 'sent before the update']);
 
+it('keeps the taxable day of a correction already sent on a retry, and dates one with no other record by the send in UTC', function (string $zone, bool $landed, bool $keptDay, string $day) {
+    ($this->unpaid)();
+    // 23:30 UTC is the next day in Prague.
+    fakturoidFreeze($this->fake, '2026-12-08T23:30:00Z');
+    $before = date_default_timezone_get();
+    date_default_timezone_set($zone);
+    FakturoidTestCore::$config['site_timezone'] = $zone;
+
+    try {
+        $landed ? $this->fake->inject(Fault::timeoutAfterWrite(), 'POST', 'accounts/*/invoices.json') : $this->fake->inject(Fault::serverError(), 'POST', 'accounts/*/invoices.json');
+        $this->cancelling = fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-12-08T11:00:00Z');
+        ($this->cancelled)();
+        $this->fake->clearFaults();
+        $keptDay || DB::table('fakturoid_issue_intents')->where('document_type', 'correction')->update(['terms' => '[]']);
+        DB::table('fakturoid_cancellation_waits')->delete();
+        DB::table('afina_source_journal')->update(['before' => null, 'after' => null]);
+        fakturoidTravel($this->fake, 3 * 86400);
+        // Lost once more, so the day must hold over several retries.
+        $landed || $this->fake->inject(Fault::serverError(), 'POST', 'accounts/*/invoices.json');
+        ($this->edited)();
+        $this->fake->clearFaults();
+        fakturoidTravel($this->fake, 86400);
+        ($this->edited)();
+    } finally {
+        date_default_timezone_set($before);
+    }
+
+    expect(array_column(($this->corrections)(), 'taxable_fulfillment_due'))->toBe([$day])
+        ->and(($this->reviews)())->toBe([]);
+})->with([
+    'landed' => ['Europe/Bratislava', true, true, '2026-12-08'],
+    'landed, sent before the day was kept' => ['Europe/Bratislava', true, false, '2026-12-08'],
+    'not landed' => ['Europe/Bratislava', false, true, '2026-12-08'],
+    'not landed, sent before the day was kept, east' => ['Europe/Bratislava', false, false, '2026-12-09'],
+    'not landed, sent before the day was kept, west' => ['America/New_York', false, false, '2026-12-09'],
+]);
+
 it('cancels an order restored and cancelled afresh by itself, and closes the review of the old cancellation', function () {
     ($this->unpaid)();
     fakturoidStatusChange(fakturoidOrder1001Updated(), 1, 9, '2026-11-20T10:00:00Z');
