@@ -148,7 +148,8 @@ check says so with `old_email_settings` and the connection stays active.
   Reviews ask a person. "Send again" in aFina works.
 - **Thanks for a payment.** Asked right before the payment is written. Fakturoid thanks only when aFina chose Fakturoid for it and
   no invoice is e-mailed for the order. The payment never waits for it. When Fakturoid could not take the payment at first, the
-  thanks may be left out, and it cannot be sent again without a new payment (`EMAIL_THANKS_WITH_PAYMENT_ONLY`).
+  thanks may be left out, and it cannot be sent again without a new payment (`EMAIL_THANKS_WITH_PAYMENT_ONLY`). It goes to the
+  invoice's contact, so buyers who share one contact get none from Fakturoid (`EMAIL_SHARED_CONTACT`); let aFina send the thanks then.
 
 Codes in aFina's list of e-mails: `EMAIL_PLAN_REQUIRED`, `EMAIL_DELIVERY_DISABLED` and `EMAIL_REFUSED` are final, as in the table below;
 `EMAIL_QUOTA_EXHAUSTED` is tried again for 3 days. In addition:

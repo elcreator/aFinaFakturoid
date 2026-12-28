@@ -315,6 +315,16 @@ it('thanks through the payment only when aFina says so', function (array $sender
     [[], false, 'skipped'],
 ]);
 
+it('posts the payment without a thanks to a contact many buyers share', function (int $shared, bool $thanks, string $status, ?string $code) {
+    ($this->boot)(['payment_thanks' => 'service'], ['invoice' => ['trigger' => 'manual'], 'subjects' => ['catch_all_subject_id' => $shared]]);
+    $id = ($this->issue)()['invoice_id'];
+    ($this->invoice)($id, ['subject_id' => 4242]);
+    ($this->pay)();
+
+    expect(($this->thanked)())->toBe([$thanks])
+        ->and(($this->row)('payment_thanks'))->toMatchObject(['status' => $status, 'error_code' => $code]);
+})->with(['shared' => [4242, false, 'failed', 'EMAIL_SHARED_CONTACT'], 'own' => [4343, true, 'sent', null]]);
+
 it('posts the payment also when the thanks cannot be decided', function () {
     ($this->boot)(['payment_thanks' => 'service']);
     ($this->order)();

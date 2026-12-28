@@ -214,7 +214,7 @@ final class PaymentPoster
                 $thanks = null;
 
                 if ($this->thanks?->active() ?? false) {
-                    $thanks = $this->thanks->claim($connection, $order, $capture);
+                    $thanks = $this->thanks->claim($connection, $order, $capture, fn (): bool => $this->sharedContact($connection, $client, $invoice->id));
                     $body['send_thank_you_email'] = $thanks !== null;
                 }
 
@@ -361,6 +361,13 @@ final class PaymentPoster
     public function query(Connection $connection, string $factRef, bool $split = false): ReferenceQuery
     {
         return new ReferenceQuery('fakturoid', self::ENTITY, $split ? self::LOCAL_TYPE_SPLIT : self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
+    }
+
+    private function sharedContact(Connection $connection, FakturoidClient $client, int $invoiceId): bool
+    {
+        $shared = $this->settings->get($connection, 'subjects.catch_all_subject_id');
+
+        return is_numeric($shared) && (int) $shared === (int) ($client->get("invoices/{$invoiceId}.json")->data['subject_id'] ?? 0);
     }
 
     private function operationKey(Connection $connection, int $invoiceId, string $factRef, bool $split = false): string

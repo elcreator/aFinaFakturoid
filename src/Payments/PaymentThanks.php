@@ -9,6 +9,7 @@ use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Documents\BuyerMailGate;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFinaFakturoid\Documents\EmailJob;
 use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Export\Capture;
 
@@ -31,7 +32,8 @@ final class PaymentThanks
         return $this->gate->active();
     }
 
-    public function claim(Connection $connection, OrderSnapshot $order, Capture $capture): ?MailClaim
+    /** @param \Closure(): bool $shared whether the invoice is issued to the contact many buyers share, which Fakturoid would thank instead */
+    public function claim(Connection $connection, OrderSnapshot $order, Capture $capture, \Closure $shared): ?MailClaim
     {
         // A payment of several orders is thanked for once, with its first order.
         if (!$capture->first) {
@@ -42,7 +44,21 @@ final class PaymentThanks
             $mails = $this->gate->mails();
             $mail = $mails?->paymentCaptured($capture->paymentId, $order, DocumentRecorder::PROVIDER, $connection->id(), $capture->paidAt, backfill: $this->policy->history());
 
-            return $mail?->isFor(DocumentRecorder::PROVIDER) === true ? $mails->claim($mail->id, DocumentRecorder::PROVIDER, $order) : null;
+            if ($mail?->isFor(DocumentRecorder::PROVIDER) !== true) {
+                return null;
+            }
+
+            // Before the claim: when it cannot be read there is no thanks, and no claim without an end.
+            $refused = $shared();
+            $claim = $mails->claim($mail->id, DocumentRecorder::PROVIDER, $order);
+
+            if ($claim !== null && $refused) {
+                $mails->refused($claim->id, $claim->token, EmailJob::SHARED_CONTACT);
+
+                return null;
+            }
+
+            return $claim;
         } catch (\Throwable) {
             return null;
         }
