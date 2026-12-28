@@ -65,9 +65,17 @@ final class BuyerMailReports
             return JobOutcome::succeeded(['skipped' => 'no_document']);
         }
 
+        $age = $this->clock->now()->getTimestamp() - (new \DateTimeImmutable($document->issuedAt ?? $document->createdAt))->getTimestamp();
+        $fresh = $age <= EmailJob::MAX_AGE_DAYS * 86400;
+
         try {
             $order = $this->orders->snapshot($link->id);
         } catch (OrderRefused $e) {
+            // The shop's adapter may be back soon; an order that does not exist will not be.
+            if ($fresh && $e->errorCode === OrderRefused::ORDER_SOURCE_MISSING) {
+                return JobOutcome::deferred('No order source is bound, so the order cannot be read; the email is decided once it can.', EmailJob::OUTAGE_RECHECK_SECONDS);
+            }
+
             return JobOutcome::succeeded(['skipped' => strtolower($e->errorCode)]);
         }
 
@@ -76,8 +84,6 @@ final class BuyerMailReports
         }
 
         $type = (string) ($p['document_type'] ?? '');
-        $age = $this->clock->now()->getTimestamp() - (new \DateTimeImmutable($document->issuedAt ?? $document->createdAt))->getTimestamp();
-        $fresh = $age <= EmailJob::MAX_AGE_DAYS * 86400;
 
         if ($fresh && $type === InvoiceIssuer::FINAL && EmailJob::advancesInReview($this->reviews, $connection->id(), $id)) {
             return JobOutcome::deferred('The payments settled by the final invoice are in review; the email waits until the review is closed.', EmailJob::OUTAGE_RECHECK_SECONDS);

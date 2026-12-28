@@ -612,7 +612,8 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['issueIntents'] = new \Elcreator\aFinaFakturoid\Invoice\IssueIntents();
     $s['issuer'] = new \Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer($s['runner'], $s['settings'], $s['clock'], $s['issueIntents'],
         $s['emails']);
-    $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orders'], $s['settings']);
+    $s['orderSource'] = new \ArrayObject(['bound' => true]);
+    $s['reader'] = new \Elcreator\aFinaFakturoid\Orders\OrderReader(static fn () => $s['orderSource']['bound'] ? $s['orders'] : null, $s['settings']);
     $holder = new \ArrayObject(['finance' => []]);
     $s['financeHolder'] = $holder;
     // The package as the shop's only invoicing service; fakturoidSecondIssuer() adds another.

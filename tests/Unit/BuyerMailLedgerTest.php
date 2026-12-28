@@ -243,6 +243,22 @@ it('decides nothing and sends nothing while aFina\'s migrations have not run', f
     expect(($this->job)(($this->payload)($id))->kind)->toBe(JobOutcome::DEFERRED)->and(($this->posts)())->toBe(0);
 });
 
+it('reports the document once the order source is back, and not after three days', function () {
+    ($this->boot)(['invoice' => 'service'], ['invoice' => ['trigger' => 'manual']]);
+    $id = ($this->issue)()['invoice_id'];
+    $this->s['orderSource']['bound'] = false;
+    ($this->work)();
+    expect(($this->row)())->toBeNull()->and(($this->posts)())->toBe(0);
+
+    $this->s['orderSource']['bound'] = true;
+    ($this->work)(EmailJob::OUTAGE_RECHECK_SECONDS + 1);
+    expect(($this->row)()->status)->toBe('sent')->and(($this->posts)())->toBe(1);
+
+    $this->s['orderSource']['bound'] = false;
+    fakturoidTravel($this->fake, (EmailJob::MAX_AGE_DAYS + 1) * 86400);
+    expect(($this->job)(($this->payload)($id))->kind)->toBe(JobOutcome::SUCCEEDED);
+});
+
 it('e-mails a proforma', function () {
     ($this->boot)(['proforma' => 'service', 'correction' => 'service']);
     ($this->order)();
