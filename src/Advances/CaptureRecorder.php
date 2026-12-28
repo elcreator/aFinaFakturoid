@@ -857,7 +857,7 @@ final class CaptureRecorder
             // A savepoint: a refused import must not abort the rest of the pass.
             $result = $db->transaction(fn () => $ledger->adoptExisting($this->movement($connection, $captured, (string) $row->currency, [$candidate],
                 (string) ($row->ledger_kind ?? 'final'), $this->noon($connection, substr((string) $row->received_on, 0, 10))->format(self::TIME),
-                substr((string) $row->received_on, 0, 10)), (string) $row->capture_ref));
+                substr((string) $row->received_on, 0, 10), named: false), (string) $row->capture_ref));
         } catch (QueryException $e) {
             if (!LedgerCorrections::missingTable($e)) {
                 throw $e;
@@ -1078,14 +1078,15 @@ final class CaptureRecorder
      * the time. With the day goes `fakturoid.timezone`, the zone it is a day of (providerZone()).
      *
      * @param list<AdoptionTarget> $candidates
+     * @param bool $named false for what Finance captured before the ledger: that payment is kept in the website's zone
      */
-    private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt, ?string $day): ExternalMovement
+    private function movement(Connection $connection, array $payment, string $currency, array $candidates, string $kind, ?string $occurredAt, ?string $day, bool $named = true): ExternalMovement
     {
         $siteDays = class_exists(SiteDay::class);
         $told = $siteDays ? ['occurredOn' => $day] : [];
 
         // A movement recorded before keeps its zone; the ledger takes this one for a new movement only.
-        if ($siteDays && $day !== null && ($zone = $this->providerZone($connection)) !== null) {
+        if ($named && $siteDays && $day !== null && ($zone = $this->providerZone($connection)) !== null) {
             $told['dayZone'] = $zone;
         }
 

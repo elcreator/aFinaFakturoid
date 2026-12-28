@@ -1097,6 +1097,21 @@ it('leaves a movement recorded before in its zone and reports nothing again', fu
         ->and(($this->reviews)())->toBe([]);
 })->skip($noProviderZone, 'this aFina takes no zone with a movement');
 
+it('imports a payment captured before the ledger in the zone Finance keeps it in', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => 'America/New_York']], false);
+    ($this->siteZone)('Europe/Bratislava');
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-07', 'day_zone' => 'Europe/Bratislava'])
+        ->and(DB::table('afina_transactions')->value('day_zone'))->toBe('Europe/Bratislava')
+        ->and(($this->reviews)())->toBe([]);
+})->skip($noProviderZone, 'this aFina takes no zone with a movement');
+
 it('names no zone when fakturoid.timezone is no IANA name: the website\'s is kept as before', function () {
     ($this->setUp)(['fakturoid' => ['timezone' => '+01:00']]);
     ($this->siteZone)('Europe/Bratislava');
