@@ -134,6 +134,34 @@ it('keeps the moment and the zone of a cancellation when the website\'s time zon
         ->and([$row->day_zone, $row->day_zone_from, $row->cancelled_at])->toBe(['Europe/Bratislava', 'recorded', '2027-01-01 00:30:00']);
 });
 
+it('starts a wait on time after the website moved since the cancellation', function (string $before, string $after) {
+    ($this->site)($before);
+    Carbon::setTestNow(($this->utc)('2027-01-01 08:00:00'));
+    $this->waits->begin($this->s['connection'], 'shop', '1001', ($this->utc)('2026-12-31 23:30:00'));
+    ($this->site)($after);
+    Carbon::setTestNow(($this->utc)('2027-01-01 09:00:00'));
+    $this->waits->wait($this->s['connection'], 'shop', '1001');
+
+    expect($this->waits->since($this->s['connection'], 'shop', '1001')->getTimestamp())->toBe(($this->utc)('2027-01-01 09:00:00')->getTimestamp());
+})->with([['America/New_York', 'Pacific/Auckland'], ['Pacific/Auckland', 'America/New_York']]);
+
+it('counts older reviews without seconds by the moment in their own zone', function () {
+    ($this->site)('Pacific/Auckland');
+    Carbon::setTestNow(($this->utc)('2026-12-31 11:30:00'));
+    $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'SUBJECT_AMBIGUOUS', 'order:1');
+    DB::table(ReviewQueue::TABLE)->update(['created_ts' => null]);
+
+    foreach (['Pacific/Auckland', 'America/New_York'] as $zone) {
+        ($this->site)($zone);
+        expect($this->s['reviews']->openCount(($this->utc)('2026-12-31 11:30:00')))->toBe(1)
+            ->and($this->s['reviews']->openCount(($this->utc)('2026-12-31 11:30:01')))->toBe(0);
+    }
+
+    // 02:30 happened twice; the later one counts.
+    DB::table(ReviewQueue::TABLE)->update(['created_at' => '2026-10-25 02:30:00', 'day_zone' => 'Europe/Bratislava']);
+    expect($this->s['reviews']->openCount(($this->utc)('2026-10-25 01:00:00')))->toBe(1);
+});
+
 it('starts the wait anew for a cancellation an hour later at the same local time', function () {
     ($this->site)('Europe/Bratislava');
     $begin = fn (string $at) => $this->waits->begin($this->s['connection'], 'shop', '1001', ($this->utc)($at));

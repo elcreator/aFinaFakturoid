@@ -73,6 +73,12 @@ final class Times
         return self::local(class_exists(EventTime::class) ? EventTime::fixed($row, $name, $side) : Carbon::parse((string) $row->{$name}));
     }
 
+    /** The moment in the zone kept with the row, for a local-time column written later than the zone. */
+    public static function inZoneOf(object $row, Carbon $at): Carbon
+    {
+        return class_exists(EventTime::class) && isset($row->day_zone) ? $at->copy()->setTimezone(EventTime::zoneOf($row)) : $at;
+    }
+
     /** Whether the row's `<name>` is this moment, in whole seconds; also when an older worker wrote it alone. */
     public static function same(object $row, string $name, \DateTimeInterface $at): bool
     {

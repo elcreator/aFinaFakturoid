@@ -75,8 +75,16 @@ final class CancellationWaits
     /** Starts the count of a begun cancellation's wait unless it runs already. */
     public function wait(Connection $connection, string $orderSource, string $orderLocalId): void
     {
-        $this->row($connection, $orderSource, $orderLocalId)->whereNull('waiting_since')
-            ->update(Times::columns($this->db(), self::TABLE, 'waiting_since', Carbon::now(), Times::LATER));
+        $row = $this->row($connection, $orderSource, $orderLocalId)->whereNull('waiting_since')->first();
+
+        if ($row === null) {
+            return;
+        }
+
+        $values = Times::columns($this->db(), self::TABLE, 'waiting_since', Carbon::now(), Times::LATER);
+        // The row has one zone, the cancellation's, and since() reads the local time in it.
+        $values['waiting_since'] = Times::inZoneOf($row, $values['waiting_since']);
+        $this->row($connection, $orderSource, $orderLocalId)->whereNull('waiting_since')->update($values);
     }
 
     public function end(Connection $connection, string $orderSource, string $orderLocalId): void

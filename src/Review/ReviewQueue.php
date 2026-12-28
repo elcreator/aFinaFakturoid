@@ -242,16 +242,21 @@ final class ReviewQueue
 
     public function openCount(?\DateTimeInterface $since = null): int
     {
-        return $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN)
-            ->when($since !== null, function ($q) use ($since) {
-                $local = Carbon::instance($since)->setTimezone(date_default_timezone_get())->format('Y-m-d H:i:s');
+        $open = fn () => $this->db()->table(self::TABLE)->where('status', ReviewItem::OPEN);
 
-                return Times::has($this->db(), self::TABLE, 'created_ts')
-                    ? $q->where(static fn ($q) => $q->where('created_ts', '>=', $since->getTimestamp())
-                        ->orWhere(static fn ($q) => $q->whereNull('created_ts')->where('created_at', '>=', $local)))
-                    : $q->where('created_at', '>=', $local);
-            })
-            ->count();
+        if ($since === null) {
+            return $open()->count();
+        }
+
+        if (!Times::has($this->db(), self::TABLE, 'created_ts')) {
+            return $open()->where('created_at', '>=', Carbon::instance($since)->setTimezone(date_default_timezone_get())->format('Y-m-d H:i:s'))->count();
+        }
+
+        // Without seconds the local time counts, in the row's zone; of two moments the later one, so none is missed.
+        $older = $open()->whereNull('created_ts')->get(['created_at', 'created_ts', 'day_zone'])
+            ->filter(static fn (object $row) => Times::read($row, 'created_at', Times::LATER)?->getTimestamp() >= $since->getTimestamp());
+
+        return $open()->where('created_ts', '>=', $since->getTimestamp())->count() + $older->count();
     }
 
     /** @return list<ReviewItem> open items about one subject, such as an order */
