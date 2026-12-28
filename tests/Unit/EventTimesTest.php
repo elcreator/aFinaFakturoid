@@ -162,6 +162,25 @@ it('counts older reviews without seconds by the moment in their own zone', funct
     expect($this->s['reviews']->openCount(($this->utc)('2026-10-25 01:00:00')))->toBe(1);
 });
 
+it('keeps when a review was raised and changed after the website moved', function (bool $older) {
+    ($this->site)('Pacific/Auckland');
+    Carbon::setTestNow(($this->utc)('2026-12-31 11:30:00'));
+    $raise = fn () => $this->s['reviews']->raise($this->s['connection']->id(), 'test', 'SUBJECT_AMBIGUOUS', 'order:1');
+    $id = $raise()->id;
+    $older && DB::table(ReviewQueue::TABLE)->update(['created_ts' => null]);
+    ($this->site)('America/New_York');
+    Carbon::setTestNow(($this->utc)('2027-01-01 08:00:00'));
+    $again = $raise();
+    Carbon::setTestNow(($this->utc)('2027-01-01 09:00:00'));
+    $closed = $this->s['reviews']->resolve($id, 'alice', 'done');
+
+    expect($again->id)->toBe($id)->and($again->count)->toBe(2)
+        ->and($again->changed()->getTimestamp())->toBe(($this->utc)('2027-01-01 08:00:00')->getTimestamp())
+        ->and($closed->raised()->getTimestamp())->toBe(($this->utc)('2026-12-31 11:30:00')->getTimestamp())
+        ->and($closed->changed()->getTimestamp())->toBe(($this->utc)('2027-01-01 09:00:00')->getTimestamp())
+        ->and($closed->dayZone)->toBe($older ? 'Pacific/Auckland' : 'America/New_York');
+})->with(['with seconds' => [false], 'older, without' => [true]]);
+
 it('starts the wait anew for a cancellation an hour later at the same local time', function () {
     ($this->site)('Europe/Bratislava');
     $begin = fn (string $at) => $this->waits->begin($this->s['connection'], 'shop', '1001', ($this->utc)($at));

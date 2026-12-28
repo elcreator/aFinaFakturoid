@@ -68,9 +68,14 @@ final class ReviewQueue
             return self::hydrate($open->clone()->first() ?? throw new \RuntimeException('The review item was not stored.'));
         }
 
-        // Already open: count the repeat on that item.
-        $open->clone()->update(['count' => DB::raw('count + 1'), 'details' => $json] + $changed);
-        $row = $open->first();
+        // Already open: count the repeat on that item, which keeps the zone it was raised in.
+        $row = $open->clone()->first();
+
+        if ($row !== null) {
+            $changed['updated_at'] = Times::inZoneOf($row, $changed['updated_at']);
+            $open->clone()->update(['count' => DB::raw('count + 1'), 'details' => $json] + $changed);
+            $row = $open->first();
+        }
 
         // Closed between the insert and the update: open a new one.
         return $row !== null ? self::hydrate($row) : $this->raise($connectionId, $environment, $code, $subjectKey, $details);
@@ -327,12 +332,27 @@ final class ReviewQueue
 
     private function markClosed(int $id, string $status, string $actorId, string $reason): int
     {
+        $row = $this->db()->table(self::TABLE)->where('id', $id)->where('status', ReviewItem::OPEN)->first();
+
+        if ($row === null) {
+            return 0;
+        }
+
+        $changed = Times::columns($this->db(), self::TABLE, 'updated_at', Carbon::now());
+
+        // Without seconds the time it was raised is read in the zone of the row, which stays then.
+        if (isset($row->day_zone) && !isset($row->created_ts)) {
+            $changed['updated_at'] = Times::inZoneOf($row, $changed['updated_at']);
+        } else {
+            $changed += Times::zone($this->db(), self::TABLE);
+        }
+
         return $this->db()->table(self::TABLE)->where('id', $id)->where('status', ReviewItem::OPEN)->update([
             'status' => $status,
             'open_marker' => null,
             'resolved_by' => trim($actorId),
             'reason' => trim($reason) === '' ? null : Redactor::text(trim($reason), [], 500),
-        ] + Times::columns($this->db(), self::TABLE, 'updated_at', Carbon::now()) + Times::zone($this->db(), self::TABLE));
+        ] + $changed);
     }
 
     private function openQuery(string $connectionId, string $code, string $subjectKey): \Illuminate\Database\Query\Builder
