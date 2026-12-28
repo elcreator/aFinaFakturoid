@@ -38,7 +38,8 @@ use Illuminate\Database\ConnectionInterface;
  * - a definite refusal (422, 403) leaves the operation pending, so the same key creates the invoice once the cause is
  *   fixed, and is thrown as it is;
  * - whether Fakturoid is to email the document (EmailPolicy) is decided right before the create and kept with its
- *   result; an adopted document is never emailed, one found after a lost answer included.
+ *   result; an adopted document is never emailed, one found after a lost answer included. With aFina's ledger of e-mails
+ *   aFina decides instead, and is told whether the package has a create of its own on record (IssuedInvoice::OWN).
  *
  * The operation's body is the custom_id (and the type of a proforma): the payload changes between attempts (the
  * date of issue). The custom_id is the intent's (IssueIntents), fixed by the first attempt.
@@ -102,13 +103,14 @@ final class InvoiceIssuer
         $type = $intent->documentType;
         $customId = $intent->customId;
         $payload['custom_id'] = $customId;
+        $origin = $intent->mayExist() ? IssuedInvoice::OWN : IssuedInvoice::FOUND;
         $request = self::request($connection, $intent, $class);
 
         $refused = null;
         $publicUrl = null; // kept out of the operation's stored result
         $result = $this->runner->run(
             $request,
-            function () use ($connection, $client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, &$refused, &$publicUrl): array {
+            function () use ($connection, $client, $payload, $customId, $type, $order, $intent, $claim, $guard, $beforeSend, $origin, &$refused, &$publicUrl): array {
                 try {
                     $found = $this->lookup($client, $customId, $type);
                 } catch (FakturoidException $e) {
@@ -124,7 +126,7 @@ final class InvoiceIssuer
                 }
 
                 if ($found !== []) {
-                    $adopted = IssuedInvoice::fromApi($found[0], $order->currency, true);
+                    $adopted = IssuedInvoice::fromApi($found[0], $order->currency, true)->withMail($origin);
                     $publicUrl = $adopted->publicUrl;
 
                     return $adopted->toArray();
@@ -168,8 +170,8 @@ final class InvoiceIssuer
                     throw new OperationNotSentException($e->getMessage());
                 }
             },
-            function (OperationContext $context) use ($connection, $client, $customId, $type, &$publicUrl): Recovery {
-                return $this->recover($connection, $client, $customId, $type, $context, $publicUrl);
+            function (OperationContext $context) use ($connection, $client, $customId, $type, $origin, &$publicUrl): Recovery {
+                return $this->recover($connection, $client, $customId, $type, $context, $origin, $publicUrl);
             },
         );
 
@@ -213,7 +215,7 @@ final class InvoiceIssuer
             });
 
             // Looked up for an order that is cancelled, gone or another service's: never emailed.
-            return $found->with(['email_due' => false]);
+            return $found->with(['email_due' => false, 'mail' => IssuedInvoice::UNMAILED]);
         } catch (FakturoidException $e) {
             if (!$absent) {
                 throw $e;
@@ -226,19 +228,18 @@ final class InvoiceIssuer
     }
 
     /**
-     * Whether the document of the intent was created by this package with its email due, for one read back from Fakturoid
-     * after a crash before it was recorded. The answer is the one kept with the create, never a new decision.
+     * The answer kept with the create of the intent's document, for one read back from Fakturoid after a crash before it was
+     * recorded: whether its email is due and whose document it is, never decided anew. Null when nothing was kept.
      */
-    public function emailDue(Connection $connection, FakturoidClient $client, IssueIntent $intent): bool
+    public function kept(Connection $connection, FakturoidClient $client, IssueIntent $intent): ?IssuedInvoice
     {
         $result = $this->runner->run(
             self::request($connection, $intent, OperationClass::NORMAL_WRITE),
             static fn (): array => throw new OperationNotSentException('Only the kept answer is read.'),
-            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $intent->customId, $intent->documentType, $context),
+            fn (OperationContext $context): Recovery => $this->recover($connection, $client, $intent->customId, $intent->documentType, $context, $intent->mayExist() ? IssuedInvoice::OWN : IssuedInvoice::FOUND),
         );
-        $issued = $result->succeeded() ? IssuedInvoice::fromArray((array) $result->result) : null;
 
-        return $issued !== null && $issued->emailDue && !$issued->adopted;
+        return $result->succeeded() ? IssuedInvoice::fromArray((array) $result->result) : null;
     }
 
     private static function request(Connection $connection, IssueIntent $intent, OperationClass $class): OperationRequest
@@ -304,7 +305,7 @@ final class InvoiceIssuer
     }
 
     /** Nothing is decided before the last send is older than the HTTP timeout plus the margin (§18.2). */
-    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context, ?string &$publicUrl = null): Recovery
+    private function recover(Connection $connection, FakturoidClient $client, string $customId, string $type, OperationContext $context, string $origin, ?string &$publicUrl = null): Recovery
     {
         try {
             $found = $this->lookup($client, $customId, $type);
@@ -321,7 +322,7 @@ final class InvoiceIssuer
         }
 
         if (count($found) === 1) {
-            $recovered = IssuedInvoice::fromApi($found[0], (string) ($found[0]['currency'] ?? ''));
+            $recovered = IssuedInvoice::fromApi($found[0], (string) ($found[0]['currency'] ?? ''))->withMail($origin);
             $publicUrl = $recovered->publicUrl;
 
             return Recovery::found($recovered->toArray());

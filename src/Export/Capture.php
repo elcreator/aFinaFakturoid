@@ -45,6 +45,8 @@ final readonly class Capture
         public ?string $legacyRef = null,
         public bool $legacyShared = false,
         public bool $split = false,
+        /** The first order of the payment: the one a thanks for the payment names. */
+        public bool $first = true,
     ) {
     }
 
@@ -52,7 +54,7 @@ final readonly class Capture
     public function legacy(): self
     {
         return new self($this->commerceSource, $this->orderLocalId, $this->money, $this->ledgerKind, $this->provider, $this->methodCode,
-            $this->paidAt, $this->legacyRef ?? $this->factRef, $this->paymentId, $this->eventId, $this->financePaymentId);
+            $this->paidAt, $this->legacyRef ?? $this->factRef, $this->paymentId, $this->eventId, $this->financePaymentId, first: $this->first);
     }
 
     /**
@@ -127,6 +129,7 @@ final readonly class Capture
                 $count === 1 ? null : self::ref($factRef . ':' . $allocation->orderLocalId),
                 $localIds[$allocation->orderLocalId] > 1,
                 $count > 1,
+                $captures === [],
             );
         }
 

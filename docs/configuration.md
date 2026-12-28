@@ -138,8 +138,8 @@ See [Issuing invoices and payments](invoicing.md#issuing-invoices-and-payments).
 | `invoice.note` | map language to text, `[]` | yes | Note printed on the invoice |
 | `invoice.lock_after_paid` | bool, `false` | yes | Lock the invoice in Fakturoid (`fire.json?event=lock`) once it is paid in full; a locked invoice takes no more cancel. Not for proformas |
 | `invoice.cancel_mode` | `correction` (default), `review` | yes | What happens to a cancelled order's unpaid invoice of a VAT payer |
-| `invoice.email` | bool, `false` | yes | Fakturoid emails each new invoice, a final invoice too, to its contact. Needs a paid plan. See [Emailing documents](invoicing.md#emailing-documents) |
-| `payments.thank_you_email` | bool, `false` | yes | Sent as `send_thank_you_email` on a payment |
+| `invoice.email` | bool, `false` | yes | No effect with aFina 0.1.91 or later: [aFina decides](invoicing.md#emails-through-afina). Before it: Fakturoid emails each new invoice, a final invoice too, to its contact. Needs a paid plan. See [Emailing documents](invoicing.md#emailing-documents-before-afina-0191) |
+| `payments.thank_you_email` | bool, `false` | yes | No effect with aFina 0.1.91 or later: [aFina decides](invoicing.md#emails-through-afina). Before it: Sent as `send_thank_you_email` on a payment |
 
 ### Proformas and advances
 
@@ -153,7 +153,7 @@ See [Proformas](invoicing.md#proformas) and [Bank transfers and advances](invoic
 | `proforma.vs_search_verified` | bool, `false` | yes | `order` needs `true`; until then order-mode proformas are refused |
 | `proforma.due_days` | int, `7` | yes | Days until due |
 | `proforma.deposit_from_schedule` | bool, `false` | yes | Use a deposit in the order's payment schedule |
-| `proforma.email` | bool, `false` | yes | Fakturoid emails each new proforma to its contact. See [Emailing documents](invoicing.md#emailing-documents) |
+| `proforma.email` | bool, `false` | yes | No effect with aFina 0.1.91 or later: [aFina decides](invoicing.md#emails-through-afina). Before it: Fakturoid emails each new proforma to its contact. See [Emailing documents](invoicing.md#emailing-documents-before-afina-0191) |
 | `advance.scenario` | `final_on_payment`, `tax_document`, `manual` or `null` | yes | `null` picks by VAT status and account country; the accountant confirms it |
 | `advance.final_trigger` | text, `on_status` | yes | When the final invoice is issued |
 | `advance.document_deadlines` | map country to rule, `[]` | yes | Overrides the built-in deadline of a tax document for a received payment, for example `['DE' => ['days' => 10]]`. See [Legal basis](legal-basis.md) |
@@ -169,7 +169,7 @@ See [Refunds and cancellations](invoicing.md#refunds-and-cancellations).
 | `refunds.mode` | `lines` (default), `single_line` | yes | Refunded order lines, or one line at the invoice's single VAT rate |
 | `refunds.line_name` | map language to text, `['en' => 'Refund']` | yes | Name of the single refund line |
 | `refunds.reason` | map language to text, `['en' => 'Refund of a payment']` | yes | Reason a correction states, per invoice language |
-| `refunds.email` | bool, `false` | yes | Fakturoid emails every new correction, also a cancelled order's, to its contact. See [Emailing documents](invoicing.md#emailing-documents) |
+| `refunds.email` | bool, `false` | yes | No effect with aFina 0.1.91 or later: [aFina decides](invoicing.md#emails-through-afina). Before it: Fakturoid emails every new correction, also a cancelled order's, to its contact. See [Emailing documents](invoicing.md#emailing-documents-before-afina-0191) |
 
 ### Polling, quota and others
 

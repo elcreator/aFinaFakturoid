@@ -16,6 +16,7 @@ use Elcreator\aFina\Jobs\JobRequest;
 use Elcreator\aFina\Jobs\JobRuntime;
 use Elcreator\aFina\Jobs\RetryPolicy;
 use Elcreator\aFinaFakturoid\Documents\DocumentRecorder;
+use Elcreator\aFinaFakturoid\Documents\EmailPolicy;
 use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
 use Elcreator\aFinaFakturoid\Exceptions\NotFound;
@@ -51,6 +52,7 @@ final class FollowupJob implements JobHandlerInterface
         private readonly DocumentRecorder $documents,
         /** @var \Closure(Connection, int): void|null Poller::openDocumentCreated(), as for the proforma */
         private readonly ?\Closure $recorded = null,
+        private readonly ?EmailPolicy $emails = null,
     ) {
     }
 
@@ -123,7 +125,10 @@ final class FollowupJob implements JobHandlerInterface
                 return JobOutcome::succeeded(['document_id' => $documentId, 'skipped' => 'role_unknown']);
             }
 
-            $recorded = $this->documents->record($connection, $order, IssuedInvoice::fromApi($data, $currency), $client, $reference, $role);
+            // Fakturoid issued it for a payment, as this package asked it to; an old payment is history and e-mails nobody.
+            $issued = IssuedInvoice::fromApi($data, $currency);
+            $record = fn (): array => $this->documents->record($connection, $order, $issued, $client, $reference, $role);
+            $recorded = $this->emails === null ? $record() : $this->emails->since($connection, $issued->taxableOn ?? $issued->issuedOn ?? '9999-12-31', $record);
 
             // Watched from now on, so the daily reconcile finds it changed or deleted in Fakturoid.
             if ($this->recorded !== null) {

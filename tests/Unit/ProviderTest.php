@@ -669,3 +669,39 @@ it('resolves what fakturoid:poll needs to end unended exports', function () {
         ->and($this->app->make(\Elcreator\aFinaFakturoid\Payments\ExportOrigins::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Payments\ExportOrigins::class)
         ->and($this->app->bound(\Elcreator\aFinaFakturoid\Connections\FakturoidConnections::class))->toBeTrue();
 });
+
+it('registers its sender of e-mails and its jobs with aFina, and hands the documents to the ledger aFina bound', function () {
+    if (!class_exists(\Elcreator\aFina\BuyerMail\BuyerMails::class)) {
+        $this->markTestSkipped('This aFina has no ledger of e-mails to buyers.');
+    }
+
+    fakturoidBoot();
+    $fake = \Elcreator\aFinaFakturoid\Testing\FakeFakturoid::seeded();
+    fakturoidFreeze($fake, '2026-12-08T10:00:00Z');
+    $s = fakturoidExport($fake);
+    fakturoidLedger($s, ['proforma' => 'service']);
+    $s['orders']->put(fakturoidOrder(['total' => 12100]));
+    $app = Container::getInstance();
+    $app['config']->set('cms.settings', []);
+    $app->instance(\Illuminate\Http\Client\Factory::class, $s['http']);
+    $app->instance(\Elcreator\aFina\Commerce\OrderProviderInterface::class, $s['orders']);
+    $app->singleton(\Elcreator\aFina\Operations\OperationRunner::class, static fn () => new \Elcreator\aFina\Operations\DatabaseOperationRunner());
+    $app->instance(\Elcreator\aFina\Documents\DocumentRegistry::class, $s['registry']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentQueries::class, $s['queries']);
+    $app->instance(\Elcreator\aFina\Documents\DocumentFiles::class, $s['files']);
+    $app->singleton(\Elcreator\aFina\Jobs\JobHandlerRegistry::class);
+    $app->singleton(\Elcreator\aFina\Jobs\TaskQueue::class, static fn ($app) => new \Elcreator\aFina\Jobs\DatabaseTaskQueue($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)));
+    $app->singleton(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class);
+    $app->instance(\Elcreator\aFina\BuyerMail\BuyerMailSetting::class, $s['mailLedger']['settings']);
+    $app->instance(\Elcreator\aFina\BuyerMail\BuyerMails::class, $s['mailLedger']['mails']);
+    (new aFinaFakturoidServiceProvider($app))->register();
+    $app->make(\Elcreator\aFinaFakturoid\Proforma\ProformaActions::class)->issue('1001', 'Customer asked', 'console');
+    $payload = json_decode((string) \Illuminate\Support\Facades\DB::table('afina_jobs')->where('job_type', 'fakturoid.email')->value('payload'), true);
+
+    expect($app->make(\Elcreator\aFina\BuyerMail\BuyerMailSenders::class)->get('fakturoid'))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\FakturoidMailSender::class)
+        ->and($app->make(\Elcreator\aFina\Jobs\JobHandlerRegistry::class)->has('fakturoid.email_proof'))->toBeTrue()
+        ->and($app->make(\Elcreator\aFinaFakturoid\Payments\PaymentPoster::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Payments\PaymentPoster::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Documents\EmailJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\EmailJob::class)
+        ->and($app->make(\Elcreator\aFinaFakturoid\Documents\EmailProofJob::class))->toBeInstanceOf(\Elcreator\aFinaFakturoid\Documents\EmailProofJob::class)
+        ->and($payload)->toMatchArray(['backfill' => false, 'by_person' => false]);
+});

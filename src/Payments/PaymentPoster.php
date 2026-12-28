@@ -57,6 +57,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * With aFina's ExternalOrigins (ExportOrigins) a capture with a Finance payment opens its export right before the send,
  * ends it as exported once the payment stands (sent, bound or adopted) and as failed when nothing was sent or the
  * recovery read proved nothing landed; an answer in doubt leaves it open until that read.
+ *
+ * With aFina's ledger of e-mails `send_thank_you_email` is on only for a write that claimed the thanks (PaymentThanks).
  */
 final class PaymentPoster
 {
@@ -79,6 +81,7 @@ final class PaymentPoster
         private readonly Clock $clock,
         private readonly ?\Closure $mayExport = null,
         private readonly ?ExportOrigins $origins = null,
+        private readonly ?PaymentThanks $thanks = null,
     ) {
     }
 
@@ -208,11 +211,22 @@ final class PaymentPoster
 
                 // Before the send, so the inbound side knows the window in which this payment may appear.
                 $previous = $this->intents->markSent($intent, $this->clock->now());
+                $thanks = null;
+
+                if ($this->thanks?->active() ?? false) {
+                    $thanks = $this->thanks->claim($connection, $order, $capture, fn (): bool => $this->sharedContact($connection, $client, $invoice->id));
+                    $body['send_thank_you_email'] = $thanks !== null;
+                }
 
                 try {
                     try {
-                        return ['id' => (int) ($client->post("invoices/{$invoice->id}/payments.json", $body)->data['id'] ?? 0), 'adopted' => false];
+                        $paid = $client->post("invoices/{$invoice->id}/payments.json", $body)->data;
+                        $this->thanks?->sent($thanks);
+
+                        return ['id' => (int) ($paid['id'] ?? 0), 'adopted' => false];
                     } catch (PolicyRefused $e) {
+                        $this->thanks?->notSent($thanks, false);
+
                         if ($e->errorCode !== ReviewRequired::ALREADY_PAID) {
                             $refused = $e;
 
@@ -238,16 +252,23 @@ final class PaymentPoster
 
                         throw new OperationNotSentException($e->getMessage());
                     } catch (InDoubt $e) {
+                        $this->thanks?->unknown($thanks);
+
                         throw $e;
                     } catch (Transient $e) {
                         if ($e->sent) {
+                            $this->thanks?->unknown($thanks);
+
                             throw $e;
                         }
+
+                        $this->thanks?->notSent($thanks, true);
 
                         $refused = $e;
 
                         throw new OperationNotSentException($e->getMessage());
                     } catch (FakturoidException $e) {
+                        $this->thanks?->notSent($thanks, $e->retryable());
                         $refused = $e;
 
                         throw new OperationNotSentException($e->getMessage());
@@ -340,6 +361,13 @@ final class PaymentPoster
     public function query(Connection $connection, string $factRef, bool $split = false): ReferenceQuery
     {
         return new ReferenceQuery('fakturoid', self::ENTITY, $split ? self::LOCAL_TYPE_SPLIT : self::LOCAL_TYPE, Capture::ref($factRef), $connection->id(), $connection->environment(), '', self::ROLE);
+    }
+
+    private function sharedContact(Connection $connection, FakturoidClient $client, int $invoiceId): bool
+    {
+        $shared = $this->settings->get($connection, 'subjects.catch_all_subject_id');
+
+        return is_numeric($shared) && (int) $shared === (int) ($client->get("invoices/{$invoiceId}.json")->data['subject_id'] ?? 0);
     }
 
     private function operationKey(Connection $connection, int $invoiceId, string $factRef, bool $split = false): string
