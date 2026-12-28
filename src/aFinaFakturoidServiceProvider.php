@@ -410,7 +410,6 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
             $app->make(DocumentQueries::class),
             $app->make(OrderReader::class),
             $app->make(FakturoidClients::class),
-            $app->make(OperationQueries::class),
             $app->make(ReviewQueue::class),
             $app->make(Settings::class),
             $app->make(Clock::class),

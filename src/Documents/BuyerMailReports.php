@@ -35,7 +35,6 @@ final class BuyerMailReports
         private readonly DocumentQueries $documents,
         private readonly OrderReader $orders,
         private readonly FakturoidClients $clients,
-        private readonly OperationQueries $operations,
         private readonly ReviewQueue $reviews,
         private readonly Settings $settings,
         private readonly Clock $clock,
@@ -50,7 +49,7 @@ final class BuyerMailReports
     /** Whether the package itself (without aFina's ledger) sent, refused or may have sent the e-mail of this operation. */
     public function handledBefore(string $operationKey): bool
     {
-        $state = $this->operations->states([$operationKey])[$operationKey] ?? OperationState::PENDING;
+        $state = (new OperationQueries())->states([$operationKey])[$operationKey] ?? OperationState::PENDING;
 
         return $state !== OperationState::PENDING;
     }

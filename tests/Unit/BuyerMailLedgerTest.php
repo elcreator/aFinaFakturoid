@@ -186,7 +186,8 @@ it('tries a passing refusal again and keeps a final one', function (Fault $fault
     $row = ($this->row)();
     ($this->work)(400);
 
-    expect([$row->status, $row->error_code])->toBe([$status, $code])->and(($this->posts)())->toBe($posts);
+    expect([$row->status, $row->error_code])->toBe([$status, $code])->and(($this->posts)())->toBe($posts)
+        ->and(json_encode([DB::table('afina_jobs')->get(), DB::table('afina_operations')->get(), DB::table('fakturoid_reviews')->get(), DB::table('afina_buyer_mails')->get()]))->not->toContain(FAKTUROID_ORDER_EMAIL);
 })->with([
     'quota' => [fn () => Fault::forbidden('quota_exhausted'), 'waiting', 'EMAIL_QUOTA_EXHAUSTED', 2],
     'disabled' => [fn () => Fault::forbidden('email_delivery_disabled'), 'failed', 'EMAIL_DELIVERY_DISABLED', 1],
@@ -370,4 +371,18 @@ it('thanks once for a payment of several orders', function () {
     ($this->pay)(['amount' => 24200, 'allocations' => [[FAKTUROID_TEST_SOURCE, '1001', 12100], [FAKTUROID_TEST_SOURCE, '1002', 12100]]]);
 
     expect(($this->thanked)())->toBe([true, false]);
+});
+
+it('sends no second e-mail when webhooks and a repeated delivery bring the invoice again', function () {
+    ($this->boot)();
+    $this->s['webhooks']->install($this->s['connection'], 'https://shop.example/afina/webhooks/' . $this->s['connection']->publicId());
+    ($this->order)();
+    ($this->pay)();
+    ($this->work)();
+    fakturoidPump($this->fake, $this->s);
+    fakturoidWork($this->s);
+    ($this->pay)();
+    ($this->work)(4000);
+
+    expect(($this->posts)())->toBe(1)->and(DB::table('afina_buyer_mails')->where('purpose', 'invoice')->count())->toBe(1);
 });

@@ -673,7 +673,7 @@ function fakturoidExport(\Elcreator\aFinaFakturoid\Testing\FakeFakturoid $fake, 
     $s['pdfJob'] = new \Elcreator\aFinaFakturoid\Documents\PdfFetchJob($s['repo'], $s['clients'], $s['queries'], $s['recorder'], $s['reviews']);
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\DocumentRecorder::JOB, $s['pdfJob']);
     $s['emailJob'] = new \Elcreator\aFinaFakturoid\Documents\EmailJob($s['repo'], $s['clients'], $s['runner'], $s['emails'], $s['reviews'], $s['settings'], $s['clock'],
-        new \Elcreator\aFinaFakturoid\Documents\BuyerMailReports($s['mailGate'], $s['queries'], $s['reader'], $s['clients'], new \Elcreator\aFina\Operations\OperationQueries(), $s['reviews'], $s['settings'], $s['clock']));
+        new \Elcreator\aFinaFakturoid\Documents\BuyerMailReports($s['mailGate'], $s['queries'], $s['reader'], $s['clients'], $s['reviews'], $s['settings'], $s['clock']));
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\EmailProofJob::TYPE, new \Elcreator\aFinaFakturoid\Documents\EmailProofJob($s['repo'], $s['clients'], $s['mailGate']));
     $s['jobs']->register(\Elcreator\aFinaFakturoid\Documents\EmailJob::TYPE, $s['emailJob']);
 

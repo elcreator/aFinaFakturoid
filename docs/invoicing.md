@@ -140,7 +140,8 @@ check says so with `old_email_settings` and the connection stays active.
   again after a lost answer, when the package has its own request for it on record, and the invoice Fakturoid issues for a paid
   proforma. aFina is told when a document was made by a person or belongs to the shop's history, and mails neither. A tax
   document for a received payment is not e-mailed. An invoice waits up to an hour for its payment under `invoice.trigger` `on_payment`.
-- **When Fakturoid sends.** Only when aFina hands an e-mail over, once. The recipient is the address of the order, so buyers who
+- **When Fakturoid sends.** Only when aFina hands an e-mail over, once. aFina does so with its command `afina:buyer-mails:send`, which
+  the CMS scheduler runs every minute and which needs the shop's order source; without it the e-mail is given up after 3 days. The recipient is the address of the order, so buyers who
   share one contact work too. Subject and text are those of the Fakturoid account. The contact's address for copies, if it has one,
   gets a copy: leave it empty on a shared contact.
 - **A lost answer is not repeated.** The job `fakturoid.email_proof` looks once whether `sent_at` proves the e-mail. If not, aFina's
