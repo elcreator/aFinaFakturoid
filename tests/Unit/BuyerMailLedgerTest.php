@@ -344,7 +344,7 @@ it('closes the waiting e-mail of a proforma that a webhook or poll, or the own p
     expect($row->status)->toBe('skipped')->and($row->reason)->toBe('paid_already')->and(($this->posts)())->toBe(0);
 })->with(['sync', 'payment']);
 
-it('learns of a payment also after it was taken back once, or the connection was broken', function (string $case) {
+it('learns of a payment also after it was taken back once, or while nothing could be asked', function (string $case) {
     if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
         $this->markTestSkipped('This aFina does not drop the e-mail of a paid proforma.');
     }
@@ -366,6 +366,15 @@ it('learns of a payment also after it was taken back once, or the connection was
         fakturoidWork($this->s);
         expect(($this->row)('proforma')->status)->toBe('waiting');
         $told('paid', '2027-06-01T10:02:00.000+02:00');
+    } elseif ($case === 'package off') {
+        $switch = fn (bool $on) => (function () use ($on): void {
+            $was = $this->package;
+            $this->package = static fn () => ['enabled' => $on] + $was();
+        })->call($this->s['settings']);
+        $switch(false);
+        fakturoidWork($this->s);
+        $switch(true);
+        fakturoidTravel($this->fake, EmailJob::OUTAGE_RECHECK_SECONDS + 1);
     } else {
         DB::table('afina_connections')->update(['status' => 'disabled']);
         fakturoidWork($this->s);
@@ -376,7 +385,7 @@ it('learns of a payment also after it was taken back once, or the connection was
 
     fakturoidWork($this->s);
     expect(($this->row)('proforma'))->toMatchObject(['status' => 'skipped', 'reason' => 'paid_already']);
-})->with(['taken back', 'broken connection']);
+})->with(['taken back', 'broken connection', 'package off']);
 
 it('keeps the e-mail of a proforma that was paid only in part', function () {
     if (!defined(BuyerMail::class . '::PAID_ALREADY')) {

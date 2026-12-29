@@ -120,6 +120,11 @@ final class EmailJob implements JobHandlerInterface
         $id = (int) ($p['invoice_id'] ?? 0);
 
         if (!(bool) $this->settings->get(null, 'enabled', true)) {
+            // aFina may send meanwhile or later, and nothing asks again whether the proforma is paid.
+            if (($p['paid_check'] ?? false) === true && $this->clock->now()->getTimestamp() - (int) ($p['queued_at'] ?? 0) <= self::MAX_AGE_DAYS * 86400) {
+                return JobOutcome::deferred('The package is off; whether the proforma is paid is read once it is on.', self::OUTAGE_RECHECK_SECONDS);
+            }
+
             return JobOutcome::succeeded(['skipped' => 'disabled']);
         }
 
