@@ -140,6 +140,10 @@ check says so with `old_email_settings` and the connection stays active.
   again after a lost answer, when the package has its own request for it on record, and the invoice Fakturoid issues for a paid
   proforma. aFina is told when a document was made by a person or belongs to the shop's history, and mails neither. A tax
   document for a received payment is not e-mailed. An invoice waits up to an hour for its payment under `invoice.trigger` `on_payment`.
+- **A paid proforma** is not asked for again (aFina 0.1.94 and later). When a webhook, a poll or the package's own payment shows
+  that a proforma may be paid, a `fakturoid.email` job asks Fakturoid and tells aFina, which drops the e-mail that still waits.
+  A part payment drops nothing. Where Fakturoid sends, it asks once more right before the request; the list shows such an e-mail
+  and one about a cancelled document as not sent. With an older aFina the list shows them as failed, with the codes below.
 - **When Fakturoid sends.** Only when aFina hands an e-mail over, once. aFina does so with its command `afina:buyer-mails:send`, which
   the CMS scheduler runs every minute and which needs the shop's order source; without it the e-mail is given up after 3 days. The recipient is the address of the order, so buyers who
   share one contact work too. Subject and text are those of the Fakturoid account. The contact's address for copies, if it has one,
@@ -158,7 +162,7 @@ Codes in aFina's list of e-mails: `EMAIL_PLAN_REQUIRED`, `EMAIL_DELIVERY_DISABLE
 |---|---|
 | `EMAIL_NO_CONNECTION` | The connection of the document is gone |
 | `EMAIL_SHARED_CONTACT_COPY` | The contact all private buyers share (`subjects.catch_all_subject_id`) has an address for copies, which would get every buyer's document. Remove it in Fakturoid, then have the e-mail sent again |
-| `EMAIL_DOCUMENT_CANCELLED`, `EMAIL_PROFORMA_PAID` | The document is cancelled in Fakturoid, or nothing is left to pay |
+| `EMAIL_DOCUMENT_CANCELLED`, `EMAIL_PROFORMA_PAID` | The document is cancelled in Fakturoid, or nothing is left to pay. From aFina 0.1.94 the second is the reason `paid_already` |
 | `EMAIL_ADVANCES_IN_REVIEW` | The review `FINAL_INVOICE_ADVANCES_MISMATCH` is open; tried again |
 | `EMAIL_PACKAGE_DISABLED`, `EMAIL_NOT_SENT` | The package is off, or the e-mail could not be prepared; tried again |
 | `EMAIL_NO_ANSWER`, `EMAIL_PAYMENT_NO_ANSWER` | The answer was lost |

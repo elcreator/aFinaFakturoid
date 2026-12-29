@@ -388,6 +388,8 @@ final class ProformaExporter
         }
 
         $this->documents->linkPayment($documentId, $capture->paymentId);
+        // The payment may be a part one: the job asks Fakturoid whether the proforma is paid.
+        $this->documents->proformaPaid($connection, $issued->id, 'payment-' . $posted['payment_id']);
 
         return $receipt + ['payment_id' => $posted['payment_id']] + array_filter(['payment_adopted' => $posted['adopted'] ?: null]);
     }

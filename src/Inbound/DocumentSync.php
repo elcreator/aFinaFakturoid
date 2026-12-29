@@ -58,6 +58,8 @@ final class DocumentSync
         /** @var \Closure(InboundTarget, list<int>): void|null */
         private readonly ?\Closure $followups = null,
         private readonly ?InboundTargets $targets = null,
+        /** @var \Closure(Connection, int): void|null a proforma is paid */
+        private readonly ?\Closure $proformaPaid = null,
     ) {
     }
 
@@ -128,6 +130,11 @@ final class DocumentSync
                     ($this->followups)($target, $new);
                     $receipt['followups'] = $new;
                 }
+            }
+
+            // With the state: a repeat of this answer is skipped as stale, so the news must not be lost in between.
+            if ($target->role === \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA && $status === 'paid' && $this->proformaPaid !== null) {
+                ($this->proformaPaid)($connection, $target->invoiceId);
             }
 
             $this->states->save($target, [

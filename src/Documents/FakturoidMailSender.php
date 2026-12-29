@@ -109,11 +109,12 @@ final class FakturoidMailSender implements SendsBuyerMail
             $sentAt = is_string($document['sent_at'] ?? null) ? $document['sent_at'] : null;
 
             if (($document['cancelled_at'] ?? null) !== null || ($document['status'] ?? null) === 'cancelled') {
-                return MailOutcome::refused(self::CANCELLED);
+                return self::notWanted(self::CANCELLED, self::CANCELLED);
             }
 
             if ($mail->purpose === BuyerMail::PROFORMA && ($document['status'] ?? null) === 'paid') {
-                return MailOutcome::refused(self::PROFORMA_PAID);
+                // The constant is read only where aFina has it.
+                return self::notWanted(defined(BuyerMail::class . '::PAID_ALREADY') ? BuyerMail::PAID_ALREADY : self::PROFORMA_PAID, self::PROFORMA_PAID);
             }
 
             // Somebody e-mailed it from Fakturoid. A person who has it sent again knows that.
@@ -139,6 +140,12 @@ final class FakturoidMailSender implements SendsBuyerMail
         } catch (\Throwable) {
             return $posting ? MailOutcome::unknown(self::NO_ANSWER) : MailOutcome::refused(self::NOT_SENT, retry: true);
         }
+    }
+
+    /** Not sent for good: shown as skipped where aFina knows that outcome (0.1.94+), else as failed with `$code`. */
+    private static function notWanted(string $reason, string $code): MailOutcome
+    {
+        return method_exists(MailOutcome::class, 'notWanted') ? MailOutcome::notWanted($reason) : MailOutcome::refused($code);
     }
 
     private static function outcome(FakturoidException $e, bool $posting): MailOutcome

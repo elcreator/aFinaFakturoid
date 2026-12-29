@@ -9,6 +9,7 @@ use Elcreator\aFina\BuyerMail\BuyerMailException;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
+use Elcreator\aFina\Documents\LegalDocument;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationState;
@@ -111,6 +112,58 @@ final class BuyerMailReports
         } catch (BuyerMailException $e) {
             return JobOutcome::permanent('aFina did not take the document for an email: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * Tells aFina that a proforma is paid, when Fakturoid says so now. Safe to repeat: the first decision stays, and a
+     * paid proforma only closes an e-mail that still waits.
+     *
+     * @param array<string, mixed> $p the job's payload
+     */
+    public function proformaPaid(Connection $connection, int $id, array $p): JobOutcome
+    {
+        $mails = $this->gate->mails() ?? throw new \LogicException('This aFina has no ledger of e-mails.');
+        $document = $this->documents->findByExternal(DocumentRecorder::PROVIDER, $connection->id(), $connection->environment(), (string) $id);
+        $link = $document?->linksOf(DocumentLink::ORDER)[0] ?? null;
+
+        // Only a proforma: for another kind this call could decide an e-mail that the report of the document is to decide.
+        if ($document === null || $link === null || $document->kind !== LegalDocument::ADVANCE_INVOICE) {
+            return JobOutcome::succeeded(['skipped' => 'no_proforma']);
+        }
+
+        $fresh = $this->clock->now()->getTimestamp() - (int) ($p['queued_at'] ?? 0) <= EmailJob::MAX_AGE_DAYS * 86400;
+        $later = static fn (string $why): JobOutcome => $fresh ? JobOutcome::deferred($why, EmailJob::OUTAGE_RECHECK_SECONDS) : JobOutcome::permanent($why);
+
+        try {
+            $status = $this->clients->forConnection($connection)->get("invoices/{$id}.json")->data['status'] ?? null;
+        } catch (FakturoidException $e) {
+            return $e->retryable() ? $later("Whether the proforma is paid could not be read ({$e->errorCode}).") : JobOutcome::permanent("Whether the proforma is paid could not be read ({$e->errorCode}).");
+        }
+
+        if ($status !== 'paid') {
+            return JobOutcome::succeeded(['skipped' => 'not_paid']);
+        }
+
+        try {
+            $order = $this->orders->snapshot($link->id);
+        } catch (OrderRefused $e) {
+            return $e->errorCode === OrderRefused::ORDER_SOURCE_MISSING ? $later('No order source is bound, so the order cannot be read.')
+                : JobOutcome::succeeded(['skipped' => strtolower($e->errorCode)]);
+        }
+
+        if ($order->source !== $link->source || $order->environment !== $connection->environment()) {
+            return JobOutcome::succeeded(['skipped' => 'other_source']);
+        }
+
+        try {
+            $mail = $mails->documentIssued($document->id, $order, paid: true);
+        } catch (ErasurePepperException) {
+            return $later('aFina cannot tell whether the buyer was erased; it is told later.');
+        } catch (BuyerMailException $e) {
+            return JobOutcome::permanent('aFina did not take the proforma: ' . $e->getMessage());
+        }
+
+        return $mail->reason === BuyerMail::NOT_READY ? $later('The migrations of aFina have not run.') : self::told($mail);
     }
 
     /** @param \Closure(bool, ?bool): BuyerMail $tell */
