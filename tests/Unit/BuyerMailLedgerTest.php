@@ -301,7 +301,7 @@ it('does not send a cancelled document or a paid proforma', function (array $val
     $row = ($this->row)('proforma');
     expect(($this->posts)())->toBe(0);
 
-    // aFina 0.1.94+ shows it as not wanted any more, an older one as failed.
+    // A newer aFina shows it as not wanted any more, an older one as failed.
     if (method_exists(MailOutcome::class, 'notWanted')) {
         expect($row->status)->toBe('skipped')->and($row->error_code ?? $row->reason)->toBe($code === 'EMAIL_PROFORMA_PAID' ? 'paid_already' : $code);
     } else {
@@ -333,7 +333,10 @@ it('closes the waiting e-mail of a proforma that a webhook or poll, or the own p
         $this->s['sync']->apply($this->s['connection'], $this->s['targets']->find($this->s['connection'], $id), $this->s['client']->get("invoices/{$id}.json")->data, fresh: true);
     };
     $news();
+    fakturoidWork($this->s);
     $news();
+    // The same answer of Fakturoid again queues no further read of it.
+    expect($path === 'payment' || DB::table('afina_jobs')->where('payload', 'like', '%paid_check%')->count() === 1)->toBeTrue();
     fakturoidWork($this->s);
     ($this->send)();
 
@@ -353,6 +356,8 @@ it('keeps the e-mail of a proforma that was paid only in part', function () {
     fakturoidWork($this->s);
     ($this->pay)(['amount' => 100]);
     fakturoidWork($this->s);
+    // The part payment reached Fakturoid.
+    expect(($this->thanked)())->toHaveCount(1);
 
     expect(($this->row)('proforma')->status)->toBe('waiting');
 });

@@ -273,7 +273,7 @@ final class DocumentRecorder
     }
 
     /**
-     * A proforma may have been paid: with an aFina that then drops its waiting e-mail (0.1.94+), a job asks Fakturoid and
+     * A proforma may have been paid: with an aFina that then drops its waiting e-mail, a job asks Fakturoid and
      * tells it. Call it in the transaction that records the payment's news, or after the payment was written.
      */
     public function proformaPaid(Connection $connection, int $invoiceId, string $trigger): void

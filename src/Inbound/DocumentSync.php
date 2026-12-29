@@ -133,7 +133,7 @@ final class DocumentSync
             }
 
             // With the state: a repeat of this answer is skipped as stale, so the news must not be lost in between.
-            if ($target->role === \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA && $status === 'paid' && $this->proformaPaid !== null) {
+            if ($target->role === \Elcreator\aFinaFakturoid\Export\OrderReferences::ROLE_PROFORMA && $status === 'paid' && ($state['status'] ?? null) !== 'paid' && $this->proformaPaid !== null) {
                 ($this->proformaPaid)($connection, $target->invoiceId);
             }
 

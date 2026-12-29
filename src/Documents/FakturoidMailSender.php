@@ -142,7 +142,7 @@ final class FakturoidMailSender implements SendsBuyerMail
         }
     }
 
-    /** Not sent for good: shown as skipped where aFina knows that outcome (0.1.94+), else as failed with `$code`. */
+    /** Not sent for good: shown as skipped where aFina knows that outcome, else as failed with `$code`. */
     private static function notWanted(string $reason, string $code): MailOutcome
     {
         return method_exists(MailOutcome::class, 'notWanted') ? MailOutcome::notWanted($reason) : MailOutcome::refused($code);
