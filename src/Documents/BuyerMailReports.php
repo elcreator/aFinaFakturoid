@@ -130,12 +130,18 @@ final class BuyerMailReports
         $document = $this->documents->findByExternal(DocumentRecorder::PROVIDER, $connection->id(), $connection->environment(), (string) $id);
         $link = $document?->linksOf(DocumentLink::ORDER)[0] ?? null;
 
+        $fresh = $this->clock->now()->getTimestamp() - (int) ($p['queued_at'] ?? 0) <= EmailJob::MAX_AGE_DAYS * 86400;
+
+        // The payment may be known before the proforma is recorded, as after a crash in between; its e-mail is decided then.
+        if (($document === null || $link === null) && $fresh) {
+            return JobOutcome::deferred('The proforma is not recorded in aFina yet.', EmailJob::OUTAGE_RECHECK_SECONDS);
+        }
+
         // Only a proforma: for another kind this call could decide an e-mail that the report of the document is to decide.
         if ($document === null || $link === null || $document->kind !== LegalDocument::ADVANCE_INVOICE) {
             return JobOutcome::succeeded(['skipped' => 'no_proforma']);
         }
 
-        $fresh = $this->clock->now()->getTimestamp() - (int) ($p['queued_at'] ?? 0) <= EmailJob::MAX_AGE_DAYS * 86400;
         $later = static fn (string $why): JobOutcome => $fresh ? JobOutcome::deferred($why, EmailJob::OUTAGE_RECHECK_SECONDS) : JobOutcome::permanent($why);
 
         try {

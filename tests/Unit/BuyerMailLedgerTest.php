@@ -366,6 +366,13 @@ it('learns of a payment also after it was taken back once, or while nothing coul
         fakturoidWork($this->s);
         expect(($this->row)('proforma')->status)->toBe('waiting');
         $told('paid', '2027-06-01T10:02:00.000+02:00');
+    } elseif ($case === 'not recorded yet') {
+        $documents = fn () => DB::table('afina_documents')->where('external_id', (string) $id);
+        expect($documents()->update(['external_id' => 'later']))->toBe(1);
+        fakturoidWork($this->s);
+        expect(($this->row)('proforma')->status)->toBe('waiting');
+        DB::table('afina_documents')->where('external_id', 'later')->update(['external_id' => (string) $id]);
+        fakturoidTravel($this->fake, EmailJob::OUTAGE_RECHECK_SECONDS + 1);
     } elseif ($case === 'package off') {
         $switch = fn (bool $on) => (function () use ($on): void {
             $was = $this->package;
@@ -385,7 +392,7 @@ it('learns of a payment also after it was taken back once, or while nothing coul
 
     fakturoidWork($this->s);
     expect(($this->row)('proforma'))->toMatchObject(['status' => 'skipped', 'reason' => 'paid_already']);
-})->with(['taken back', 'broken connection', 'package off']);
+})->with(['taken back', 'broken connection', 'package off', 'not recorded yet']);
 
 it('keeps the e-mail of a proforma that was paid only in part', function () {
     if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
