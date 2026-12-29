@@ -277,7 +277,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
                 }
             },
             $app->make(InboundTargets::class),
-            static fn (Connection $connection, int $id) => $app->make(DocumentRecorder::class)->proformaPaid($connection, $id, 'sync'),
+            static fn (Connection $connection, int $id, string $change) => $app->make(DocumentRecorder::class)->proformaPaid($connection, $id, 'sync-' . $change),
         ));
         $this->app->singleton(FollowupJob::class, static fn ($app) => new FollowupJob(
             $app->make(ConnectionRepository::class),

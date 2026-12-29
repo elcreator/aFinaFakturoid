@@ -344,6 +344,40 @@ it('closes the waiting e-mail of a proforma that a webhook or poll, or the own p
     expect($row->status)->toBe('skipped')->and($row->reason)->toBe('paid_already')->and(($this->posts)())->toBe(0);
 })->with(['sync', 'payment']);
 
+it('learns of a payment also after it was taken back once, or the connection was broken', function (string $case) {
+    if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
+        $this->markTestSkipped('This aFina does not drop the e-mail of a paid proforma.');
+    }
+
+    ($this->boot)(['proforma' => 'afina']);
+    ($this->order)();
+    $id = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console')['proforma_id'];
+    fakturoidTravel($this->fake, EmailJob::DELAY_SECONDS + 1);
+    fakturoidWork($this->s);
+    $told = function (string $status, string $at) use ($id): void {
+        ($this->invoice)($id, ['status' => $status, 'updated_at' => $at]);
+        $this->s['sync']->apply($this->s['connection'], $this->s['targets']->find($this->s['connection'], $id), $this->s['client']->get("invoices/{$id}.json")->data, fresh: true);
+    };
+    $told('paid', '2027-06-01T10:00:00.000+02:00');
+
+    if ($case === 'taken back') {
+        // Taken back before the job asked.
+        $told('open', '2027-06-01T10:01:00.000+02:00');
+        fakturoidWork($this->s);
+        expect(($this->row)('proforma')->status)->toBe('waiting');
+        $told('paid', '2027-06-01T10:02:00.000+02:00');
+    } else {
+        DB::table('afina_connections')->update(['status' => 'disabled']);
+        fakturoidWork($this->s);
+        expect(($this->row)('proforma')->status)->toBe('waiting');
+        DB::table('afina_connections')->update(['status' => 'active']);
+        fakturoidTravel($this->fake, EmailJob::OUTAGE_RECHECK_SECONDS + 1);
+    }
+
+    fakturoidWork($this->s);
+    expect(($this->row)('proforma'))->toMatchObject(['status' => 'skipped', 'reason' => 'paid_already']);
+})->with(['taken back', 'broken connection']);
+
 it('keeps the e-mail of a proforma that was paid only in part', function () {
     if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
         $this->markTestSkipped('This aFina does not drop the e-mail of a paid proforma.');

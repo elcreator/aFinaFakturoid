@@ -14,7 +14,11 @@ use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Operations\OperationQueries;
 use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFina\Privacy\ErasurePepperException;
+use Elcreator\aFinaFakturoid\Exceptions\AccountBlocked;
+use Elcreator\aFinaFakturoid\Exceptions\AuthFailed;
+use Elcreator\aFinaFakturoid\Exceptions\ConnectionInactive;
 use Elcreator\aFinaFakturoid\Exceptions\FakturoidException;
+use Elcreator\aFinaFakturoid\Exceptions\NotConnected;
 use Elcreator\aFinaFakturoid\Exceptions\OrderRefused;
 use Elcreator\aFinaFakturoid\Http\FakturoidClients;
 use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
@@ -137,7 +141,10 @@ final class BuyerMailReports
         try {
             $status = $this->clients->forConnection($connection)->get("invoices/{$id}.json")->data['status'] ?? null;
         } catch (FakturoidException $e) {
-            return $e->retryable() ? $later("Whether the proforma is paid could not be read ({$e->errorCode}).") : JobOutcome::permanent("Whether the proforma is paid could not be read ({$e->errorCode}).");
+            // As the e-mail itself: a connection that is repaired in time still tells, as nothing asks again after this.
+            $waits = $e->retryable() || $e instanceof AuthFailed || $e instanceof AccountBlocked || $e instanceof ConnectionInactive || $e instanceof NotConnected;
+
+            return $waits ? $later("Whether the proforma is paid could not be read ({$e->errorCode}).") : JobOutcome::permanent("Whether the proforma is paid could not be read ({$e->errorCode}).");
         }
 
         if ($status !== 'paid') {
