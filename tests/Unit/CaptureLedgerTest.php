@@ -891,7 +891,11 @@ it('asks nothing again after the upgrade about a changed day a person settled wh
         ->and(($this->reviews)())->toBe([]);
 })->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');
 
-it('records a payment on its own day once that day has begun at the website, and holds it back without a review until then', function (string $zone, string $now, bool $begun) {
+it('records a payment on its own day once that day has begun at the website, and holds it back without a review until then', function (string $zone, string $now, bool $begun, ?bool $named = null) {
+    // With a zone of the movement (TZ15b) the day is one of `fakturoid.timezone`, here Europe/Prague, and has to have begun there too.
+    $provider = property_exists(Elcreator\aFina\Finance\External\ExternalMovement::class, 'dayZone');
+    $begun = $provider ? $named ?? $begun : $begun;
+    $kept = $provider ? 'Europe/Prague' : $zone;
     ($this->siteZone)($zone);
     ($this->issue)();
     fakturoidFreeze($this->fake, $now);
@@ -904,14 +908,14 @@ it('records a payment on its own day once that day has begun at the website, and
     fakturoidFreeze($this->fake, '2026-12-10T12:00:00Z');
     ($this->sync)();
 
-    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-09', 'day_zone' => $zone])
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-09', 'day_zone' => $kept])
         ->and(($this->captures)())->toHaveCount(1)
-        ->and(Elcreator\aFina\Support\SiteDay::of(new DateTimeImmutable(DB::table('afina_transactions')->value('occurred_at') . ' UTC')))->toBe('2026-12-09');
+        ->and(Elcreator\aFina\Support\SiteDay::of(new DateTimeImmutable(DB::table('afina_transactions')->value('occurred_at') . ' UTC'), $kept))->toBe('2026-12-09');
 })->with([
     'just after midnight in Prague' => ['Europe/Prague', '2026-12-08T23:30:00Z', true],
     'the evening before in New York' => ['America/New_York', '2026-12-09T03:00:00Z', false],
-    // Still the 8th in Fakturoid's zone: the website's day counts.
-    'after midnight in Kyiv, before it in Prague' => ['Europe/Kyiv', '2026-12-08T22:30:00Z', true],
+    // Still the 8th in Fakturoid's zone: the website's day counts, unless the movement names that zone.
+    'after midnight in Kyiv, before it in Prague' => ['Europe/Kyiv', '2026-12-08T22:30:00Z', true, false],
 ])->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');
 
 it('captures straight into Finance on the website\'s day while the ledger is off', function () {
@@ -1027,3 +1031,93 @@ it('keeps the final invoice on full payment waiting while aFina asks about a cha
         ->and(DB::table('afina_jobs')->where('status', 'dead')->count())->toBe(0)
         ->and($finals())->toBe(1);
 })->with(['settled', 'back'])->skip(fn () => !defined(FAKTUROID_CASH_REDATED), 'this aFina does not review a changed day');
+
+// TZ15b: a bank day is a day of `fakturoid.timezone`, and the movement says so.
+
+$noProviderZone = fn () => !property_exists(Elcreator\aFina\Finance\External\ExternalMovement::class, 'dayZone');
+
+it('names fakturoid.timezone as the zone of the bank\'s day and waits until that day has begun there too', function (string $site, string $provider, string $day, string $early, string $late) {
+    ($this->setUp)(['fakturoid' => ['timezone' => $provider]]);
+    ($this->siteZone)($site);
+    ($this->issue)();
+    fakturoidFreeze($this->fake, $early);
+    ($this->bank)(121.00, $day);
+    ($this->sync)();
+    $waiting = ($this->rows)()[0];
+    fakturoidFreeze($this->fake, $late);
+    ($this->sync)();
+
+    expect($waiting)->toMatchArray(['capture_status' => 'held', 'hold_reason' => 'day_ahead'])
+        ->and(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'occurred_on' => $day, 'day_zone' => $provider])
+        ->and(Elcreator\aFina\Support\SiteDay::of(new DateTimeImmutable(DB::table('afina_transactions')->value('occurred_at') . ' UTC'), $provider))->toBe($day)
+        ->and(($this->reviews)())->toBe([]);
+})->with([
+    // 00:30 on 1 January at the website, still the 31st where Fakturoid dates.
+    'behind the website' => ['Europe/Bratislava', 'America/New_York', '2027-01-01', '2026-12-31T23:30:00Z', '2027-01-01T05:30:00Z'],
+    // 00:30 on 1 January where Fakturoid dates, still the 31st at the website.
+    'ahead of the website' => ['Europe/Bratislava', 'Pacific/Auckland', '2027-01-01', '2026-12-31T11:30:00Z', '2026-12-31T23:30:00Z'],
+])->skip($noProviderZone, 'this aFina takes no zone with a movement');
+
+it('keeps the zone of Fakturoid, not of the business or the website, with three different zones', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => 'America/Chicago']]);
+    ($this->siteZone)('Europe/Bratislava');
+    DB::table('afina_settings')->insert(['kind' => 'business_zone', 'setting_id' => 'time_zone', 'value' => json_encode('America/Los_Angeles'), 'version' => 1]);
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+
+    expect(Elcreator\aFina\Support\BusinessZone::current()->zone)->toBe('America/Los_Angeles')
+        ->and(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'occurred_on' => '2026-12-07', 'day_zone' => 'America/Chicago']);
+})->skip(fn () => !class_exists('Elcreator\aFina\Support\BusinessZone'), 'this aFina has no time zone of the business');
+
+it('keeps the day of a bank payment through the repeated hour of autumn', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => 'America/New_York']]);
+    ($this->siteZone)('Europe/Bratislava');
+    ($this->issue)();
+    // 01:30 the second time in New York.
+    fakturoidFreeze($this->fake, '2027-11-07T06:30:00Z');
+    ($this->bank)(121.00, '2027-11-07');
+    ($this->sync)();
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'occurred_on' => '2027-11-07', 'day_zone' => 'America/New_York']);
+})->skip($noProviderZone, 'this aFina takes no zone with a movement');
+
+it('leaves a movement recorded before in its zone and reports nothing again', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => 'America/New_York']]);
+    ($this->siteZone)('Europe/Bratislava');
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    // As the package left it before: the website's zone.
+    DB::table(ExternalMoneyLedger::TABLE)->update(['day_zone' => 'Europe/Bratislava']);
+    ($this->sync)();
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-07', 'day_zone' => 'Europe/Bratislava'])
+        ->and(($this->events)())->toBe(['adopted'])
+        ->and(($this->reviews)())->toBe([]);
+})->skip($noProviderZone, 'this aFina takes no zone with a movement');
+
+it('imports a payment captured before the ledger in the zone Finance keeps it in', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => 'America/New_York']], false);
+    ($this->siteZone)('Europe/Bratislava');
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+    $this->s['ledgerOn']['on'] = true;
+    ($this->sync)();
+    ($this->sync)();
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'code' => null, 'occurred_on' => '2026-12-07', 'day_zone' => 'Europe/Bratislava'])
+        ->and(DB::table('afina_transactions')->value('day_zone'))->toBe('Europe/Bratislava')
+        ->and(($this->reviews)())->toBe([]);
+})->skip($noProviderZone, 'this aFina takes no zone with a movement');
+
+it('names no zone when fakturoid.timezone is no IANA name: the website\'s is kept as before', function () {
+    ($this->setUp)(['fakturoid' => ['timezone' => '+01:00']]);
+    ($this->siteZone)('Europe/Bratislava');
+    ($this->issue)();
+    ($this->bank)(121.00, '2026-12-07');
+    ($this->sync)();
+
+    expect(($this->movements)()[0])->toMatchArray(['state' => 'adopted', 'day_zone' => 'Europe/Bratislava']);
+})->skip(fn () => !class_exists(FAKTUROID_SITE_DAY), 'this aFina has no days of the website');

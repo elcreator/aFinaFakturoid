@@ -18,6 +18,7 @@ All notable changes to this package are recorded here. The format follows
 
 ### Changed
 
+- The day of a bank payment names its time zone, `fakturoid.timezone` (TZ15b, an aFina that takes the zone of a movement). aFina keeps that zone with the money, so a new bank payment is recorded on Fakturoid's day in Fakturoid's zone and no longer in the website's; it also waits until the day has begun in both. Payments recorded before keep their zone and nothing is reported again. The setup check `business_zone` is told that invoices are dated in `fakturoid.timezone` (an aFina with the setting *Time zone of the business*). Upgrade: nothing to run. With an older aFina all stays as it is. See [docs/connection.md](docs/connection.md#the-zone-of-fakturoids-days)
 - The tool `fakturoid.proforma.issue` no longer says that the buyer receives the proforma: Fakturoid emails it only with `proforma.email` on
 - The VAT setting of a connection has the choice `identified` next to `yes` and `no`. `auto` recognised an identified person already
 - A connection whose only limits are no webhooks and no bank pairing (the free plan Zdarma, for example) is `active` and says what happens instead; it was `degraded`. The codes stay in the check details. A connected shop shows it after the next check
