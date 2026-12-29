@@ -94,7 +94,6 @@ final class EmailJob implements JobHandlerInterface
     ) {
     }
 
-    /** @param array{backfill?: bool, by_person?: bool} $facts for aFina's ledger: what is known only at the issue */
     /**
      * The same job, queued when a proforma may have been paid: it asks Fakturoid and tells aFina, which closes an e-mail
      * that still waits. `$trigger` keeps apart the causes, so that a part payment does not use up the job of the whole.
@@ -106,6 +105,7 @@ final class EmailJob implements JobHandlerInterface
             $now->format(\DATE_ATOM), new RetryPolicy(self::ATTEMPTS, 60, 3600));
     }
 
+    /** @param array{backfill?: bool, by_person?: bool} $facts for aFina's ledger: what is known only at the issue */
     public static function request(Connection $connection, int $documentId, string $number, string $type, string $subjectKey, \DateTimeInterface $issuedAt, \DateTimeInterface $now, array $facts = []): JobRequest
     {
         return new JobRequest(self::TYPE, 1,
