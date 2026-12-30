@@ -219,7 +219,9 @@ return [
     'remedy_awaiting_pdf' => 'Nothing to do: the job fakturoid.pdf fetches the PDF and the payment is posted then. If Fakturoid never serves it, the review PDF_NOT_READY is raised and the payment is posted anyway.',
     'error_awaiting_payment_outcome' => 'The order is cancelled; its Fakturoid document waits until its open payment fails, expires, is cancelled or arrives.',
     'remedy_awaiting_payment_outcome' => 'Nothing to do: the document is cancelled or corrected by itself once the payment ends without money. To end it sooner, cancel the payment on the Payments tab or at its provider.',
+    'error_awaiting_afina_migration' => 'The refund waits until the migrations of aFina have run.',
     'error_awaiting_invoice' => 'The payment waits for the order\'s invoice.',
+    'remedy_awaiting_afina_migration' => 'Run the migrations of aFina; the refund goes on by itself within minutes after them.',
     'remedy_awaiting_invoice' => 'Issue the invoice (the order\'s status, or fakturoid:invoice for the manual trigger); the payment is then posted on it.',
 
     // Proformas (spec §11).

@@ -36,6 +36,7 @@ use Elcreator\aFinaFakturoid\Refunds\Refund;
 use Elcreator\aFinaFakturoid\Refunds\Refunds;
 use Elcreator\aFinaFakturoid\Review\ReviewQueue;
 use Elcreator\aFinaFakturoid\Support\Settings;
+use Illuminate\Support\Facades\DB;
 
 /**
  * What the two consumers of a connection do with an event (spec §4.1, §4.2, §10.3):
@@ -56,6 +57,8 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  */
 final class InvoiceDelivery
 {
+    private const MIGRATION_RETRY_SECONDS = 300;
+
     public const SOURCE = 'afinafakturoid';
     private const DEADLINE_MARGIN_SECONDS = 300;
 
@@ -100,6 +103,12 @@ final class InvoiceDelivery
     {
         if ($event->source === self::SOURCE) {
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
+        }
+
+        // Between the update of aFina and its migrations nobody can tell such a refund, and a correction cannot be taken back.
+        if ($event->source === 'afina' && class_exists(MirroredRefunds::class) && !MirroredRefunds::installed(DB::connection())) {
+            return $this->mapper->map(new WaitingFor(WaitingFor::AWAITING_AFINA_MIGRATION, "aFina's migrations have not run, so it cannot tell whether the refund needs a correction.",
+                [['source' => 'afina', 'entity_type' => 'payment', 'entity_id' => $event->source_entity_id]], wakeAt: Carbon::now()->addSeconds(self::MIGRATION_RETRY_SECONDS)));
         }
 
         // Money an accounting service took away, taken out of aFina too: nothing was sold back. An aFina before 0.1.96 cannot tell.

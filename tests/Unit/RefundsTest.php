@@ -273,6 +273,24 @@ it('makes no correction for a refund that only follows money an accounting servi
         ->and(($this->corrections)())->toHaveCount(1);
 });
 
+it('lets a refund wait while aFina is not migrated and cannot tell whether it needs a correction', function () {
+    if (!class_exists(MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina does not tell such refunds.');
+    }
+
+    ($this->paid)();
+    $rename = static fn (string $from, string $to) => Schema::table(ExternalMoneyLedger::EVENTS, static fn ($table) => $table->renameColumn($from, $to));
+    $rename('refund_uuid', 'refund_away');
+    $waits = ($this->refund)();
+    $none = ($this->corrections)();
+    $rename('refund_away', 'refund_uuid');
+
+    expect([$waits->kind, $waits->code, $waits->wakeAt?->getTimestamp()])->toBe([DeliveryOutcome::PARKED, 'AWAITING_AFINA_MIGRATION', \Carbon\Carbon::now()->getTimestamp() + 300])
+        ->and($none)->toBe([])
+        ->and(($this->refund)()->kind)->toBe(DeliveryOutcome::SUCCEEDED)
+        ->and(($this->corrections)())->toHaveCount(1);
+});
+
 // ---- Before the invoice ---------------------------------------------------------------------------------------
 
 it('parks a refund of an order still to be invoiced on the order, and skips one of a cancelled order', function () {

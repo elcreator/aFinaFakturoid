@@ -589,6 +589,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     takes it for another refund. aFina's ledger has no way to say that a refund is the external one that settled a
     correction, so after **Duplicate** it still lists the shop's refund as one without a correction: the correction of the refund by
     hand is its document, and no other is to be issued.
+- **After an update of aFina.** With aFina 0.1.96 or newer a refund waits as `AWAITING_AFINA_MIGRATION` until aFina's
+  migrations have run, and goes on within minutes after them.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then
