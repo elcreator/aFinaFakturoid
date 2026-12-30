@@ -248,6 +248,49 @@ it('backfills a first payment in doubt as an open attempt, which its own deliver
         ->and(($this->open)(6050))->toBeFalse();
 })->with(['it landed' => true, 'it did not' => false]);
 
+it('backfills also on an aFina that cannot tell its exports by payment yet (0.1.82, 0.1.83)', function (?Fault $fault, string $state) use ($bare) {
+    ($this->issue)();
+    $this->s['exportOrigins']['on'] = false;
+    $fault === null || $this->fake->inject($fault, 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    // ExternalOrigins without exportedTo().
+    $this->s['exportOrigins']['object'] = new class ($this->kernel) {
+        public function __construct(private readonly ExternalOrigins $kernel)
+        {
+        }
+
+        public function exporting(mixed ...$a): mixed
+        {
+            return $this->kernel->exporting(...$a);
+        }
+
+        public function exported(mixed ...$a): mixed
+        {
+            return $this->kernel->exported(...$a);
+        }
+
+        public function failed(mixed ...$a): mixed
+        {
+            return $this->kernel->failed(...$a);
+        }
+
+        public function isOwnExport(mixed ...$a): bool
+        {
+            return $this->kernel->isOwnExport(...$a);
+        }
+
+        public function crossed(mixed ...$a): bool
+        {
+            return $this->kernel->crossed(...$a);
+        }
+    };
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+    $first = $bare($this);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+
+    expect([$first, $bare($this)])->toBe([$state, $state]);
+})->with(['posted' => [null, 'confirmed'], 'in doubt' => [Fault::timeoutAfterWrite(), 'attempt'], 'refused' => [Fault::refused('amount', 'is not valid'), 'failed']]);
+
 it('turns the failed row an earlier version wrote for a first payment in doubt into an open attempt', function () use ($lostFirst, $bare) {
     $lostFirst($this, Fault::timeoutAfterWrite());
     $c = $this->s['connection'];

@@ -152,14 +152,14 @@ final class ExportOrigins
      *   (failed(), or marked for retryUnended()). Until then that delivery or its IN_DOUBT_AMBIGUOUS review stays in aFina;
      * - known to have sent nothing, or refused: a failed export, which holds nothing and which its own next send opens.
      *
-     * Asked by exportedTo(), not crossed(): before aFina 0.1.96 crossed() is true for a failed row as well. Run under the
+     * Asked by exportedTo() where aFina has it (0.1.84), not crossed(): before aFina 0.1.96 crossed() is true for a failed row as well. Run under the
      * payment's lock, which the first intent's own calls hold too: its attempt is either seen here or opened after it.
      */
     private function backfillFirst(object $origins, Connection $connection, Capture $capture, string $ref): void
     {
         $uuid = (string) $capture->financePaymentId;
 
-        if ($ref === $uuid || !method_exists($origins, 'crossed') || !method_exists($origins, 'exportedTo')
+        if ($ref === $uuid || !method_exists($origins, 'crossed')
             || ($first = $this->intents->firstOf($connection->id(), $uuid)) === null) {
             return;
         }
@@ -174,7 +174,7 @@ final class ExportOrigins
             return;
         }
 
-        if ($origins->exportedTo($id, $uuid)) {
+        if (method_exists($origins, 'exportedTo') ? $origins->exportedTo($id, $uuid) : $origins->crossed($id, $uuid)) {
             return;
         }
 
