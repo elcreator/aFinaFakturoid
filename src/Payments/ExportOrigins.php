@@ -142,7 +142,7 @@ final class ExportOrigins
     /**
      * aFina's crossed() looks for the payment's bare uuid only. A later intent exports under a suffixed ref, so when the
      * first intent has no row (it was posted before origins were recorded) one is written from what it proves: posted,
-     * the export is confirmed with its Fakturoid payment; otherwise a failed export, which crossed() sees, the ledger's
+     * the export is confirmed with its Fakturoid payment; otherwise a failed export, which crossed() sees before aFina 0.1.96, the ledger's
      * open attempts leave out, and the first intent's own send opens again. Run under the payment's lock, which the
      * first intent's own export holds too: its attempt is either seen here (no backfill) or opened after it.
      */

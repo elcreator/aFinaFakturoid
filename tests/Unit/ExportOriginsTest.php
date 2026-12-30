@@ -218,7 +218,8 @@ it('records the bare uuid as failed for a first payment refused before origins w
     $second = (int) DB::table(PaymentIntents::TABLE)->orderByDesc('id')->value('id');
 
     expect($backfilled)->toBe([[$this->finance, 'failed'], [$this->finance . '/intent-' . $second, 'confirmed']])
-        ->and([$crossed, $open])->toBe([true, false])
+        // aFina 0.1.96 no longer counts a failed export as crossed.
+        ->and([$crossed, $open])->toBe([!class_exists(\Elcreator\aFina\Documents\Corrections\MirroredRefunds::class), false])
         ->and(DB::table(ExternalOrigins::TABLE)->where('local_ref', $this->finance)->value('state'))->toBe('attempt')
         ->and(($this->open)(6050))->toBeTrue();
 });

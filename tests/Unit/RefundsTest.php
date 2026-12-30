@@ -7,6 +7,7 @@ use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Events\IntegrationEvent;
 use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
@@ -256,7 +257,17 @@ it('makes no correction for a refund that only follows money an accounting servi
     $money = DB::table(ExternalMoneyLedger::TABLE)->insertGetId($row(ExternalMoneyLedger::TABLE, ['source' => 'fakturoid']));
     DB::table(ExternalMoneyLedger::EVENTS)->insert($row(ExternalMoneyLedger::EVENTS, ['money_id' => $money, 'seq' => 1, 'refund_uuid' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009']));
 
+    // A site's own minimisation policy may hide the refund's id; aFina finds it by the event.
+    $payment = DB::table('afina_payments')->insertGetId($row('afina_payments', ['uuid' => '0192a4f0-7c1e-7d3a-9b1e-0000000000aa']));
+    $fact = '0192a4f0-7c1e-7d3a-9b1e-0000000000bb';
+    DB::table('afina_refunds')->insert($row('afina_refunds', ['uuid' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009', 'payment_id' => $payment, 'fact_id' => $fact]));
+    DB::table('afina_transactions')->insert($row('afina_transactions', ['payment_id' => $payment, 'fact_id' => $fact, 'event_id' => '0192a4f0-7c1e-7d3a-9b1e-0000000000cc']));
+    $event = fakturoidRefunded(['factId' => 'mirror']);
+    $hidden = IntegrationEvent::fromArray(['event_id' => '0192a4f0-7c1e-7d3a-9b1e-0000000000cc', 'source_entity_id' => '0192a4f0-7c1e-7d3a-9b1e-0000000000aa',
+        'payload' => array_diff_key($event->payload, ['refund_id' => 1])] + $event->toArray());
+
     expect(($this->refund)(['refundId' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009', 'factId' => 'mirror'])->receipt)->toBe(['skipped' => 'follows_accounting_service'])
+        ->and($this->s['delivery']->refund($this->s['connection']->id(), $hidden)->receipt)->toBe(['skipped' => 'follows_accounting_service'])
         ->and(($this->corrections)())->toBe([])
         ->and(($this->refund)()->receipt)->not->toHaveKey('skipped')
         ->and(($this->corrections)())->toHaveCount(1);

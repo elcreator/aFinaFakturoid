@@ -423,14 +423,14 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   orders or captures), the first is recorded under the uuid and each other one under `<uuid>/intent-<id>`. When the
   first was posted before this update, the next one exported writes the uuid's row too: `confirmed` with the first's
   Fakturoid payment when it stands, `failed` otherwise (its own retry opens it again), so the ledger sees the payment
-  as crossed. Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
+  as crossed (a `failed` one only before aFina 0.1.96). Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
   ledger carries its Fakturoid `variable_symbol` as its reference (when it is 1 to 191 bytes; otherwise none): a
   payment a person recorded in the shop for the same order and amount, whose reference a package tells the ledger, is
   linked by itself when the reference is the same, and waits in Reviews (`EXTERNAL_MONEY_RECORDED`) when it differs.
   Only a payment the package has not sent or tried to send to this account is linked: one posted there is in
   Fakturoid already, and one whose send failed (for example `ALREADY_PAID` because the bank payment of another day
-  paid the proforma first) also counts as crossed in aFina 0.1.83, so the bank payment waits in Reviews
-  (`EXTERNAL_MONEY_EXCESS`) next to the package's `ALREADY_PAID`. Either way the money counts once.
+  paid the proforma first) also counts as crossed before aFina 0.1.96, so the bank payment waits in Reviews
+  (`EXTERNAL_MONEY_EXCESS`) next to the package's `ALREADY_PAID`. From 0.1.96 on it is linked. Either way the money counts once.
   The symbol is no part of the payment's identity: a symbol changed later changes nothing that was decided. Without
   `ExternalOrigins` or its table, payments are posted as before.
 - **Tax documents.** Under the scenario `tax_document`, each payment on the proforma gets its tax document, a

@@ -102,10 +102,8 @@ final class InvoiceDelivery
             return DeliveryOutcome::succeeded(['skipped' => 'own_event']);
         }
 
-        $refund = $event->payload['refund_id'] ?? null;
-
         // Money an accounting service took away, taken out of aFina too: nothing was sold back. An aFina before 0.1.96 cannot tell.
-        if (is_string($refund) && class_exists(MirroredRefunds::class) && (new MirroredRefunds())->has($refund)) {
+        if (class_exists(MirroredRefunds::class) && (new MirroredRefunds())->follows($event)) {
             return DeliveryOutcome::succeeded(['skipped' => 'follows_accounting_service']);
         }
 
