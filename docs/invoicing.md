@@ -422,8 +422,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   (`EXTERNAL_MONEY_EXPORT_UNCLEAR`) instead of adopting it, and a confirmed one is never adopted back. When one Finance payment becomes several Fakturoid payments (several
   orders or captures), the first is recorded under the uuid and each other one under `<uuid>/intent-<id>`. When the
   first was posted before this update, the next one exported writes the uuid's row too: `confirmed` with the first's
-  Fakturoid payment when it stands, `failed` otherwise (its own retry opens it again), so the ledger sees the payment
-  as crossed (a `failed` one only before aFina 0.1.96). Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
+  Fakturoid payment when it stands, `attempt` while its answer is still in doubt (the ledger then holds an equal bank payment for
+  a person; the first payment's own delivery ends it when it finds the payment or proves it absent), and `failed` when it
+  is known to have sent nothing or was refused (its own retry opens it again). A `failed` row that 0.1.29 or 0.1.30 wrote for a payment in
+  doubt becomes an `attempt` when a later capture of the payment is exported. The ledger sees the payment as crossed (a `failed` one only before aFina 0.1.96). Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
   ledger carries its Fakturoid `variable_symbol` as its reference (when it is 1 to 191 bytes; otherwise none): a
   payment a person recorded in the shop for the same order and amount, whose reference a package tells the ledger, is
   linked by itself when the reference is the same, and waits in Reviews (`EXTERNAL_MONEY_RECORDED`) when it differs.

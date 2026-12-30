@@ -5,6 +5,8 @@
 namespace Elcreator\aFinaFakturoid\Payments;
 
 use Carbon\Carbon;
+use Elcreator\aFina\Operations\OperationQueries;
+use Elcreator\aFina\Operations\OperationState;
 use Elcreator\aFinaFakturoid\Advances\Advances;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFinaFakturoid\Export\Capture;
@@ -197,6 +199,23 @@ final class PaymentIntents
     public function fail(PaymentIntent $intent): void
     {
         $this->db()->table(self::TABLE)->where('id', $intent->id)->where('status', self::PENDING)->update(['status' => self::FAILED, 'updated_at' => Carbon::now()]);
+    }
+
+    /**
+     * Whether the intent's payment may stand in Fakturoid without its answer being known. Known are: bound; refused or
+     * voided; never sent; and an operation set back to pending, whose last attempt left nothing behind.
+     */
+    public function inDoubt(PaymentIntent $intent): bool
+    {
+        $row = $this->db()->table(self::TABLE)->where('id', $intent->id)->first();
+
+        if ($row === null || $row->status !== self::PENDING || $row->payment_id !== null || $row->sent_at === null) {
+            return false;
+        }
+
+        $key = PaymentPoster::idempotencyKey((string) $row->operation_key, (int) $row->amount_minor);
+
+        return ((new OperationQueries())->states([$key])[$key] ?? null) !== OperationState::PENDING;
     }
 
     /** The Finance payment of the intent a Fakturoid payment is bound to: the gateway capture posted on the document. */

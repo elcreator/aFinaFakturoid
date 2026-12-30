@@ -45,7 +45,7 @@ final class ExportOrigins
             return;
         }
 
-        // Under the payment's lock: a later intent's backfill never fails the attempt the first one opens meanwhile.
+        // Under the payment's lock: a later intent's backfill and the first one's own send see each other's attempt.
         $this->intents->underLock((string) $capture->financePaymentId, function () use ($origins, $connection, $capture, $ref, $money): void {
             $this->backfillFirst($origins, $connection, $capture, $ref);
             $origins->exporting($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $ref, ExternalMovement::PAYMENT,
@@ -79,7 +79,9 @@ final class ExportOrigins
             return;
         }
 
-        $origins->failed($connection->environment(), $connection->id(), 'payment', $ref);
+        // Under the lock too: a backfill that read the intent before its outcome never opens the attempt after its end.
+        $this->intents->underLock((string) $capture->financePaymentId,
+            static fn () => $origins->failed($connection->environment(), $connection->id(), 'payment', $ref));
     }
 
     /** aFina's id of the export; null for a capture without a Finance payment. */
@@ -140,33 +142,54 @@ final class ExportOrigins
     }
 
     /**
-     * aFina's crossed() looks for the payment's bare uuid only. A later intent exports under a suffixed ref, so when the
-     * first intent has no row (it was posted before origins were recorded) one is written from what it proves: posted,
-     * the export is confirmed with its Fakturoid payment; otherwise a failed export, which crossed() sees before aFina 0.1.96, the ledger's
-     * open attempts leave out, and the first intent's own send opens again. Run under the payment's lock, which the
-     * first intent's own export holds too: its attempt is either seen here (no backfill) or opened after it.
+     * aFina looks for the payment's bare uuid only. A later intent exports under a suffixed ref, so when the first intent
+     * has no row that counts (it was posted before origins were recorded, or 0.1.29/0.1.30 wrote it as failed) one is
+     * written from what the first intent proves:
+     *
+     * - posted: the export is confirmed with its Fakturoid payment, also over an attempt nobody ended;
+     * - in doubt (PaymentIntents::inDoubt()): an open attempt, so the ledger holds an equal bank payment for a person. The
+     *   first intent's delivery ends it as any other: its recovery read finds the payment (exported()) or proves it absent
+     *   (failed(), or marked for retryUnended()). Until then that delivery or its IN_DOUBT_AMBIGUOUS review stays in aFina;
+     * - known to have sent nothing, or refused: a failed export, which holds nothing and which its own next send opens.
+     *
+     * Asked by exportedTo(), not crossed(): before aFina 0.1.96 crossed() is true for a failed row as well. Run under the
+     * payment's lock, which the first intent's own calls hold too: its attempt is either seen here or opened after it.
      */
     private function backfillFirst(object $origins, Connection $connection, Capture $capture, string $ref): void
     {
         $uuid = (string) $capture->financePaymentId;
 
-        if ($ref === $uuid || !method_exists($origins, 'crossed') || $origins->crossed($connection->id(), $uuid)
+        if ($ref === $uuid || !method_exists($origins, 'crossed') || !method_exists($origins, 'exportedTo')
             || ($first = $this->intents->firstOf($connection->id(), $uuid)) === null) {
             return;
         }
 
+        [$environment, $id, $account] = [$connection->environment(), $connection->id(), $connection->accountKey()];
+
         if ($first->paymentId !== null) {
-            $origins->exported($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $uuid, ExternalMovement::PAYMENT, (string) $first->paymentId);
+            if (!$origins->isOwnExport($environment, $id, $account, ExternalMovement::PAYMENT, (string) $first->paymentId)) {
+                $origins->exported($environment, $id, $account, 'payment', $uuid, ExternalMovement::PAYMENT, (string) $first->paymentId);
+            }
 
             return;
         }
 
-        // One transaction: no attempt is left open without its failure.
-        DB::transaction(static function () use ($origins, $connection, $capture, $uuid, $first): void {
-            $origins->exporting($connection->environment(), $connection->id(), $connection->accountKey(), 'payment', $uuid, ExternalMovement::PAYMENT,
-                new OrderIdentity($connection->environment(), $capture->commerceSource, $capture->orderLocalId), new Money($first->amountMinor, $first->currency));
-            $origins->failed($connection->environment(), $connection->id(), 'payment', $uuid);
-        });
+        if ($origins->exportedTo($id, $uuid)) {
+            return;
+        }
+
+        $open = fn () => $origins->exporting($environment, $id, $account, 'payment', $uuid, ExternalMovement::PAYMENT,
+            new OrderIdentity($environment, $capture->commerceSource, $capture->orderLocalId), new Money($first->amountMinor, $first->currency));
+
+        if ($this->intents->inDoubt($first)) {
+            $open();
+        } elseif (!$origins->crossed($id, $uuid)) {
+            // One transaction: no attempt is left open without its failure.
+            DB::transaction(static function () use ($origins, $open, $environment, $id, $uuid): void {
+                $open();
+                $origins->failed($environment, $id, 'payment', $uuid);
+            });
+        }
     }
 
     private function origins(): ?object
