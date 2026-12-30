@@ -584,9 +584,9 @@ it('takes a variable symbol of 1 to 191 bytes of UTF-8 as the reference, anythin
     [str_repeat('7', 192), null], [str_repeat('ř', 96), null], ["\xC3", null], [['2026001'], null],
 ]);
 
-// A kernel gap (aFina 0.1.83): ExternalOrigins::crossed() counts a failed export, so a receipt Fakturoid refused is
-// never linked by its reference; a person decides in the ledger's review. Counted once either way.
-it('leaves a receipt Fakturoid refused because a bank payment of another day paid the proforma to a person', function () {
+// Before aFina 0.1.96 ExternalOrigins::crossed() counts a failed export, so the receipt is not linked by its reference and
+// a person decides in the ledger's review. Counted once either way.
+it('links a receipt Fakturoid refused because a bank payment of another day paid the proforma, or leaves it to a person on an older aFina', function () {
     ($this->issue)();
     ($this->paidElsewhere)(12100);
     $desk = (string) DB::table('afina_payments')->where('provider', 'cash_desk')->value('uuid');
@@ -595,11 +595,11 @@ it('leaves a receipt Fakturoid refused because a bank payment of another day pai
     $refused = $this->s['delivery']->payment($this->s['connection']->id(), fakturoidCaptured(['provider' => 'cash_desk', 'entityId' => $desk, 'factId' => 'desk-1']));
     ($this->sync)();
     [$movement] = ($this->movements)();
+    $links = class_exists(\Elcreator\aFina\Documents\Corrections\MirroredRefunds::class);
 
     expect($refused->receipt['review'] ?? null)->toBe(ReviewRequired::ALREADY_PAID)
-        ->and(DB::table('afina_finance_external_origins')->where('local_ref', $desk)->pluck('state')->all())->toBe(['failed'])
-        // EXCESS today; linked to the receipt once the kernel's crossed() leaves failed exports out.
-        ->and([$movement->state, $movement->code, $movement->payment_uuid])->toBeIn([['review', ExternalMoneyLedger::EXCESS, null], ['adopted', null, $desk]])
+        ->and(DB::table('afina_finance_external_origins')->where('local_ref', $desk)->orderBy('id')->pluck('state')->all())->toBe($links ? ['failed', 'confirmed'] : ['failed'])
+        ->and([$movement->state, $movement->code, $movement->payment_uuid])->toBe($links ? ['adopted', null, $desk] : ['review', ExternalMoneyLedger::EXCESS, null])
         ->and(($this->captures)())->toBe([]);
 });
 
