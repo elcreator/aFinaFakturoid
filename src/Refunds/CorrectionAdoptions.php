@@ -191,11 +191,11 @@ final class CorrectionAdoptions
      */
     private function standing(ReviewItem $item, LedgerCorrections $ledger): ?array
     {
-        ['order_source' => $source, 'order_local_id' => $localId, 'currency' => $currency, 'operation' => $key, 'correction_id' => $correction] = $item->details
-            + ['order_source' => null, 'order_local_id' => null, 'currency' => null, 'operation' => null, 'correction_id' => null];
+        ['order_source' => $source, 'order_local_id' => $localId, 'currency' => $currency, 'correction_id' => $correction] = $item->details
+            + ['order_source' => null, 'order_local_id' => null, 'currency' => null, 'correction_id' => null];
         $connection = $this->connections->get($item->connectionId);
 
-        if (!is_string($source) || !is_string($localId) || !is_string($currency) || !is_string($key) || !is_int($correction) || $connection === null) {
+        if (!is_string($source) || !is_string($localId) || !is_string($currency) || !is_int($correction) || $connection === null || ($key = $this->corrections->keyOf($connection, $correction)) === null) {
             return null;
         }
 
@@ -325,6 +325,7 @@ final class CorrectionAdoptions
 
                     $this->sameRecord($blocked['original'], $blocked['key'], $blocked['record']);
 
+                    // Each key under the operation's own is this refund's: one left pending would hold its amount with nobody to ask.
                     foreach ($this->corrections->ledger()?->reserved($blocked['original'], $blocked['key']) ?? [] as $held) {
                         $this->corrections->ledger()?->abandon($held->id, self::NOT_DUE);
                     }

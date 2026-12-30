@@ -668,8 +668,10 @@ invoice has left. The ledger moves no money and the package changes nothing else
   permission, with a reason, never to an agent, and neither sends anything to Fakturoid: `record_external` records the credit
   note itself (its own total counts) or another correction of the invoice issued by hand for the reserved amount;
   `no_correction_due` releases the reservation, and the credit note stays in Fakturoid and in aFina's legal documents
-  without being counted by the ledger. When the ledger refuses the outcome too, the item stays open and the
-  answer names the reason. A delivery at the same moment waits: whichever is second finds what the first did. The item closes by
+  without being counted by the ledger. In the console the release is confirmed with
+  `--input=document_stays=yes`. When the ledger refuses the outcome too, the item stays open and the
+  answer names the reason: with `reissue_target_exists` the credit note cannot be recorded while another reservation of the
+  same refund holds the next key, and releasing frees every reservation held for that refund. A delivery at the same moment waits: whichever is second finds what the first did. The item closes by
   itself when a delivery gets the credit note recorded.
 - **Known limits.** The package records no VAT breakdown of its documents yet, so aFina checks a correction against
   the invoice in total. A refund's credit of an invoice before it was paid stays `settlement_due` in aFina; only a

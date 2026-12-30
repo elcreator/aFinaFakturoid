@@ -87,6 +87,14 @@ final class IssueIntents
         return $row === null ? null : IssueIntent::fromRow($row);
     }
 
+    /** The operation key the document was issued under; null for one the package did not issue. */
+    public function keyOf(string $connectionId, int $documentId): ?string
+    {
+        $key = $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('document_id', $documentId)->value('operation_key');
+
+        return $key === null ? null : (string) $key;
+    }
+
     /** Whether a document of the type may exist for the order: an intent of it was sent, or issued. */
     public function mayExist(string $connectionId, string $orderSource, string $orderLocalId, string $documentType, ?ConnectionInterface $db = null): bool
     {

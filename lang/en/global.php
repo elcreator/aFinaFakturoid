@@ -447,6 +447,7 @@ return [
     'review_action_record_external_confirm' => 'The Fakturoid document is read now and recorded in aFina as this refund\'s correction, issued by hand, with you as the person who issued it. It must be a correction of the same invoice, in its currency, for the reserved amount.',
     'review_action_no_correction_due' => 'No correction is due',
     'review_action_no_correction_due_confirm' => 'The correction held for this refund in aFina is released. Give the reason: it is kept as the documented outcome.',
+    'console_reviews_document_stays' => 'Nothing was released. To confirm, run the command again with --input=document_stays=yes.',
     'review_action_correction_not_recorded_record_external' => 'Record the correction in aFina',
     'review_action_correction_not_recorded_record_external_confirm' => 'The Fakturoid document is read now and recorded in aFina with its own total, with you as the person who recorded it. Give the id of the correction the review item names (correction_id), or of another correction of the invoice you issued by hand for the reserved amount.',
     'review_action_correction_not_recorded_no_correction_due' => 'Release it: the correction stays in Fakturoid, aFina does not count it',

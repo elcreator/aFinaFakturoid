@@ -41,7 +41,6 @@ use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\CustomIds;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Lang;
-use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
@@ -322,13 +321,19 @@ final class Corrections
         // Until its total is decided CORRECTION_TOTAL_MISMATCH asks; that decision is about the payment back only.
         $undecided = $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, $subject) !== null;
 
-        if ($undecided || $this->ledger->reserved($original, $key) === []) {
+        if ($undecided || $this->keyOf($connection, $correction->id) !== $key || $this->ledger->reserved($original, $key) === []) {
             return [];
         }
 
         return ['ledger_review_id' => $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_NOT_RECORDED, $subject,
             ['correction_id' => $correction->id, 'total_minor' => $correction->totalMinor, 'ledger_error' => $ledgerError, 'order_source' => $order->source,
-                'order_local_id' => $order->localId, 'currency' => $correction->currency, 'operation' => $key])->id];
+                'order_local_id' => $order->localId, 'currency' => $correction->currency])->id];
+    }
+
+    /** The operation key a credit note of the package was issued under: a review item cannot carry it (long ones are masked). */
+    public function keyOf(Connection $connection, int $correctionId): ?string
+    {
+        return $this->intents->keyOf($connection->id(), $correctionId);
     }
 
     /**
@@ -702,12 +707,14 @@ final class Corrections
 
     /**
      * Runs $run while no other worker records or releases a correction of the original: a delivery and a person's
-     * outcome of the same reservation come one after the other, and the second reads what the first did.
+     * outcome of the same reservation come one after the other, and the second reads what the first did. The lock is the
+     * ledger's own, on the original's row, and comes before any read: where a transaction keeps the view of its first read
+     * (MySQL), a read made before it would hide from the ledger what others committed meanwhile.
      */
     public static function underLock(string $original, \Closure $run): mixed
     {
         return DB::connection()->transaction(static function (ConnectionInterface $db) use ($original, $run): mixed {
-            Locks::hold($db, 'afinafakturoid:corrections:' . $original);
+            $db->table('afina_documents')->where('uuid', $original)->lockForUpdate()->value('id');
 
             return $run();
         });
