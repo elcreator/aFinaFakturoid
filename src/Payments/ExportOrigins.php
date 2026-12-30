@@ -11,6 +11,7 @@ use Elcreator\aFina\Finance\External\ExternalMovement;
 use Elcreator\aFina\Finance\External\ExternalOrigins;
 use Elcreator\aFinaFakturoid\Connections\FakturoidConnections;
 use Elcreator\aFinaFakturoid\Export\Capture;
+use Elcreator\aFinaFakturoid\Inbound\InboundTargets;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -35,6 +36,7 @@ final class ExportOrigins
     public function __construct(
         private readonly \Closure $origins,
         private readonly PaymentIntents $intents,
+        private readonly ?InboundTargets $targets = null,
     ) {
     }
 
@@ -178,8 +180,10 @@ final class ExportOrigins
             return;
         }
 
-        $open = fn () => $origins->exporting($environment, $id, $account, 'payment', $uuid, ExternalMovement::PAYMENT,
-            new OrderIdentity($environment, $capture->commerceSource, $capture->orderLocalId), new Money($first->amountMinor, $first->currency));
+        // A payment split over several orders: the first intent is of its own invoice's order, not always of this capture's.
+        $target = $this->targets?->find($connection, $first->documentId);
+        $order = new OrderIdentity($environment, $target->orderSource ?? $capture->commerceSource, $target->orderLocalId ?? $capture->orderLocalId);
+        $open = static fn () => $origins->exporting($environment, $id, $account, 'payment', $uuid, ExternalMovement::PAYMENT, $order, new Money($first->amountMinor, $first->currency));
 
         if ($this->intents->inDoubt($first)) {
             $open();

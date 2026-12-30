@@ -452,6 +452,7 @@ class aFinaFakturoidServiceProvider extends ServiceProvider
         $this->app->singleton(ExportOrigins::class, static fn ($app) => new ExportOrigins(
             static fn (): ?object => class_exists(ExternalOrigins::class) ? $app->make(ExternalOrigins::class) : null,
             $app->make(PaymentIntents::class),
+            $app->make(InboundTargets::class),
         ));
         $this->app->singleton(DocumentRecorder::class, static fn ($app) => new DocumentRecorder(
             $app->make(DocumentRegistry::class),

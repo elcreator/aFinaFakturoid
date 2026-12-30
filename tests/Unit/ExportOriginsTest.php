@@ -291,6 +291,20 @@ it('backfills also on an aFina that cannot tell its exports by payment yet (0.1.
     expect([$first, $bare($this)])->toBe([$state, $state]);
 })->with(['posted' => [null, 'confirmed'], 'in doubt' => [Fault::timeoutAfterWrite(), 'attempt'], 'refused' => [Fault::refused('amount', 'is not valid'), 'failed']]);
 
+it('backfills the first payment with its own order when the payment is split over several', function (Fault $fault, string $state) use ($lostFirst, $bare) {
+    $other = $this->s['orders']->put(fakturoidOrder(['localId' => '1002', 'total' => 12100]));
+    $this->s['exporter']->export($this->s['connection'], $other, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $lostFirst($this, $fault);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'orderId' => '1002']);
+    $second = (int) DB::table(PaymentIntents::TABLE)->orderByDesc('id')->value('id');
+    $row = static fn (string $ref) => DB::table(ExternalOrigins::TABLE)->where('local_ref', $ref)->value('order_local_id');
+
+    expect($bare($this))->toBe($state)
+        ->and([$row($this->finance), $row($this->finance . '/intent-' . $second)])->toBe(['1001', '1002'])
+        // Its lost payment on the first order's invoice waits for a person.
+        ->and(($this->open)(6050))->toBe($state === 'attempt');
+})->with(['in doubt' => [Fault::timeoutAfterWrite(), 'attempt'], 'refused' => [Fault::refused('amount', 'is not valid'), 'failed']]);
+
 it('turns the failed row an earlier version wrote for a first payment in doubt into an open attempt', function () use ($lostFirst, $bare) {
     $lostFirst($this, Fault::timeoutAfterWrite());
     $c = $this->s['connection'];
