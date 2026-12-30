@@ -579,9 +579,9 @@ function fakturoidReissueCase(object $t): object
     $t->fake->advance(3600);
     $t->fake->switch('correction_ignores_price_mode');
     $t->issued = $t->s['orderRefs']->invoice($t->s['connection'], fakturoidOrder());
-    $t->issue = fn (?LedgerCorrections $ledger = null, int $expected = 2100) => (new Corrections($t->s['issuer'], $t->s['issueIntents'], $t->s['orderRefs'], $t->s['recorder'], $t->s['queries'],
+    $t->issue = fn (?LedgerCorrections $ledger = null, int $expected = 2100, string $ref = 'refund-fact-1') => (new Corrections($t->s['issuer'], $t->s['issueIntents'], $t->s['orderRefs'], $t->s['recorder'], $t->s['queries'],
         $t->s['registry'], $t->s['runner'], $t->s['reviews'], $t->s['settings'], $t->s['clock'], $ledger))->issue($t->s['connection'], fakturoidOrder(), $t->issued,
-            (array) $t->s['client']->get("invoices/{$t->issued->id}.json")->data, 'refund-fact-1', [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']],
+            (array) $t->s['client']->get("invoices/{$t->issued->id}.json")->data, $ref, [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']],
             Corrections::GROSS, '2026-12-08', 'refunds.reason', $expected, $t->s['client']);
     $t->reserveAs = fn (string $key, int $base, int $vat) => (new CorrectionLedger())->reserve(new Correction(($t->original)(), LedgerCorrections::SOURCE, $key, 'CZK',
         [new CorrectionLine('21', $base, $vat)], reasonCode: 'refund'));
@@ -807,6 +807,19 @@ it('offers to record or release a reservation the ledger refuses again after the
         ->and(fn () => $this->actions->dismiss($this->item->id, 'manager:7', 'done'))->toThrow(ReviewException::class)
         ->and(($this->own)(($this->states)()))->toBe([[($this->key)(), CorrectionRecord::PENDING, false]]);
 });
+
+it('leaves the item of the order alone when another correction of it is asked for: an invoice takes one', function (string $ref, bool $multiple) {
+    fakturoidRefusedAgain($this);
+    ($this->free)();
+    $this->fake->switch('correction_multiple', $multiple);
+    $before = $this->s['reviews']->find($this->item->id);
+
+    expect(fn () => ($this->issue)($this->ledger, 2100, $ref))->toThrow(\Elcreator\aFinaFakturoid\Exceptions\ReviewRequired::class, 'one invoice takes one correction')
+        ->and($this->s['reviews']->find($this->item->id))->toEqual($before)
+        ->and($before->isOpen())->toBeTrue()
+        ->and($this->ledger->reserved(($this->original)(), ($this->key)()))->toHaveCount(1)
+        ->and(($this->corrections)())->toHaveCount(1);
+})->with(['another refund' => 'refund-fact-3', 'the cancellation' => Corrections::CANCEL])->with([false, true]);
 
 it('keeps the item open with the reason when the ledger refuses the outcome too, and records the credit note once it can', function () {
     fakturoidRefusedAgain($this);
