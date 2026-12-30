@@ -958,3 +958,25 @@ it('releases in the console only once the person confirms that the document stay
         ->and($out)->toContain('stays in Fakturoid')->toContain('document_stays=yes')
         ->and($this->s['reviews']->find($this->item->id)->status)->toBe('dismissed');
 });
+
+it('counts nothing when a person releases the reservation right after the delivery looked for an outcome', function () {
+    fakturoidRefusedAgain($this);
+    ($this->free)();
+    $key = ($this->key)();
+    $document = $this->receipt['document_id'];
+    $live = $this->ledger->keyNow(($this->original)(), $key);
+    $this->actions->decide($this->item->id, 'no_correction_due', 'manager:7', 'not counted');
+
+    expect(fn () => $this->ledger->record(($this->original)(), $key, 'CZK', ['21' => [-2100, -441]], $document, '2026-12-08', 'refund', live: $live))
+        ->toThrow(\Elcreator\aFina\Documents\Corrections\CorrectionException::class)
+        ->and(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED))->toBe([]);
+});
+
+it('tells a release that the delivery was first', function () {
+    fakturoidRefusedAgain($this);
+    $held = $this->ledger->reserved(($this->original)(), ($this->key)())[0];
+    ($this->free)();
+    ($this->issue)($this->ledger);
+
+    expect(fn () => $this->ledger->release($held->id, CorrectionAdoptions::NOT_DUE))->toThrow(\Elcreator\aFina\Documents\Corrections\CorrectionException::class);
+});

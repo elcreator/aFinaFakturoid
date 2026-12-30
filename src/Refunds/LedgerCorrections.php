@@ -136,12 +136,13 @@ final class LedgerCorrections
      * reissued: abandoned, with the credit note recorded under the next key with what it says.
      *
      * @param array<string, array{0: int, 1: int}> $rates the reserved amounts, used only when the credit note tells none
+     * @param string|null $live keyNow() as the caller read it before its own checks; null: read here
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
-    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
+    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null, ?string $live = null): array
     {
-        $live = $this->liveKey($originalId, $key);
+        $live ??= $this->liveKey($originalId, $key);
         $record = static fn (string $key, array $lines) => new Correction($originalId, self::SOURCE, $key, $currency, $lines,
             documentId: $documentId, issuedOn: $issuedOn, reasonCode: $reason);
 
@@ -224,6 +225,18 @@ final class LedgerCorrections
     public function block(string $id, string $code): void
     {
         $this->quietly(fn () => $this->ledger->block($id, $code));
+    }
+
+    /** The key the operation's correction is recorded under now. @throws CorrectionException */
+    public function keyNow(string $originalId, string $key): string
+    {
+        return $this->liveKey($originalId, $key);
+    }
+
+    /** A person's release: unlike abandon() it tells when the correction is no longer pending. @throws CorrectionException `not_pending` */
+    public function release(string $id, string $code): void
+    {
+        $this->ledger->abandon($id, $code);
     }
 
     /** Fakturoid refused the reserved correction for sure: what it held is free again. */

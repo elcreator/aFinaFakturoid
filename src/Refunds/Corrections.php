@@ -43,7 +43,6 @@ use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Lang;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
-use Illuminate\Support\Facades\DB;
 
 /**
  * The correction of an order's invoice (spec §13.1, §13.3; A.18), for a VAT payer only (LB-CZ-VAT-42; a Slovak
@@ -313,7 +312,8 @@ final class Corrections
 
         if ($ledgerError === null) {
             $open = $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_NOT_RECORDED, $subject);
-            $open === null || $this->reviews->resolveAll([$open->id => 'The correction is recorded in aFina, or its outcome is documented.'], LedgerCorrections::ACTOR);
+            // One still held after a release that was interrupted stays with the person.
+            $open === null || $this->ledger->reserved($original, $key) !== [] || $this->reviews->resolveAll([$open->id => 'The correction is recorded in aFina, or its outcome is documented.'], LedgerCorrections::ACTOR);
 
             return [];
         }
@@ -693,31 +693,16 @@ final class Corrections
     private function recordInLedger(string $original, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
     {
         try {
-            return self::underLock($original, function () use ($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines): array {
-                $done = $this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE);
+            // The key first, the outcome after it: a release that comes later leaves this key abandoned, and the ledger refuses it.
+            $live = $this->ledger->keyNow($original, $key);
+            $done = $this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE);
 
-                // Recorded by the external route, or released: a person decided, nothing is recorded a second time.
-                return $done !== null ? [$done->status === CorrectionRecord::ISSUED ? 'ledger_correction_id' : 'ledger_released' => $done->id]
-                    : ['ledger_correction_id' => $this->ledger->record($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines)['id']];
-            });
+            // Recorded by the external route, or released: a person decided, nothing is recorded a second time.
+            return $done !== null ? [$done->status === CorrectionRecord::ISSUED ? 'ledger_correction_id' : 'ledger_released' => $done->id]
+                : ['ledger_correction_id' => $this->ledger->record($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines, $live)['id']];
         } catch (CorrectionException|\InvalidArgumentException $e) {
             return ['ledger_error' => $e instanceof CorrectionException ? $e->reason : 'invalid'];
         }
-    }
-
-    /**
-     * Runs $run while no other worker records or releases a correction of the original: a delivery and a person's
-     * outcome of the same reservation come one after the other, and the second reads what the first did. The lock is the
-     * ledger's own, on the original's row, and comes before any read: where a transaction keeps the view of its first read
-     * (MySQL), a read made before it would hide from the ledger what others committed meanwhile.
-     */
-    public static function underLock(string $original, \Closure $run): mixed
-    {
-        return DB::connection()->transaction(static function (ConnectionInterface $db) use ($original, $run): mixed {
-            $db->table('afina_documents')->where('uuid', $original)->lockForUpdate()->value('id');
-
-            return $run();
-        });
     }
 
     /**

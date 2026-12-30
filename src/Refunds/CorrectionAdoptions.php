@@ -265,14 +265,11 @@ final class CorrectionAdoptions
         try {
             $recorded = $this->corrections->record($connection, $order, $issued, $client,
                 OrderReferences::ROLE_CORRECTION . ($itself ? '' : ':' . $issued->id), $record->relation);
-            // Once more under the lock: a delivery may have recorded the credit note, or another person released it, meanwhile.
-            $adopted = Corrections::underLock($original, function () use ($standing, $item, $original, $record, $currency, $recorded, $issued, $actor, $cancel, $blocked): ?array {
-                $standing === null || $this->sameRecord($original, $blocked['key'], $record);
-
-                return $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
+            // Read again: a delivery may have recorded the credit note, or another person released it. Later than this the ledger tells it.
+            $standing === null || $this->sameRecord($original, $blocked['key'], $record);
+            $adopted = $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
                 mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64), $record->relation,
-                    $cancel ? 'cancel' : 'refund', $blocked['key']);
-            });
+                $cancel ? 'cancel' : 'refund', $blocked['key']);
 
             if ($cancel) {
                 $unapplied = $adopted === null ? null : $this->applyRest($client, $invoice, $adopted['id'], $original, $currency, $issued);
@@ -317,19 +314,14 @@ final class CorrectionAdoptions
         $standing = isset($blocked['standing']);
 
         try {
-            if ($standing) {
-                Corrections::underLock($blocked['original'], function () use ($blocked): void {
-                    if ($blocked['record']->status !== CorrectionRecord::PENDING) {
-                        return;
-                    }
+            if ($standing && $blocked['record']->status === CorrectionRecord::PENDING) {
+                $this->sameRecord($blocked['original'], $blocked['key'], $blocked['record']);
 
-                    $this->sameRecord($blocked['original'], $blocked['key'], $blocked['record']);
-
-                    // Each key under the operation's own is this refund's: one left pending would hold its amount with nobody to ask.
-                    foreach ($this->corrections->ledger()?->reserved($blocked['original'], $blocked['key']) ?? [] as $held) {
-                        $this->corrections->ledger()?->abandon($held->id, self::NOT_DUE);
-                    }
-                });
+                // Each key under the operation's own is this refund's: one left pending would hold its amount with nobody to
+                // ask. A stop in between leaves the item open, and the same action releases the rest.
+                foreach ($this->corrections->ledger()?->reserved($blocked['original'], $blocked['key']) ?? [] as $held) {
+                    $this->corrections->ledger()?->release($held->id, self::NOT_DUE);
+                }
             } elseif ($blocked['record']->status === CorrectionRecord::PENDING) {
                 $this->corrections->ledger()?->abandon($blocked['record']->id, self::NOT_DUE);
             }
