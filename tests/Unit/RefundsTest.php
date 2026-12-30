@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use Elcreator\aFina\Delivery\DeliveryOutcome;
+use Elcreator\aFina\Documents\Corrections\MirroredRefunds;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentStatus;
 use Elcreator\aFina\Documents\LegalDocument;
+use Elcreator\aFina\Finance\External\ExternalMoneyLedger;
 use Elcreator\aFinaFakturoid\Exceptions\ReviewRequired;
 use Elcreator\aFinaFakturoid\Export\InvoiceExporter;
 use Elcreator\aFinaFakturoid\Export\OrderReferences;
@@ -15,6 +17,7 @@ use Elcreator\aFinaFakturoid\Refunds\RefundLog;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 beforeEach(function () {
     fakturoidBoot();
@@ -240,6 +243,23 @@ it('skips the refund of a cancelled invoice and of another source, and its own e
         ->and(($this->refund)(['factId' => 'refund-other', 'allocations' => [['other-shop', '1001', 2100]]])->receipt)->toMatchArray(['skipped' => 'no_invoice'])
         ->and(($this->refund)(['source' => 'afinafakturoid'])->receipt)->toBe(['skipped' => 'own_event'])
         ->and(($this->corrections)())->toBe([]);
+});
+
+it('makes no correction for a refund that only follows money an accounting service took away', function () {
+    if (!class_exists(MirroredRefunds::class)) {
+        $this->markTestSkipped('This aFina does not tell such refunds.');
+    }
+
+    ($this->paid)();
+    $row = static fn (string $table, array $values): array => $values + array_map(static fn (array $c) => str_contains($c['type_name'], 'int') ? 0 : (str_contains($c['type_name'], 'date') ? '2026-12-08 10:00:00' : ''),
+        array_column(array_filter(Schema::getColumns($table), static fn (array $c) => !$c['nullable'] && !$c['auto_increment'] && $c['default'] === null), null, 'name'));
+    $money = DB::table(ExternalMoneyLedger::TABLE)->insertGetId($row(ExternalMoneyLedger::TABLE, ['source' => 'fakturoid']));
+    DB::table(ExternalMoneyLedger::EVENTS)->insert($row(ExternalMoneyLedger::EVENTS, ['money_id' => $money, 'seq' => 1, 'refund_uuid' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009']));
+
+    expect(($this->refund)(['refundId' => '0192a4f0-7c1e-7d3a-9b1e-00000000f009', 'factId' => 'mirror'])->receipt)->toBe(['skipped' => 'follows_accounting_service'])
+        ->and(($this->corrections)())->toBe([])
+        ->and(($this->refund)()->receipt)->not->toHaveKey('skipped')
+        ->and(($this->corrections)())->toHaveCount(1);
 });
 
 // ---- Before the invoice ---------------------------------------------------------------------------------------
