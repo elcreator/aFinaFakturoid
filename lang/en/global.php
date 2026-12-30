@@ -267,6 +267,8 @@ return [
     'console_final_skipped' => 'No final invoice was issued (:reason).',
     'console_final_issued' => 'Issued Fakturoid final invoice :number (id :id) for the tax documents :documents.',
     'console_advances_done' => 'Advances: :due due alert(s), :overdue overdue alert(s), :taxdocs tax document(s) queued, :reread proforma(s) read again, :finals final invoice(s) queued again.',
+    'console_advances_removed_refused' => 'aFina refused the ledger import of a payment removed in Fakturoid: connection :connection, Fakturoid payment :payment, code :code.',
+    'console_advances_removed_more' => 'Only the first :shown refused imports are named; :more more were refused.',
     'console_advances_removed' => 'Payments removed in Fakturoid before the ledger import: :withdrawn withdrawn in aFina for review, :refused refused (tried again on the next run).',
     'console_advances_late_options' => 'Give the Fakturoid payment id and the reason: --issue-late=<payment id> --reason="…".',
     'console_advances_late_refused' => 'The tax document was not queued (:reason).',

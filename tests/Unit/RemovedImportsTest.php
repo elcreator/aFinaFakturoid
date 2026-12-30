@@ -175,6 +175,35 @@ it('counts what the ledger refuses and tries it again on the next run', function
         ->and(($this->events)())->toBe(['existing', 'reversed']);
 })->with(['the import' => true, 'the withdrawal' => false])->skip(fn () => !fakturoidLedgerImports(), FAKTUROID_NO_IMPORT);
 
+it('names each refused import with its connection, payment and aFina\'s code in the hourly run', function (bool $import, string $code) {
+    [$paymentId] = ($this->removedBefore)(121.00);
+    $import ? DB::table('afina_payments')->update(['captured_minor' => 12000]) : ($this->failWithdrawal)(new FinanceException('The ledger refused the withdrawal.'));
+    $deadlines = new AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'], $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    [$exit, $output] = fakturoidRun(new AdvancesCommand(), [], $deadlines, $this->s['refundDeadlines'], $this->imports);
+
+    expect($exit)->toBe(0)
+        ->and($output)->toContain("connection {$this->s['connection']->id()}, Fakturoid payment {$paymentId}, code {$code}.")
+        ->and($output)->toContain('0 withdrawn in aFina for review, 1 refused')
+        ->and($output)->not->toContain('Only the first');
+})->with(['the import' => [true, 'EXTERNAL_MONEY_EXISTING_DIFFERS'], 'the withdrawal' => [false, 'finance_refused']])->skip(fn () => !fakturoidLedgerImports(), FAKTUROID_NO_IMPORT);
+
+it('names a bounded number of refused imports and says how many more there are', function () {
+    [$paymentId] = ($this->removedBefore)(121.00);
+    DB::table('afina_payments')->update(['captured_minor' => 12000]);
+    $row = (array) DB::table('fakturoid_advances')->first();
+
+    for ($i = 1; $i <= AdvancesCommand::REFUSED_SHOWN + 1; $i++) {
+        DB::table('fakturoid_advances')->insert(['id' => $row['id'] + $i, 'payment_id' => $paymentId + $i] + $row);
+    }
+
+    $deadlines = new AdvanceDeadlines($this->s['advances'], $this->s['repo'], $this->s['reviews'], $this->s['inboundQueue'], $this->s['queue'], $this->s['settings'], $this->s['clock']);
+    [, $output] = fakturoidRun(new AdvancesCommand(), [], $deadlines, $this->s['refundDeadlines'], $this->imports);
+
+    expect(substr_count($output, 'aFina refused the ledger import'))->toBe(AdvancesCommand::REFUSED_SHOWN)
+        ->and($output)->toContain('Only the first 20 refused imports are named; 2 more were refused.')
+        ->and($output)->toContain('22 refused');
+})->skip(fn () => !fakturoidLedgerImports(), FAKTUROID_NO_IMPORT);
+
 it('leaves the rows alone without a ledger that can import', function () {
     ($this->removedBefore)(121.00);
     // On an aFina that can import, the ledger is switched off; an older one has none or one without adoptExisting().

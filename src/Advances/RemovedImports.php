@@ -26,10 +26,11 @@ final class RemovedImports
     }
 
     /**
+     * @param (\Closure(string, int, string): void)|null $refused told each refused payment: connection, Fakturoid payment id, aFina's code
      * @return array{withdrawn: int, refused: int}
      * @throws \Throwable the first unexpected failure, after every other row had its turn
      */
-    public function run(int $batch = self::BATCH): array
+    public function run(int $batch = self::BATCH, ?\Closure $refused = null): array
     {
         $out = [CaptureRecorder::WITHDRAWN => 0, CaptureRecorder::REFUSED => 0];
 
@@ -50,7 +51,7 @@ final class RemovedImports
                 }
 
                 try {
-                    $result = $this->captures->importRemoved($connections[$id], (int) $row->payment_id);
+                    $result = $this->captures->importRemoved($connections[$id], (int) $row->payment_id, $code);
                 } catch (\Throwable $e) {
                     $failure ??= $e;
 
@@ -59,6 +60,10 @@ final class RemovedImports
 
                 if ($result !== null) {
                     $out[$result]++;
+                }
+
+                if ($result === CaptureRecorder::REFUSED && $refused !== null) {
+                    $refused($id, (int) $row->payment_id, $code ?? '-');
                 }
             }
         }

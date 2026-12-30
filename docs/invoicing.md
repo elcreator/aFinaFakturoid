@@ -392,7 +392,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `ledger_movement`) has no change left to report, so the hourly `fakturoid:advances` imports it from its row, up to
   200 rows at a time and without a request to Fakturoid, and withdraws it as reversed in the same transaction (events
   `existing` and `reversed`, evidence `fakturoid_payment_removed`): both are written or neither, and what the ledger
-  refuses is tried again on the next run. aFina then asks in its own review (`EXTERNAL_MONEY_CASH_REVERSED`) what
+  refuses is tried again on the next run, and the command names it: the connection, the Fakturoid payment and aFina's
+  code (`EXTERNAL_MONEY_EXISTING_*`, or `finance_refused`), at most 20 per run and then how many more. A refusal met by a sync
+  (`ledger_import_refused`) is only in the receipt of its job. aFina then asks in its own review (`EXTERNAL_MONEY_CASH_REVERSED`) what
   becomes of the money Finance still holds; the package refunds nothing and raises no second `PAYMENT_REMOVED`. A
   payment whose `PAYMENT_REMOVED` a person has resolved or dismissed is settled: it is neither imported nor asked about
   again. With an aFina from 0.1.82
