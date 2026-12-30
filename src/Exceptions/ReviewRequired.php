@@ -39,6 +39,8 @@ final class ReviewRequired extends FakturoidException
     public const CORRECTION_EXISTS = 'CORRECTION_EXISTS';
     public const CORRECTION_TOTAL_MISMATCH = 'CORRECTION_TOTAL_MISMATCH';
     /** aFina's correction ledger refuses the correction (more than is left, what is left unknown, ...): nothing is sent (ACC-12). */
+    /** A credit note that stands in Fakturoid with its total accepted, which aFina's ledger still refuses while it holds the reservation. */
+    public const CORRECTION_NOT_RECORDED = 'CORRECTION_NOT_RECORDED';
     public const CORRECTION_NOT_CORRECTABLE = 'CORRECTION_NOT_CORRECTABLE';
     public const REFUND_MIXED_RATES = 'REFUND_MIXED_RATES';
     public const REFUND_LINE_UNKNOWN = 'REFUND_LINE_UNKNOWN';

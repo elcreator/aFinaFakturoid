@@ -191,6 +191,17 @@ final class LedgerCorrections
         return null;
     }
 
+    /** Every correction still pending under `$key` or one of its next keys, the one its credit note is recorded under first. @return list<CorrectionRecord> */
+    public function reserved(string $originalId, string $key): array
+    {
+        $live = $this->liveKey($originalId, $key);
+        $out = array_values(array_filter($this->queries->position($originalId)?->corrections ?? [],
+            static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::PENDING && self::under($r, $key)));
+        usort($out, static fn (CorrectionRecord $a, CorrectionRecord $b) => ($b->key === $live) <=> ($a->key === $live));
+
+        return $out;
+    }
+
     /**
      * The outcome a person already documented under `$key` or one of its next keys: the correction issued by the
      * external route (adopt()), or abandoned as not due (`$notDue`). Null when there is none.
@@ -234,7 +245,8 @@ final class LedgerCorrections
         $kind = $external ? Settlement::EXTERNAL_REFUND : Settlement::REFUND;
 
         foreach ($record->settlements as $settlement) {
-            if ($settlement->kind === $kind && $settlement->ref === $ref) {
+            // One correction pays back one refund: sent back by hand, it is settled at its adoption or by its payment, not by both.
+            if ($settlement->kind === $kind && ($settlement->ref === $ref || ($external && str_starts_with($settlement->ref, 'fakturoid-')))) {
                 return $settlement->id;
             }
         }

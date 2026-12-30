@@ -47,6 +47,11 @@ use Elcreator\aFinaFakturoid\Support\Settings;
  * holdCancelRest(), the order's CORRECTION_EXISTS): adopted, the document `cancels` the invoice in aFina and its credit
  * is applied to the invoice while it is unpaid; either outcome closes the item alone, as there is no refund row.
  *
+ * The same for a credit note of the package that stands in Fakturoid, which aFina's ledger still refuses after a person
+ * accepted its total (CORRECTION_NOT_RECORDED, Corrections::notRecorded()): adopted, the credit note itself or another one
+ * issued by hand is recorded by the external route; abandoned, the credit note stays in Fakturoid and in aFina's legal
+ * documents, and the ledger does not count it. The refund's row is corrected already and is not changed.
+ *
  * What aFina could not settle of an adopted correction stays due in its ledger, and the closed item keeps why, the refund
  * and a link to aFina's screen where a person settles it (ACC-13fk-match). settlement() reads the ledger, so a settlement
  * by hand shows at once and no copy of it can go stale.
@@ -78,6 +83,10 @@ final class CorrectionAdoptions
     public function blocked(ReviewItem $item): ?array
     {
         $ledger = $this->corrections->ledger();
+
+        if ($ledger !== null && $item->code === ReviewRequired::CORRECTION_NOT_RECORDED) {
+            return $this->standing($item, $ledger);
+        }
 
         if ($ledger === null || $item->code !== ReviewRequired::CORRECTION_EXISTS) {
             return null;
@@ -175,6 +184,35 @@ final class CorrectionAdoptions
     }
 
     /**
+     * The reservation of a credit note that stands in Fakturoid (`standing`: its id), or the outcome documented for it;
+     * the refund's row when it names that credit note already, `cancel` for a cancelled order's.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function standing(ReviewItem $item, LedgerCorrections $ledger): ?array
+    {
+        ['order_source' => $source, 'order_local_id' => $localId, 'currency' => $currency, 'operation' => $key, 'correction_id' => $correction] = $item->details
+            + ['order_source' => null, 'order_local_id' => null, 'currency' => null, 'operation' => null, 'correction_id' => null];
+        $connection = $this->connections->get($item->connectionId);
+
+        if (!is_string($source) || !is_string($localId) || !is_string($currency) || !is_string($key) || !is_int($correction) || $connection === null) {
+            return null;
+        }
+
+        $order = self::snapshot($connection, $source, $localId, $currency);
+
+        if (SubjectResolver::orderKey($order) !== $item->subjectKey || ($original = $this->references->documentId($connection, $order)) === null) {
+            return null;
+        }
+
+        $record = $ledger->reserved($original, $key)[0] ?? $ledger->documented($original, $key, self::NOT_DUE);
+
+        return $record === null ? null : ['row' => $this->log->ofCorrection($connection->id(), $source, $localId, $correction), 'record' => $record, 'key' => $key,
+            'original' => $original, 'connection' => $connection, 'order' => $order, 'standing' => $correction,
+            'cancel' => $key === Corrections::operationKey($connection, $order, Corrections::CANCEL)];
+    }
+
+    /**
      * Takes the Fakturoid document `$document` (its id) as the correction the person issued by hand.
      *
      * @param array{row: ?object, record: CorrectionRecord, key: string, original: string, connection: Connection, order: OrderSnapshot} $blocked
@@ -201,13 +239,17 @@ final class CorrectionAdoptions
         $total = Decimal::minor($doc['total'] ?? null, $currency);
         $tolerance = max(0, (int) $this->settings->get($connection, 'rounding.tolerance_max_minor', 5));
         $own = $this->references->correction($connection, $order);
+        $standing = $blocked['standing'] ?? null;
+        // The package's own credit note, whose total a person accepted already.
+        $itself = $standing !== null && $standing === (int) ($doc['id'] ?? 0);
+        $cancel = $blocked['cancel'] ?? $row === null;
 
         $refused = match (true) {
             ($doc['document_type'] ?? null) !== InvoiceIssuer::CORRECTION || $invoice === null || (int) ($doc['correction_id'] ?? 0) !== $invoice->id => 'review_adopt_not_correction',
             ($doc['status'] ?? null) === 'cancelled' => 'review_adopt_cancelled',
             strtoupper((string) ($doc['currency'] ?? '')) !== $currency => 'review_adopt_currency',
-            $own !== null && $own->id === (int) $doc['id'] => 'review_adopt_own',
-            $total === null || abs($total - $record->netMinor) > $tolerance => 'review_adopt_amount',
+            !$itself && $own !== null && $own->id === (int) $doc['id'] => 'review_adopt_own',
+            $total === null || (!$itself && abs($total - $record->netMinor) > $tolerance) => 'review_adopt_amount',
             default => null,
         };
 
@@ -221,15 +263,21 @@ final class CorrectionAdoptions
         $note = [];
 
         try {
-            $recorded = $this->corrections->record($connection, $order, $issued, $client, OrderReferences::ROLE_CORRECTION . ':' . $issued->id, $record->relation);
-            $adopted = $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
-                mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64), $record->relation,
-                $row === null ? 'cancel' : 'refund', $blocked['key']);
+            $recorded = $this->corrections->record($connection, $order, $issued, $client,
+                OrderReferences::ROLE_CORRECTION . ($itself ? '' : ':' . $issued->id), $record->relation);
+            // Once more under the lock: a delivery may have recorded the credit note, or another person released it, meanwhile.
+            $adopted = Corrections::underLock($original, function () use ($standing, $item, $original, $record, $currency, $recorded, $issued, $actor, $cancel, $blocked): ?array {
+                $standing === null || $this->sameRecord($original, $blocked['key'], $record);
 
-            if ($row === null) {
+                return $this->corrections->ledger()?->adopt($original, $record->key, $currency, $recorded['document_id'], $issued->issuedOn,
+                mb_substr('Fakturoid correction ' . $issued->number . ' (id ' . $issued->id . ')', 0, 191), mb_substr($actor, 0, 64), $record->relation,
+                    $cancel ? 'cancel' : 'refund', $blocked['key']);
+            });
+
+            if ($cancel) {
                 $unapplied = $adopted === null ? null : $this->applyRest($client, $invoice, $adopted['id'], $original, $currency, $issued);
                 $note = $unapplied === null ? [] : self::open($unapplied, $adopted['id'], $original);
-            } else {
+            } elseif ($row !== null) {
                 // The refund already paid the customer: the correction is settled against it now, as a refund's own correction is.
                 $this->corrections->linkRefund($recorded['document_id'], (string) $row->refund_id);
 
@@ -244,7 +292,7 @@ final class CorrectionAdoptions
         $close = fn () => $note === [] ? $this->reviews->resolve($item->id, $actor, $reason, $requireReason)
             : $this->reviews->resolveNoted($item->id, $actor, $reason, $requireReason, $note);
 
-        if ($row === null) {
+        if ($row === null || $standing !== null) {
             return $close();
         }
 
@@ -266,15 +314,29 @@ final class CorrectionAdoptions
         self::check($actor, $reason, true);
         self::refuseOther($item, $blocked['record'], CorrectionRecord::ISSUED, ReviewActions::RECORD_EXTERNAL);
 
+        $standing = isset($blocked['standing']);
+
         try {
-            if ($blocked['record']->status === CorrectionRecord::PENDING) {
+            if ($standing) {
+                Corrections::underLock($blocked['original'], function () use ($blocked): void {
+                    if ($blocked['record']->status !== CorrectionRecord::PENDING) {
+                        return;
+                    }
+
+                    $this->sameRecord($blocked['original'], $blocked['key'], $blocked['record']);
+
+                    foreach ($this->corrections->ledger()?->reserved($blocked['original'], $blocked['key']) ?? [] as $held) {
+                        $this->corrections->ledger()?->abandon($held->id, self::NOT_DUE);
+                    }
+                });
+            } elseif ($blocked['record']->status === CorrectionRecord::PENDING) {
                 $this->corrections->ledger()?->abandon($blocked['record']->id, self::NOT_DUE);
             }
         } catch (CorrectionException $e) {
             throw new ReviewException(Lang::get('review_adopt_refused', ['reason' => $e->reason]));
         }
 
-        if ($blocked['row'] === null) {
+        if ($blocked['row'] === null || $standing) {
             return $this->reviews->dismiss($item->id, $actor, $reason);
         }
 
@@ -299,6 +361,14 @@ final class CorrectionAdoptions
 
             return $close();
         });
+    }
+
+    /** @throws CorrectionException when the reservation is no longer pending: a delivery or another person was first */
+    private function sameRecord(string $original, string $key, CorrectionRecord $record): void
+    {
+        if ($record->status === CorrectionRecord::PENDING && !in_array($record->id, array_column($this->corrections->ledger()?->reserved($original, $key) ?? [], 'id'), true)) {
+            throw new CorrectionException('not_pending', "Correction {$record->id} is no longer pending.");
+        }
     }
 
     /** The ledger already holds the other outcome (`$status`): only that action closes the item now. */

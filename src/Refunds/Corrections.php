@@ -8,6 +8,7 @@ use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\Corrections\CorrectionException;
+use Elcreator\aFina\Documents\Corrections\CorrectionRecord;
 use Elcreator\aFina\Documents\DocumentLink;
 use Elcreator\aFina\Documents\DocumentQueries;
 use Elcreator\aFina\Documents\DocumentRegistry;
@@ -40,8 +41,10 @@ use Elcreator\aFinaFakturoid\Support\Clock;
 use Elcreator\aFinaFakturoid\Support\CustomIds;
 use Elcreator\aFinaFakturoid\Support\Decimal;
 use Elcreator\aFinaFakturoid\Support\Lang;
+use Elcreator\aFinaFakturoid\Support\Locks;
 use Elcreator\aFinaFakturoid\Support\Settings;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\DB;
 
 /**
  * The correction of an order's invoice (spec §13.1, §13.3; A.18), for a VAT payer only (LB-CZ-VAT-42; a Slovak
@@ -206,7 +209,9 @@ final class Corrections
         $reason = $ref === self::CANCEL ? 'cancel' : 'refund';
 
         // A person's outcome reached the ledger but its review is still open (CorrectionAdoptions::blocked()): nothing is held or sent again.
-        if ($original !== null && $this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE) !== null) {
+        // The credit note of this very refund stands: its outcome in the ledger is documented (CORRECTION_NOT_RECORDED), its payment back goes on.
+        if ($original !== null && ($existing === null || $intent?->documentId !== $existing->id)
+            && $this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE) !== null) {
             throw self::exists($order, $issued, $existing?->id);
         }
 
@@ -288,7 +293,42 @@ final class Corrections
             }
         }
 
-        return $receipt + $this->totalReview($connection, $order, $correction, $expectedMinor, $receipt['ledger_error'] ?? null);
+        return $receipt + $this->totalReview($connection, $order, $correction, $expectedMinor, $receipt['ledger_error'] ?? null)
+            + $this->notRecorded($connection, $order, $correction, $original, $key, $receipt['ledger_error'] ?? null);
+    }
+
+    /**
+     * CORRECTION_NOT_RECORDED once a person accepted the total and aFina's ledger refuses the credit note again: its
+     * reservation would stay pending for ever, so a person records or releases it (CorrectionAdoptions). The refund's
+     * payment back does not wait for it. Closed by itself when a later delivery gets the credit note recorded.
+     *
+     * @return array<string, int>
+     */
+    private function notRecorded(Connection $connection, OrderSnapshot $order, IssuedInvoice $correction, ?string $original, string $key, ?string $ledgerError): array
+    {
+        $subject = SubjectResolver::orderKey($order);
+
+        if ($original === null) {
+            return [];
+        }
+
+        if ($ledgerError === null) {
+            $open = $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_NOT_RECORDED, $subject);
+            $open === null || $this->reviews->resolveAll([$open->id => 'The correction is recorded in aFina, or its outcome is documented.'], LedgerCorrections::ACTOR);
+
+            return [];
+        }
+
+        // Until its total is decided CORRECTION_TOTAL_MISMATCH asks; that decision is about the payment back only.
+        $undecided = $this->reviews->findOpen($connection->id(), ReviewRequired::CORRECTION_TOTAL_MISMATCH, $subject) !== null;
+
+        if ($undecided || $this->ledger->reserved($original, $key) === []) {
+            return [];
+        }
+
+        return ['ledger_review_id' => $this->reviews->raise($connection->id(), $connection->environment(), ReviewRequired::CORRECTION_NOT_RECORDED, $subject,
+            ['correction_id' => $correction->id, 'total_minor' => $correction->totalMinor, 'ledger_error' => $ledgerError, 'order_source' => $order->source,
+                'order_local_id' => $order->localId, 'currency' => $correction->currency, 'operation' => $key])->id];
     }
 
     /**
@@ -367,8 +407,11 @@ final class Corrections
             $correction->issuedOn, 'cancel');
 
         if (isset($receipt['ledger_error'])) {
-            return $receipt + $this->totalReview($connection, $order, $correction, abs((int) $issued->totalMinor), $receipt['ledger_error']);
+            return $receipt + $this->totalReview($connection, $order, $correction, abs((int) $issued->totalMinor), $receipt['ledger_error'])
+                + $this->notRecorded($connection, $order, $correction, $original, self::operationKey($connection, $order, self::CANCEL), $receipt['ledger_error']);
         }
+
+        $this->notRecorded($connection, $order, $correction, $original, self::operationKey($connection, $order, self::CANCEL), null);
 
         return $receipt + (isset($receipt['ledger_correction_id']) && $invoice !== null && self::unpaid($invoice)
             ? $this->applyToOriginal($receipt['ledger_correction_id'], $original, $issued->currency, $correction->issuedOn) : []);
@@ -645,10 +688,29 @@ final class Corrections
     private function recordInLedger(string $original, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
     {
         try {
-            return ['ledger_correction_id' => $this->ledger->record($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines)['id']];
+            return self::underLock($original, function () use ($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines): array {
+                $done = $this->ledger->documented($original, $key, CorrectionAdoptions::NOT_DUE);
+
+                // Recorded by the external route, or released: a person decided, nothing is recorded a second time.
+                return $done !== null ? [$done->status === CorrectionRecord::ISSUED ? 'ledger_correction_id' : 'ledger_released' => $done->id]
+                    : ['ledger_correction_id' => $this->ledger->record($original, $key, $currency, $rates, $documentId, $issuedOn, $reason, $lines)['id']];
+            });
         } catch (CorrectionException|\InvalidArgumentException $e) {
             return ['ledger_error' => $e instanceof CorrectionException ? $e->reason : 'invalid'];
         }
+    }
+
+    /**
+     * Runs $run while no other worker records or releases a correction of the original: a delivery and a person's
+     * outcome of the same reservation come one after the other, and the second reads what the first did.
+     */
+    public static function underLock(string $original, \Closure $run): mixed
+    {
+        return DB::connection()->transaction(static function (ConnectionInterface $db) use ($original, $run): mixed {
+            Locks::hold($db, 'afinafakturoid:corrections:' . $original);
+
+            return $run();
+        });
     }
 
     /**

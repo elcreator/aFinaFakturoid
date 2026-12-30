@@ -662,6 +662,15 @@ invoice has left. The ledger moves no money and the package changes nothing else
   within the rounding tolerance), the review `CORRECTION_TOTAL_MISMATCH` also asks a person and the refund payment
   waits, whatever the total. A review closed before counts only for the reason named on it; a dismissed one stays
   final.
+- **A credit note the ledger refuses again.** After that review is closed, the next delivery asks the ledger once more. When it
+  still refuses while the reservation is held, the review `CORRECTION_NOT_RECORDED` is raised (`ledger_error`,
+  `correction_id`); the payment back does not wait for it. It offers two actions to a person with aFina's refund
+  permission, with a reason, never to an agent, and neither sends anything to Fakturoid: `record_external` records the credit
+  note itself (its own total counts) or another correction of the invoice issued by hand for the reserved amount;
+  `no_correction_due` releases the reservation, and the credit note stays in Fakturoid and in aFina's legal documents
+  without being counted by the ledger. When the ledger refuses the outcome too, the item stays open and the
+  answer names the reason. A delivery at the same moment waits: whichever is second finds what the first did. The item closes by
+  itself when a delivery gets the credit note recorded.
 - **Known limits.** The package records no VAT breakdown of its documents yet, so aFina checks a correction against
   the invoice in total. A refund's credit of an invoice before it was paid stays `settlement_due` in aFina; only a
   cancelled order's credit is applied to its unpaid invoice. With an aFina before 0.1.84 every credit of an unpaid
