@@ -6,6 +6,7 @@ namespace Elcreator\aFinaFakturoid\Documents;
 
 use Carbon\Carbon;
 use Elcreator\aFina\Commerce\OrderSnapshot;
+use Elcreator\aFina\BuyerMail\BuyerMail;
 use Elcreator\aFina\Connections\Connection;
 use Elcreator\aFina\Documents\DocumentChange;
 use Elcreator\aFina\Documents\DocumentConflictException;
@@ -269,6 +270,17 @@ final class DocumentRecorder
             Carbon::instance($this->clock->now())->addSeconds(self::JOB_DELAY_SECONDS)->toIso8601String(),
             new RetryPolicy(self::JOB_ATTEMPTS, self::JOB_DELAY_SECONDS, 3600),
         ));
+    }
+
+    /**
+     * A proforma may have been paid: with an aFina that then drops its waiting e-mail, a job asks Fakturoid and
+     * tells it. Call it in the transaction that records the payment's news, or after the payment was written.
+     */
+    public function proformaPaid(Connection $connection, int $invoiceId, string $trigger): void
+    {
+        if (($this->mails?->active() ?? false) && defined(BuyerMail::class . '::PAID_ALREADY')) {
+            $this->jobs->enqueue(EmailJob::paidRequest($connection, $invoiceId, $trigger, $this->clock->now()));
+        }
     }
 
     private function enqueueEmail(Connection $connection, OrderSnapshot $order, IssuedInvoice $invoice, string $reference, bool $final, array $facts = []): void

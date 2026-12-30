@@ -6,6 +6,7 @@ use Elcreator\aFina\BuyerMail\BuyerMail;
 use Elcreator\aFina\BuyerMail\BuyerMailRun;
 use Elcreator\aFina\BuyerMail\BuyerMails;
 use Elcreator\aFina\BuyerMail\BuyerMailTransport;
+use Elcreator\aFina\BuyerMail\MailOutcome;
 use Elcreator\aFina\Jobs\ExecutionContext;
 use Elcreator\aFina\Jobs\JobOutcome;
 use Elcreator\aFina\Jobs\JobRequest;
@@ -297,8 +298,119 @@ it('does not send a cancelled document or a paid proforma', function (array $val
     ($this->invoice)($id, $values);
     ($this->work)();
 
-    expect(($this->posts)())->toBe(0)->and(($this->row)('proforma')->error_code)->toBe($code);
+    $row = ($this->row)('proforma');
+    expect(($this->posts)())->toBe(0);
+
+    // A newer aFina shows it as not wanted any more, an older one as failed.
+    if (method_exists(MailOutcome::class, 'notWanted')) {
+        expect($row->status)->toBe('skipped')->and($row->error_code ?? $row->reason)->toBe($code === 'EMAIL_PROFORMA_PAID' ? 'paid_already' : $code);
+    } else {
+        expect($row->status)->toBe('failed')->and($row->error_code)->toBe($code);
+    }
 })->with([[['status' => 'cancelled'], 'EMAIL_DOCUMENT_CANCELLED'], [['status' => 'paid'], 'EMAIL_PROFORMA_PAID']]);
+
+it('closes the waiting e-mail of a proforma that a webhook or poll, or the own payment, shows as paid', function (string $path) {
+    if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
+        $this->markTestSkipped('This aFina does not drop the e-mail of a paid proforma.');
+    }
+
+    // aFina sends: nothing but this news holds its e-mail back.
+    ($this->boot)(['proforma' => 'afina']);
+    ($this->order)();
+    $id = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console')['proforma_id'];
+    fakturoidTravel($this->fake, EmailJob::DELAY_SECONDS + 1);
+    fakturoidWork($this->s);
+    expect(($this->row)('proforma')->status)->toBe('waiting');
+
+    $news = function () use ($path, $id): void {
+        if ($path === 'payment') {
+            ($this->pay)();
+
+            return;
+        }
+
+        ($this->invoice)($id, ['status' => 'paid']);
+        $this->s['sync']->apply($this->s['connection'], $this->s['targets']->find($this->s['connection'], $id), $this->s['client']->get("invoices/{$id}.json")->data, fresh: true);
+    };
+    $news();
+    fakturoidWork($this->s);
+    $news();
+    // The same answer of Fakturoid again queues no further read of it.
+    expect($path === 'payment' || DB::table('afina_jobs')->where('payload', 'like', '%paid_check%')->count() === 1)->toBeTrue();
+    fakturoidWork($this->s);
+    ($this->send)();
+
+    $row = ($this->row)('proforma');
+    expect($row->status)->toBe('skipped')->and($row->reason)->toBe('paid_already')->and(($this->posts)())->toBe(0);
+})->with(['sync', 'payment']);
+
+it('learns of a payment also after it was taken back once, or while nothing could be asked', function (string $case) {
+    if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
+        $this->markTestSkipped('This aFina does not drop the e-mail of a paid proforma.');
+    }
+
+    ($this->boot)(['proforma' => 'afina']);
+    ($this->order)();
+    $id = $this->s['proformaActions']->issue('1001', 'Customer asked', 'console')['proforma_id'];
+    fakturoidTravel($this->fake, EmailJob::DELAY_SECONDS + 1);
+    fakturoidWork($this->s);
+    $told = function (string $status, string $at) use ($id): void {
+        ($this->invoice)($id, ['status' => $status, 'updated_at' => $at]);
+        $this->s['sync']->apply($this->s['connection'], $this->s['targets']->find($this->s['connection'], $id), $this->s['client']->get("invoices/{$id}.json")->data, fresh: true);
+    };
+    $told('paid', '2027-06-01T10:00:00.000+02:00');
+
+    if ($case === 'taken back') {
+        // Taken back before the job asked.
+        $told('open', '2027-06-01T10:01:00.000+02:00');
+        fakturoidWork($this->s);
+        expect(($this->row)('proforma')->status)->toBe('waiting');
+        $told('paid', '2027-06-01T10:02:00.000+02:00');
+    } elseif ($case === 'not recorded yet') {
+        $documents = fn () => DB::table('afina_documents')->where('external_id', (string) $id);
+        expect($documents()->update(['external_id' => 'later']))->toBe(1);
+        fakturoidWork($this->s);
+        expect(($this->row)('proforma')->status)->toBe('waiting');
+        DB::table('afina_documents')->where('external_id', 'later')->update(['external_id' => (string) $id]);
+        fakturoidTravel($this->fake, EmailJob::OUTAGE_RECHECK_SECONDS + 1);
+    } elseif ($case === 'package off') {
+        $switch = fn (bool $on) => (function () use ($on): void {
+            $was = $this->package;
+            $this->package = static fn () => ['enabled' => $on] + $was();
+        })->call($this->s['settings']);
+        $switch(false);
+        fakturoidWork($this->s);
+        $switch(true);
+        fakturoidTravel($this->fake, EmailJob::OUTAGE_RECHECK_SECONDS + 1);
+    } else {
+        DB::table('afina_connections')->update(['status' => 'disabled']);
+        fakturoidWork($this->s);
+        expect(($this->row)('proforma')->status)->toBe('waiting');
+        DB::table('afina_connections')->update(['status' => 'active']);
+        fakturoidTravel($this->fake, EmailJob::OUTAGE_RECHECK_SECONDS + 1);
+    }
+
+    fakturoidWork($this->s);
+    expect(($this->row)('proforma'))->toMatchObject(['status' => 'skipped', 'reason' => 'paid_already']);
+})->with(['taken back', 'broken connection', 'package off', 'not recorded yet']);
+
+it('keeps the e-mail of a proforma that was paid only in part', function () {
+    if (!defined(BuyerMail::class . '::PAID_ALREADY')) {
+        $this->markTestSkipped('This aFina does not drop the e-mail of a paid proforma.');
+    }
+
+    ($this->boot)(['proforma' => 'afina']);
+    ($this->order)();
+    $this->s['proformaActions']->issue('1001', 'Customer asked', 'console');
+    fakturoidTravel($this->fake, EmailJob::DELAY_SECONDS + 1);
+    fakturoidWork($this->s);
+    ($this->pay)(['amount' => 100]);
+    fakturoidWork($this->s);
+    // The part payment reached Fakturoid.
+    expect(($this->thanked)())->toHaveCount(1);
+
+    expect(($this->row)('proforma')->status)->toBe('waiting');
+});
 
 it('thanks through the payment only when aFina says so', function (array $senders, bool $thanks, string $status) {
     ($this->boot)($senders);

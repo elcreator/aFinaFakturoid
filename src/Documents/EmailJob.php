@@ -94,6 +94,17 @@ final class EmailJob implements JobHandlerInterface
     ) {
     }
 
+    /**
+     * The same job, queued when a proforma may have been paid: it asks Fakturoid and tells aFina, which closes an e-mail
+     * that still waits. `$trigger` keeps apart the causes, so that a part payment does not use up the job of the whole.
+     */
+    public static function paidRequest(Connection $connection, int $documentId, string $trigger, \DateTimeInterface $now): JobRequest
+    {
+        return new JobRequest(self::TYPE, 1, ['connection_id' => $connection->id(), 'invoice_id' => $documentId, 'paid_check' => true, 'queued_at' => $now->getTimestamp()],
+            new ExecutionContext('afinafakturoid', $connection->id(), $connection->environment()), 'email-paid:' . $connection->id() . ':' . $documentId . ':' . $trigger,
+            $now->format(\DATE_ATOM), new RetryPolicy(self::ATTEMPTS, 60, 3600));
+    }
+
     /** @param array{backfill?: bool, by_person?: bool} $facts for aFina's ledger: what is known only at the issue */
     public static function request(Connection $connection, int $documentId, string $number, string $type, string $subjectKey, \DateTimeInterface $issuedAt, \DateTimeInterface $now, array $facts = []): JobRequest
     {
@@ -109,6 +120,11 @@ final class EmailJob implements JobHandlerInterface
         $id = (int) ($p['invoice_id'] ?? 0);
 
         if (!(bool) $this->settings->get(null, 'enabled', true)) {
+            // aFina may send meanwhile or later, and nothing asks again whether the proforma is paid.
+            if (($p['paid_check'] ?? false) === true && $this->clock->now()->getTimestamp() - (int) ($p['queued_at'] ?? 0) <= self::MAX_AGE_DAYS * 86400) {
+                return JobOutcome::deferred('The package is off; whether the proforma is paid is read once it is on.', self::OUTAGE_RECHECK_SECONDS);
+            }
+
             return JobOutcome::succeeded(['skipped' => 'disabled']);
         }
 
@@ -120,6 +136,10 @@ final class EmailJob implements JobHandlerInterface
 
         if ($id <= 0) {
             return JobOutcome::permanent('The job names no document.');
+        }
+
+        if (($p['paid_check'] ?? false) === true) {
+            return $this->reports?->active() ? $this->reports->proformaPaid($connection, $id, $p) : JobOutcome::succeeded(['skipped' => 'no_ledger']);
         }
 
         $key = InvoiceIssuer::key('afinafakturoid/' . $connection->id() . '/document.email/' . $id);
