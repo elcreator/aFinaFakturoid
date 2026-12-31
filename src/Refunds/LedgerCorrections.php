@@ -136,12 +136,13 @@ final class LedgerCorrections
      * reissued: abandoned, with the credit note recorded under the next key with what it says.
      *
      * @param array<string, array{0: int, 1: int}> $rates the reserved amounts, used only when the credit note tells none
+     * @param string|null $live keyNow() as the caller read it before its own checks; null: read here
      * @return array{id: string, status: string}
      * @throws CorrectionException
      */
-    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null): array
+    public function record(string $originalId, string $key, string $currency, array $rates, string $documentId, ?string $issuedOn, string $reason, ?array $lines = null, ?string $live = null): array
     {
-        $live = $this->liveKey($originalId, $key);
+        $live ??= $this->liveKey($originalId, $key);
         $record = static fn (string $key, array $lines) => new Correction($originalId, self::SOURCE, $key, $currency, $lines,
             documentId: $documentId, issuedOn: $issuedOn, reasonCode: $reason);
 
@@ -191,6 +192,17 @@ final class LedgerCorrections
         return null;
     }
 
+    /** Every correction still pending under `$key` or one of its next keys, the one its credit note is recorded under first. @return list<CorrectionRecord> */
+    public function reserved(string $originalId, string $key): array
+    {
+        $live = $this->liveKey($originalId, $key);
+        $out = array_values(array_filter($this->queries->position($originalId)?->corrections ?? [],
+            static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::PENDING && self::under($r, $key)));
+        usort($out, static fn (CorrectionRecord $a, CorrectionRecord $b) => ($b->key === $live) <=> ($a->key === $live));
+
+        return $out;
+    }
+
     /**
      * The outcome a person already documented under `$key` or one of its next keys: the correction issued by the
      * external route (adopt()), or abandoned as not due (`$notDue`). Null when there is none.
@@ -215,6 +227,18 @@ final class LedgerCorrections
         $this->quietly(fn () => $this->ledger->block($id, $code));
     }
 
+    /** The key the operation's correction is recorded under now. @throws CorrectionException */
+    public function keyNow(string $originalId, string $key): string
+    {
+        return $this->liveKey($originalId, $key);
+    }
+
+    /** A person's release: unlike abandon() it tells when the correction is no longer pending. @throws CorrectionException `not_pending` */
+    public function release(string $id, string $code): void
+    {
+        $this->ledger->abandon($id, $code);
+    }
+
     /** Fakturoid refused the reserved correction for sure: what it held is free again. */
     public function abandon(string $id, string $code): void
     {
@@ -234,7 +258,8 @@ final class LedgerCorrections
         $kind = $external ? Settlement::EXTERNAL_REFUND : Settlement::REFUND;
 
         foreach ($record->settlements as $settlement) {
-            if ($settlement->kind === $kind && $settlement->ref === $ref) {
+            // One correction pays back one refund: sent back by hand, it is settled at its adoption or by its payment, not by both.
+            if ($settlement->kind === $kind && ($settlement->ref === $ref || ($external && str_starts_with($settlement->ref, 'fakturoid-')))) {
                 return $settlement->id;
             }
         }

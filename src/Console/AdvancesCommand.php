@@ -28,6 +28,9 @@ class AdvancesCommand extends Command
         . ' {--unlinked-refunds : List refunds under review linked to no review item (from before their link)}'
         . ' {--resolve-refund= : Refund row id (subject fakturoid_refund:<id>) under review without an item, resolved by hand}';
 
+    /** Refused imports named per run; the rest is counted. */
+    public const REFUSED_SHOWN = 20;
+
     protected $description = 'Check the tax document deadlines of Fakturoid proforma payments and retry what waits.';
 
     public function handle(AdvanceDeadlines $deadlines, RefundDeadlines $refunds, ?RemovedImports $removed = null): int
@@ -80,7 +83,21 @@ class AdvancesCommand extends Command
             $this->line(Lang::get('console_advances_done', $deadlines->run()));
             $this->line(Lang::get('console_refunds_done', $refunds->run()));
             // Last: a failure of it must not keep the alerts above from running.
-            $imported = $removed?->run() ?? [];
+            $refused = 0;
+            $imported = [];
+
+            try {
+                $imported = $removed?->run(refused: function (string $connection, int $payment, string $code) use (&$refused): void {
+                    if (++$refused <= self::REFUSED_SHOWN) {
+                        $this->line(Lang::get('console_advances_removed_refused', ['connection' => $connection, 'payment' => $payment, 'code' => $code]));
+                    }
+                }) ?? [];
+            } finally {
+                // Also when the run failed on another row.
+                if ($refused > self::REFUSED_SHOWN) {
+                    $this->line(Lang::get('console_advances_removed_more', ['shown' => self::REFUSED_SHOWN, 'more' => $refused - self::REFUSED_SHOWN]));
+                }
+            }
 
             if (array_filter($imported) !== []) {
                 $this->line(Lang::get('console_advances_removed', $imported));

@@ -104,6 +104,13 @@ final class RefundLog
         return $this->db()->table(self::TABLE)->where('id', $id)->first();
     }
 
+    /** The refund of an order corrected by this Fakturoid correction. */
+    public function ofCorrection(string $connectionId, string $source, string $localId, int $correctionId): ?object
+    {
+        return $this->db()->table(self::TABLE)->where('connection_id', $connectionId)->where('order_source', substr($source, 0, 64))
+            ->where('order_local_id', substr($localId, 0, 191))->where('correction_id', $correctionId)->where('status', self::CORRECTED)->first();
+    }
+
     /** What the refunds by hand of an order add up to in a currency, the skipped ones and the fact `$exceptFact` left out. */
     public function manualSum(string $connectionId, string $source, string $localId, string $currency, string $exceptFact): int
     {

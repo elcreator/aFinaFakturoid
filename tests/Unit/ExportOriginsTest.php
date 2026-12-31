@@ -224,6 +224,145 @@ it('records the bare uuid as failed for a first payment refused before origins w
         ->and(($this->open)(6050))->toBeTrue();
 });
 
+// The first capture's answer is lost before origins are recorded; a later capture then exports.
+$lostFirst = function (object $t, Fault $fault): void {
+    ($t->issue)();
+    $t->s['exportOrigins']['on'] = false;
+    $t->fake->inject($fault, 'POST', 'accounts/*/invoices/*/payments.json');
+    ($t->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $t->s['exportOrigins']['on'] = true;
+};
+$bare = static fn (object $t): ?string => DB::table(ExternalOrigins::TABLE)->where('local_ref', $t->finance)->value('state');
+
+it('backfills a first payment in doubt as an open attempt, which its own delivery ends', function (bool $landed) use ($lostFirst, $bare) {
+    $lostFirst($this, $landed ? Fault::timeoutAfterWrite() : Fault::serverError());
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+    $open = [$bare($this), ($this->open)(6050), $this->kernel->crossed($this->s['connection']->id(), $this->finance)];
+    // Known absent and refused at once: the read ends the attempt, and so does the refusal.
+    $landed || $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    fakturoidTravel($this->fake, 600);
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($open)->toBe(['attempt', true, true])
+        ->and($bare($this))->toBe($landed ? 'confirmed' : 'failed')
+        ->and(($this->open)(6050))->toBeFalse();
+})->with(['it landed' => true, 'it did not' => false]);
+
+it('backfills also on an aFina that cannot tell its exports by payment yet (0.1.82, 0.1.83)', function (?Fault $fault, string $state) use ($bare) {
+    ($this->issue)();
+    $this->s['exportOrigins']['on'] = false;
+    $fault === null || $this->fake->inject($fault, 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    // ExternalOrigins without exportedTo().
+    $this->s['exportOrigins']['object'] = new class ($this->kernel) {
+        public function __construct(private readonly ExternalOrigins $kernel)
+        {
+        }
+
+        public function exporting(mixed ...$a): mixed
+        {
+            return $this->kernel->exporting(...$a);
+        }
+
+        public function exported(mixed ...$a): mixed
+        {
+            return $this->kernel->exported(...$a);
+        }
+
+        public function failed(mixed ...$a): mixed
+        {
+            return $this->kernel->failed(...$a);
+        }
+
+        public function isOwnExport(mixed ...$a): bool
+        {
+            return $this->kernel->isOwnExport(...$a);
+        }
+
+        public function crossed(mixed ...$a): bool
+        {
+            return $this->kernel->crossed(...$a);
+        }
+    };
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+    $first = $bare($this);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+
+    expect([$first, $bare($this)])->toBe([$state, $state]);
+})->with(['posted' => [null, 'confirmed'], 'in doubt' => [Fault::timeoutAfterWrite(), 'attempt'], 'refused' => [Fault::refused('amount', 'is not valid'), 'failed']]);
+
+it('backfills the first payment with its own order when the payment is split over several', function (Fault $fault, string $state) use ($lostFirst, $bare) {
+    $other = $this->s['orders']->put(fakturoidOrder(['localId' => '1002', 'total' => 12100]));
+    $this->s['exporter']->export($this->s['connection'], $other, $this->s['client'], InvoiceExporter::MANUAL, null, $this->s['clock']->now());
+    $lostFirst($this, $fault);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'orderId' => '1002']);
+    $second = (int) DB::table(PaymentIntents::TABLE)->orderByDesc('id')->value('id');
+    $row = static fn (string $ref) => DB::table(ExternalOrigins::TABLE)->where('local_ref', $ref)->value('order_local_id');
+
+    expect($bare($this))->toBe($state)
+        ->and([$row($this->finance), $row($this->finance . '/intent-' . $second)])->toBe(['1001', '1002'])
+        // Its lost payment on the first order's invoice waits for a person.
+        ->and(($this->open)(6050))->toBe($state === 'attempt');
+})->with(['in doubt' => [Fault::timeoutAfterWrite(), 'attempt'], 'refused' => [Fault::refused('amount', 'is not valid'), 'failed']]);
+
+it('turns the failed row an earlier version wrote for a first payment in doubt into an open attempt', function () use ($lostFirst, $bare) {
+    $lostFirst($this, Fault::timeoutAfterWrite());
+    $c = $this->s['connection'];
+    // What 0.1.29 and 0.1.30 wrote.
+    $this->kernel->exporting('live', $c->id(), $c->accountKey(), 'payment', $this->finance, 'payment', new OrderIdentity('live', FAKTUROID_TEST_SOURCE, '1001'), new Money(6050, 'CZK'));
+    $this->kernel->failed('live', $c->id(), 'payment', $this->finance);
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+
+    expect($bare($this))->toBe('attempt')->and(($this->open)(6050))->toBeTrue();
+});
+
+it('confirms the open attempt of a first payment the inbound side bound meanwhile, when a later capture is exported', function () use ($lostFirst, $bare) {
+    $lostFirst($this, Fault::timeoutAfterWrite());
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 3000, 'capturedAt' => '2026-12-07T10:00:00.000Z']);
+    $before = $bare($this);
+    $first = $this->s['intents']->firstOf($this->s['connection']->id(), $this->finance);
+    $landed = array_values(array_filter(($this->payments)(), static fn (array $p) => (float) $p['amount'] === 60.5))[0];
+    $this->s['intents']->bind($first, (int) $landed['id']);
+    ($this->deliver)(['factId' => 'fact-3', 'amount' => 3050, 'capturedAt' => '2026-12-06T10:00:00.000Z']);
+
+    expect($before)->toBe('attempt')->and($bare($this))->toBe('confirmed')
+        ->and(($this->own)($landed['id']))->toBeTrue();
+});
+
+it('keeps the backfill failed when an earlier send is proven absent and the next one was not sent', function () use ($lostFirst, $bare) {
+    $lostFirst($this, Fault::serverError());
+    $this->s['exportOrigins']['on'] = false;
+    fakturoidTravel($this->fake, 600);
+    $this->fake->inject(Fault::timeout(), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+    $this->s['exportOrigins']['on'] = true;
+    $first = DB::table(PaymentIntents::TABLE)->first();
+    ($this->deliver)(['factId' => 'fact-2', 'amount' => 6050]);
+
+    // Its first send left `sent_at`; the operation tells that nothing stands.
+    expect([$first->status, $first->sent_at !== null])->toBe(['pending', true])
+        ->and($bare($this))->toBe('failed')
+        ->and(($this->open)(6050))->toBeFalse();
+});
+
+it('ends the attempt another capture opened just before the first payment was marked refused', function () use ($lostFirst, $bare) {
+    $lostFirst($this, Fault::serverError());
+    fakturoidTravel($this->fake, 600);
+    $c = $this->s['connection'];
+    $armed = true;
+    DB::connection()->listen(function ($query) use (&$armed, $c) {
+        // Between the end of the export and fail(): the operation is set back, the intent not yet.
+        if ($armed && str_starts_with($query->sql, 'update "afina_operations"') && in_array('pending', $query->bindings, true)) {
+            $armed = false;
+            $this->kernel->exporting('live', $c->id(), $c->accountKey(), 'payment', $this->finance, 'payment', new OrderIdentity('live', FAKTUROID_TEST_SOURCE, '1001'), new Money(6050, 'CZK'));
+        }
+    });
+    $this->fake->inject(Fault::refused('amount', 'is not valid'), 'POST', 'accounts/*/invoices/*/payments.json');
+    ($this->deliver)(['factId' => 'fact-1', 'amount' => 6050]);
+
+    expect($armed)->toBeFalse()->and($bare($this))->toBe('failed');
+});
+
 it('never fails the attempt the first payment opens while a later capture backfills its bare uuid', function () {
     ($this->issue)();
     $this->s['exportOrigins']['on'] = false;

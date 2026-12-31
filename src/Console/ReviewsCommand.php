@@ -28,7 +28,7 @@ class ReviewsCommand extends Command
     protected $signature = 'fakturoid:reviews {--code= : Only open items of this code} {--page=1 : The page of the list, 50 items each}'
         . ' {--resolve= : Review item id to resolve} {--dismiss= : Review item id to dismiss} {--reason= : Why it is closed (kept with the item)}'
         . ' {--decide= : Review item id to close with a decision (--action)}'
-        . ' {--action= : With --decide: one of the item\'s decisions, e.g. duplicate|both_real (POSSIBLE_DUPLICATE_REFUND), real_payment|duplicate (POSSIBLE_DUPLICATE_PAYMENT), accept_total|no_refund_payment (CORRECTION_TOTAL_MISMATCH), accept_change (PROFORMA_ORDER_CHANGED)}'
+        . ' {--action= : With --decide: one of the item\'s decisions, e.g. duplicate|both_real (POSSIBLE_DUPLICATE_REFUND), real_payment|duplicate (POSSIBLE_DUPLICATE_PAYMENT), accept_total|no_refund_payment (CORRECTION_TOTAL_MISMATCH), accept_change (PROFORMA_ORDER_CHANGED), record_external|no_correction_due (CORRECTION_EXISTS, CORRECTION_NOT_RECORDED)}'
         . ' {--both-real : With --resolve on POSSIBLE_DUPLICATE_REFUND: the same as --decide=<id> --action=both_real}'
         . ' {--input=* : With --decide: a value the decision takes, key=value, e.g. --input="allocation=1=50.00; 3=12.10" --input=confirmation=<code> (allocate)}'
         . ' {--show= : Review item id of a refund to split: the invoice lines, what is left of each, earlier corrections and the deadline; or of a recorded correction: what of it is still to settle, and where}';
@@ -93,6 +93,13 @@ class ReviewsCommand extends Command
             }
 
             $inputs[trim($key)] = $value;
+        }
+
+        // A screen of aFina shows this text before the action; here it is confirmed by an input.
+        if ($item?->code === ReviewRequired::CORRECTION_NOT_RECORDED && $action === ReviewActions::NO_CORRECTION_DUE && ($inputs['document_stays'] ?? null) !== 'yes') {
+            $this->error(Lang::get('review_action_correction_not_recorded_no_correction_due_confirm') . ' ' . Lang::get('console_reviews_document_stays'));
+
+            return self::FAILURE;
         }
 
         try {

@@ -160,7 +160,7 @@ final class PaymentPoster
         $body = ['paid_on' => $paidOn, 'amount' => (new Money($amount, $currency))->toDecimalString(), 'send_thank_you_email' => (bool) $this->settings->get($connection, 'payments.thank_you_email', false)] + $extra;
         $request = new OperationRequest(
             // The amount is in the key: an attempt retried at another amount is another request to the kernel.
-            idempotencyKey: InvoiceIssuer::key($key . '/amount-' . $amount),
+            idempotencyKey: self::idempotencyKey($key, $amount),
             class: OperationClass::FINANCIAL_WRITE,
             body: ['document_id' => $invoice->id, 'fact_ref' => $capture->factRef, 'amount_minor' => $amount, 'currency' => $currency, 'paid_on' => $paidOn],
             scope: self::SCOPE,
@@ -323,6 +323,8 @@ final class PaymentPoster
         if ($refused !== null && $result->state === OperationState::PENDING) {
             if (!$refused->retryable()) {
                 $this->intents->fail($intent);
+                // Once more: another capture may have read the intent as in doubt before it was marked failed.
+                $this->exportFailed($connection, $capture, $intent);
             }
 
             throw $refused;
@@ -368,6 +370,12 @@ final class PaymentPoster
         $shared = $this->settings->get($connection, 'subjects.catch_all_subject_id');
 
         return is_numeric($shared) && (int) $shared === (int) ($client->get("invoices/{$invoiceId}.json")->data['subject_id'] ?? 0);
+    }
+
+    /** The kernel operation of an intent at an amount. */
+    public static function idempotencyKey(string $operationKey, int $amountMinor): string
+    {
+        return InvoiceIssuer::key($operationKey . '/amount-' . $amountMinor);
     }
 
     private function operationKey(Connection $connection, int $invoiceId, string $factRef, bool $split = false): string

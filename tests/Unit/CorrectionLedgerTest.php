@@ -15,6 +15,8 @@ use Elcreator\aFinaFakturoid\Invoice\InvoiceIssuer;
 use Elcreator\aFinaFakturoid\Refunds\CorrectionAdoptions;
 use Elcreator\aFinaFakturoid\Refunds\Corrections;
 use Elcreator\aFinaFakturoid\Refunds\LedgerCorrections;
+use Elcreator\aFina\Review\ReviewException;
+use Elcreator\aFinaFakturoid\Review\ReviewActions;
 use Elcreator\aFinaFakturoid\Testing\FakeFakturoid;
 use Elcreator\aFinaFakturoid\Testing\Fault;
 use Illuminate\Support\Facades\DB;
@@ -577,9 +579,9 @@ function fakturoidReissueCase(object $t): object
     $t->fake->advance(3600);
     $t->fake->switch('correction_ignores_price_mode');
     $t->issued = $t->s['orderRefs']->invoice($t->s['connection'], fakturoidOrder());
-    $t->issue = fn (?LedgerCorrections $ledger = null, int $expected = 2100) => (new Corrections($t->s['issuer'], $t->s['issueIntents'], $t->s['orderRefs'], $t->s['recorder'], $t->s['queries'],
+    $t->issue = fn (?LedgerCorrections $ledger = null, int $expected = 2100, string $ref = 'refund-fact-1') => (new Corrections($t->s['issuer'], $t->s['issueIntents'], $t->s['orderRefs'], $t->s['recorder'], $t->s['queries'],
         $t->s['registry'], $t->s['runner'], $t->s['reviews'], $t->s['settings'], $t->s['clock'], $ledger))->issue($t->s['connection'], fakturoidOrder(), $t->issued,
-            (array) $t->s['client']->get("invoices/{$t->issued->id}.json")->data, 'refund-fact-1', [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']],
+            (array) $t->s['client']->get("invoices/{$t->issued->id}.json")->data, $ref, [['name' => 'Refund', 'quantity' => '-1', 'unit_price' => '21.00', 'vat_rate' => '21']],
             Corrections::GROSS, '2026-12-08', 'refunds.reason', $expected, $t->s['client']);
     $t->reserveAs = fn (string $key, int $base, int $vat) => (new CorrectionLedger())->reserve(new Correction(($t->original)(), LedgerCorrections::SOURCE, $key, 'CZK',
         [new CorrectionLine('21', $base, $vat)], reasonCode: 'refund'));
@@ -638,10 +640,10 @@ it('keeps the reservation and asks a person when the next key holds another corr
         ->and($reviews)->toHaveCount(1)
         ->and($reviews[0]->details)->toMatchArray(['ledger_error' => LedgerCorrections::TARGET_TAKEN, 'expected_minor' => -2541, 'total_minor' => -2541]);
 
-    // Once a person closed it, a repeat asks nothing again and the reservation still stands.
+    // Once a person closed it, a repeat asks about the total no more, only about the reservation that still stands.
     $this->s['reviews']->resolve($reviews[0]->id, 'manager:7', 'checked');
     expect(($this->issue)($ledger, 2541))->not->toHaveKey('review')
-        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([])
+        ->and(array_map(static fn ($r) => $r->code, $this->s['reviews']->open($this->s['connection']->id())))->toBe([ReviewRequired::CORRECTION_NOT_RECORDED])
         ->and(($this->ours)()[1]->status)->toBe(CorrectionRecord::PENDING);
 })->with('reissue');
 
@@ -709,6 +711,17 @@ it('asks a person when a cancel correction met again cannot be reissued, and kee
 
     expect($receipt)->toMatchArray(['ledger_error' => $error, 'review' => ReviewRequired::CORRECTION_TOTAL_MISMATCH])
         ->and(array_map(fn (CorrectionRecord $r) => $r->status, ($this->ours)()))->toBe([CorrectionRecord::PENDING, CorrectionRecord::PENDING]);
+
+    // Accepted and refused again: a person releases what is held for the cancellation, and the order's next event asks nothing.
+    $again = fn () => $this->s['corrections']->recordCancelInLedger($this->s['connection'], fakturoidOrder(), $issued,
+        $this->s['orderRefs']->correction($this->s['connection'], fakturoidOrder()), $correction, $invoice);
+    $this->s['reviews']->resolve($receipt['review_id'], 'manager:7', 'accepted');
+    $item = $again()['ledger_review_id'];
+    (new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']))->decide($item, 'no_correction_due', 'manager:7', 'not counted');
+
+    expect($again())->toHaveKey('ledger_released')->not->toHaveKey('ledger_error')
+        ->and((new CorrectionQueries())->position(($this->original)())->corrections[0]->status)->toBe(CorrectionRecord::ABANDONED)
+        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([]);
 })->with([
     'the next key is taken' => ['/2', LedgerCorrections::TARGET_TAKEN],
     'more than is left' => ['/other', 'exceeds_correctable'],
@@ -761,3 +774,222 @@ it('adopts a reservation held under a next key and finds it by the operation\'s 
     expect($ledger->documented(($this->original)(), $key, CorrectionAdoptions::NOT_DUE)?->id)->toBe($adopted['id'])
         ->and(($this->ours)()[2]->key)->toBe(InvoiceIssuer::key($key . '/3'));
 })->with('reissue');
+
+// A credit note of 25.41 stands for a reservation of 21.00, 25.40 is left of the invoice, and a person accepted the total.
+function fakturoidRefusedAgain(object $t): object
+{
+    fakturoidReissueCase($t);
+    $t->ledger = LedgerCorrections::make();
+    ($t->reserveAs)(($t->key)('refund-fact-2'), -7901, -1659);
+    $t->s['reviews']->resolve(($t->issue)($t->ledger)['review_id'], 'manager:7', 'total accepted');
+    $t->receipt = ($t->issue)($t->ledger);
+    $t->actions = new ReviewActions($t->s['reviews'], $t->s['refundLog'], $t->s['allocations'], $t->s['adoptions']);
+    $t->item = $t->s['reviews']->find($t->receipt['ledger_review_id']);
+    // What stood in the way is gone.
+    $t->free = fn () => $t->ledger->abandon(array_values(array_filter(($t->ours)(), fn (CorrectionRecord $r) => $r->key === ($t->key)('refund-fact-2')))[0]->id, 'test');
+    $t->own = static fn (array $states) => array_values(array_filter($states, fn (array $s) => str_starts_with($s[0], ($t->key)())));
+    $t->record = fn (string $actor = 'manager:7') => $t->actions->decideWithInputs($t->item->id, ReviewActions::RECORD_EXTERNAL, $actor, 'checked', [ReviewActions::INPUT_DOCUMENT => (string) $t->receipt['correction_id']]);
+
+    return $t;
+}
+
+it('offers to record or release a reservation the ledger refuses again after the total was accepted, to people only', function () {
+    fakturoidRefusedAgain($this);
+
+    expect($this->receipt)->toMatchArray(['ledger_error' => 'exceeds_correctable'])->not->toHaveKey('review')
+        ->and($this->item->code)->toBe(ReviewRequired::CORRECTION_NOT_RECORDED)
+        ->and($this->item->details)->toMatchArray(['correction_id' => $this->receipt['correction_id'], 'ledger_error' => 'exceeds_correctable'])
+        ->and($this->actions->decisions($this->item))->toBe(['record_external', 'no_correction_due'])
+        ->and(fn () => ($this->record)('mcp:5'))->toThrow(ReviewException::class)
+        ->and(fn () => $this->actions->decide($this->item->id, 'no_correction_due', 'mcp:5', 'why'))->toThrow(ReviewException::class)
+        ->and(fn () => $this->actions->decide($this->item->id, 'no_correction_due', 'manager:7', ' '))->toThrow(ReviewException::class)
+        ->and(fn () => $this->actions->resolve($this->item->id, 'manager:7', 'done'))->toThrow(ReviewException::class)
+        ->and(fn () => $this->actions->dismiss($this->item->id, 'manager:7', 'done'))->toThrow(ReviewException::class)
+        ->and(($this->own)(($this->states)()))->toBe([[($this->key)(), CorrectionRecord::PENDING, false]]);
+});
+
+it('leaves the item of the order alone when another correction of it is asked for: an invoice takes one', function (string $ref, bool $multiple) {
+    fakturoidRefusedAgain($this);
+    ($this->free)();
+    $this->fake->switch('correction_multiple', $multiple);
+    $before = $this->s['reviews']->find($this->item->id);
+
+    expect(fn () => ($this->issue)($this->ledger, 2100, $ref))->toThrow(\Elcreator\aFinaFakturoid\Exceptions\ReviewRequired::class, 'one invoice takes one correction')
+        ->and($this->s['reviews']->find($this->item->id))->toEqual($before)
+        ->and($before->isOpen())->toBeTrue()
+        ->and($this->ledger->reserved(($this->original)(), ($this->key)()))->toHaveCount(1)
+        ->and(($this->corrections)())->toHaveCount(1);
+})->with(['another refund' => 'refund-fact-3', 'the cancellation' => Corrections::CANCEL])->with([false, true]);
+
+it('keeps the item open with the reason when the ledger refuses the outcome too, and records the credit note once it can', function () {
+    fakturoidRefusedAgain($this);
+    $writes = count($this->fake->writes('accounts/*/invoices*'));
+
+    expect(fn () => ($this->record)())->toThrow(ReviewException::class, 'exceeds_correctable')
+        ->and($this->s['reviews']->find($this->item->id)->isOpen())->toBeTrue();
+
+    ($this->free)();
+    $closed = ($this->record)();
+    $issued = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED));
+    $again = ($this->issue)($this->ledger);
+
+    expect($closed->status)->toBe('resolved')
+        ->and($issued)->toHaveCount(1)
+        ->and([$issued[0]->route, $issued[0]->netMinor, $issued[0]->documentId])->toBe([Correction::EXTERNAL, -2541, $this->receipt['document_id']])
+        // The next delivery goes on with it and records nothing more.
+        ->and($again)->toMatchArray(['ledger_correction_id' => $issued[0]->id])->not->toHaveKey('ledger_error')
+        ->and(count(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED)))->toBe(1)
+        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([])
+        ->and(count($this->fake->writes('accounts/*/invoices*')))->toBe($writes);
+});
+
+it('releases the reservation while the credit note stays in Fakturoid, and a later delivery does not count it', function () {
+    fakturoidRefusedAgain($this);
+    $writes = count($this->fake->writes('accounts/*/invoices*'));
+    $closed = $this->actions->decide($this->item->id, 'no_correction_due', 'manager:7', 'counted by hand');
+    ($this->free)();
+    $again = ($this->issue)($this->ledger);
+
+    expect($closed->status)->toBe('dismissed')
+        ->and(($this->own)(($this->states)()))->toBe([[($this->key)(), CorrectionRecord::ABANDONED, false]])
+        ->and($again)->toHaveKey('ledger_released')->not->toHaveKeys(['ledger_error', 'ledger_correction_id', 'review'])
+        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([])
+        ->and(($this->corrections)())->toHaveCount(1)
+        ->and(count($this->fake->writes('accounts/*/invoices*')))->toBe($writes);
+});
+
+it('settles once when a delivery records the credit note while a person decides', function (string $action) {
+    fakturoidRefusedAgain($this);
+    $stale = $this->s['adoptions']->blocked($this->item);
+    ($this->free)();
+    $delivered = ($this->issue)($this->ledger);
+    $act = fn () => $action === 'record' ? $this->s['adoptions']->adopt($this->item, $stale, (string) $this->receipt['correction_id'], 'manager:7', 'checked', true)
+        : $this->s['adoptions']->abandon($this->item, $stale, 'manager:7', 'not counted');
+
+    expect($act)->toThrow(ReviewException::class, 'not_pending')
+        ->and(array_column(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED), 'id'))->toBe([$delivered['ledger_correction_id']])
+        // The delivery closed the item: nothing is left to decide.
+        ->and($this->s['reviews']->find($this->item->id)->status)->toBe('resolved');
+})->with(['record', 'release']);
+
+it('closes the item when a stop came between the outcome and the close', function (string $action) {
+    fakturoidRefusedAgain($this);
+    ($this->free)();
+    DB::unprepared("CREATE TRIGGER acc15_stop BEFORE UPDATE ON fakturoid_reviews WHEN NEW.status != 'open' BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+    $act = fn () => $action === 'record' ? ($this->record)() : $this->actions->decide($this->item->id, 'no_correction_due', 'manager:7', 'counted by hand');
+
+    expect($act)->toThrow(Exception::class, 'stopped');
+    DB::unprepared('DROP TRIGGER acc15_stop');
+
+    expect($act()->isOpen())->toBeFalse()
+        ->and(count(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED)))->toBe($action === 'record' ? 1 : 0);
+})->with(['record', 'release']);
+
+it('settles one refund sent back by hand once, at the adoption or by its payment', function () {
+    fakturoidRefusedAgain($this);
+    ($this->free)();
+    ($this->record)();
+    $id = ($this->issue)($this->ledger)['ledger_correction_id'];
+    $first = $this->ledger->settle($id, true, 'fakturoid-adopted-5', 2100, 'CZK', '2026-12-08', 'by hand');
+
+    expect($this->ledger->settle($id, true, 'fakturoid-payment-9', 2100, 'CZK', '2026-12-08', 'its payment'))->toBe($first)
+        ->and($this->ledger->due($id))->toBe(441);
+});
+
+it('pays the refund back without waiting for the item, and settles the recorded credit note against the refund once', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->switch('correction_ignores_price_mode');
+    $uuid = '0192a4f0-2222-7000-8000-000000000001';
+    ($this->financeRefund)($uuid, 2100);
+    $held = (new CorrectionLedger())->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, 'other', 'CZK', [new CorrectionLine('21', -7901, -1659)], reasonCode: 'refund'));
+    $deliver = fn () => ($this->refund)(['amount' => 2100, 'refundId' => $uuid]);
+    $waits = $deliver();
+    $this->s['reviews']->resolve($this->s['reviews']->open($this->s['connection']->id())[0]->id, 'manager:7', 'total accepted');
+    $paid = $deliver();
+    $item = $this->s['reviews']->open($this->s['connection']->id())[0];
+    LedgerCorrections::make()->abandon($held->id, 'test');
+    (new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']))
+        ->decideWithInputs($item->id, 'record_external', 'manager:7', 'checked', ['document' => (string) $item->details['correction_id']]);
+    $deliver();
+    $issued = array_values(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED));
+
+    expect($waits->receipt['refund_payment_id'] ?? null)->toBeNull()
+        ->and($paid->receipt)->toHaveKey('refund_payment_id')
+        ->and($item->code)->toBe(ReviewRequired::CORRECTION_NOT_RECORDED)
+        ->and($issued)->toHaveCount(1)
+        ->and(array_map(static fn ($s) => [$s->kind, $s->ref, $s->amountMinor], $issued[0]->settlements))->toBe([['refund', $uuid, 2100]])
+        ->and(($this->corrections)()[0]['payments'])->toHaveCount(1)
+        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([]);
+});
+
+it('cannot record a credit note whose next key is taken, and releases every reservation of the refund', function () {
+    fakturoidReissueCase($this);
+    $ledger = LedgerCorrections::make();
+    ($this->reserveAs)(($this->key)() . '/2', -100, -21);
+    $this->s['reviews']->resolve(($this->issue)($ledger)['review_id'], 'manager:7', 'total accepted');
+    $receipt = ($this->issue)($ledger);
+    $actions = new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']);
+
+    expect(fn () => $actions->decideWithInputs($receipt['ledger_review_id'], 'record_external', 'manager:7', 'checked', ['document' => (string) $receipt['correction_id']]))
+        ->toThrow(ReviewException::class, LedgerCorrections::TARGET_TAKEN)
+        ->and($this->s['reviews']->find($receipt['ledger_review_id'])->isOpen())->toBeTrue()
+        ->and(array_column(($this->states)(), 1))->toBe([CorrectionRecord::PENDING, CorrectionRecord::PENDING]);
+
+    $actions->decide($receipt['ledger_review_id'], 'no_correction_due', 'manager:7', 'not counted');
+
+    expect(array_column(($this->states)(), 1))->toBe([CorrectionRecord::ABANDONED, CorrectionRecord::ABANDONED])
+        ->and(($this->issue)($ledger))->toHaveKey('ledger_released')
+        ->and($this->s['reviews']->open($this->s['connection']->id()))->toBe([]);
+});
+
+it('offers the outcomes also for a refund id longer than the operation key takes', function () {
+    ($this->paid)();
+    $this->fake->advance(3600);
+    $this->fake->switch('correction_ignores_price_mode');
+    (new CorrectionLedger())->reserve(new Correction(($this->original)(), LedgerCorrections::SOURCE, 'other', 'CZK', [new CorrectionLine('21', -7901, -1659)], reasonCode: 'refund'));
+    $deliver = fn () => ($this->refund)(['amount' => 2100, 'factId' => str_repeat('0192a4f0-7c1e-7d3a-9b1e-00000000f001:', 5)]);
+    $deliver();
+    $this->s['reviews']->resolve($this->s['reviews']->open($this->s['connection']->id())[0]->id, 'manager:7', 'total accepted');
+    $deliver();
+    [$item] = $this->s['reviews']->open($this->s['connection']->id());
+    $actions = new ReviewActions($this->s['reviews'], $this->s['refundLog'], $this->s['allocations'], $this->s['adoptions']);
+
+    expect($item->code)->toBe(ReviewRequired::CORRECTION_NOT_RECORDED)
+        ->and($actions->decisions($item))->toBe(['record_external', 'no_correction_due']);
+});
+
+it('releases in the console only once the person confirms that the document stays', function () {
+    fakturoidRefusedAgain($this);
+    $run = fn (array $input) => fakturoidRun(new \Elcreator\aFinaFakturoid\Console\ReviewsCommand(), ['--decide' => (string) $this->item->id, '--action' => 'no_correction_due', '--reason' => 'not counted'] + $input,
+        $this->s['reviews'], $this->actions);
+    [$refused, $out] = $run([]);
+    $open = $this->s['reviews']->find($this->item->id)->isOpen();
+    [$done] = $run(['--input' => ['document_stays=yes']]);
+
+    expect([$refused, $open, $done])->toBe([1, true, 0])
+        ->and($out)->toContain('stays in Fakturoid')->toContain('document_stays=yes')
+        ->and($this->s['reviews']->find($this->item->id)->status)->toBe('dismissed');
+});
+
+it('counts nothing when a person releases the reservation right after the delivery looked for an outcome', function () {
+    fakturoidRefusedAgain($this);
+    ($this->free)();
+    $key = ($this->key)();
+    $document = $this->receipt['document_id'];
+    $live = $this->ledger->keyNow(($this->original)(), $key);
+    $this->actions->decide($this->item->id, 'no_correction_due', 'manager:7', 'not counted');
+
+    expect(fn () => $this->ledger->record(($this->original)(), $key, 'CZK', ['21' => [-2100, -441]], $document, '2026-12-08', 'refund', live: $live))
+        ->toThrow(\Elcreator\aFina\Documents\Corrections\CorrectionException::class)
+        ->and(array_filter(($this->ours)(), static fn (CorrectionRecord $r) => $r->status === CorrectionRecord::ISSUED))->toBe([]);
+});
+
+it('tells a release that the delivery was first', function () {
+    fakturoidRefusedAgain($this);
+    $held = $this->ledger->reserved(($this->original)(), ($this->key)())[0];
+    ($this->free)();
+    ($this->issue)($this->ledger);
+
+    expect(fn () => $this->ledger->release($held->id, CorrectionAdoptions::NOT_DUE))->toThrow(\Elcreator\aFina\Documents\Corrections\CorrectionException::class);
+});

@@ -474,10 +474,13 @@ final class CaptureRecorder
      * closed is settled and left alone. The removal is the one Fakturoid showed when the row was marked; it is asked
      * nothing here.
      *
+     * @param string|null $code set to aFina's code when it refused (EXTERNAL_MONEY_EXISTING_*, `finance_refused`)
      * @return string|null WITHDRAWN, REFUSED, or null when there is nothing to do
      */
-    public function importRemoved(Connection $connection, int $paymentId): ?string
+    public function importRemoved(Connection $connection, int $paymentId, ?string &$code = null): ?string
     {
+        $code = null;
+
         if (!$this->importsExisting()) {
             return null;
         }
@@ -485,7 +488,7 @@ final class CaptureRecorder
         $ledger = ($this->ledger)();
 
         try {
-            return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $paymentId, $ledger): ?string {
+            return DB::connection()->transaction(function (ConnectionInterface $db) use ($connection, $paymentId, $ledger, &$code): ?string {
                 $proformaId = $this->advances->find($connection->id(), $paymentId, $db)?->proforma_id;
 
                 if ($proformaId === null) {
@@ -507,6 +510,8 @@ final class CaptureRecorder
                 $row = $this->import($db, $ledger, $connection, $target, $row, ['id' => $paymentId, 'variable_symbol' => null], ['total' => null, 'label' => ''], $receipt);
 
                 if ($row->ledger_movement === null) {
+                    $code = $receipt['ledger_import_refused'][$paymentId] ?? null;
+
                     return self::REFUSED;
                 }
 
@@ -516,6 +521,8 @@ final class CaptureRecorder
             });
         } catch (FinanceException) {
             // The withdrawal was refused: the import is rolled back with it, and both are tried again.
+            $code = 'finance_refused';
+
             return self::REFUSED;
         }
     }

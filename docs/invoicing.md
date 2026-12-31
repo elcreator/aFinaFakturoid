@@ -392,7 +392,9 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   `ledger_movement`) has no change left to report, so the hourly `fakturoid:advances` imports it from its row, up to
   200 rows at a time and without a request to Fakturoid, and withdraws it as reversed in the same transaction (events
   `existing` and `reversed`, evidence `fakturoid_payment_removed`): both are written or neither, and what the ledger
-  refuses is tried again on the next run. aFina then asks in its own review (`EXTERNAL_MONEY_CASH_REVERSED`) what
+  refuses is tried again on the next run, and the command names it: the connection, the Fakturoid payment and aFina's
+  code (`EXTERNAL_MONEY_EXISTING_*`, or `finance_refused`), at most 20 per run and then how many more. A refusal met by a sync
+  (`ledger_import_refused`) is only in the receipt of its job. aFina then asks in its own review (`EXTERNAL_MONEY_CASH_REVERSED`) what
   becomes of the money Finance still holds; the package refunds nothing and raises no second `PAYMENT_REMOVED`. A
   payment whose `PAYMENT_REMOVED` a person has resolved or dismissed is settled: it is neither imported nor asked about
   again. With an aFina from 0.1.82
@@ -422,8 +424,10 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
   (`EXTERNAL_MONEY_EXPORT_UNCLEAR`) instead of adopting it, and a confirmed one is never adopted back. When one Finance payment becomes several Fakturoid payments (several
   orders or captures), the first is recorded under the uuid and each other one under `<uuid>/intent-<id>`. When the
   first was posted before this update, the next one exported writes the uuid's row too: `confirmed` with the first's
-  Fakturoid payment when it stands, `failed` otherwise (its own retry opens it again), so the ledger sees the payment
-  as crossed (a `failed` one only before aFina 0.1.96). Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
+  Fakturoid payment when it stands, `attempt` while its answer is still in doubt (the ledger then holds an equal bank payment for
+  a person; the first payment's own delivery ends it when it finds the payment or proves it absent), and `failed` when it
+  is known to have sent nothing or was refused (its own retry opens it again). A `failed` row that 0.1.29 or 0.1.30 wrote for a payment in
+  doubt becomes an `attempt` when a later capture of the payment is exported. The ledger sees the payment as crossed (a `failed` one only before aFina 0.1.96). Captures without a Finance payment, and payments posted before this update, are not recorded otherwise. A bank payment reported to the
   ledger carries its Fakturoid `variable_symbol` as its reference (when it is 1 to 191 bytes; otherwise none): a
   payment a person recorded in the shop for the same order and amount, whose reference a package tells the ledger, is
   linked by itself when the reference is the same, and waits in Reviews (`EXTERNAL_MONEY_RECORDED`) when it differs.
@@ -585,6 +589,8 @@ no invoice (review `PROFORMA_OPEN`); both checks run again under the order's loc
     takes it for another refund. aFina's ledger has no way to say that a refund is the external one that settled a
     correction, so after **Duplicate** it still lists the shop's refund as one without a correction: the correction of the refund by
     hand is its document, and no other is to be issued.
+- **After an update of aFina.** With aFina 0.1.96 or newer a refund waits as `AWAITING_AFINA_MIGRATION` until aFina's
+  migrations have run, and goes on within minutes after them.
 - **Bank transfers sent back.** aFina cannot refund a Fakturoid bank payment yet (KR-17). `fakturoid:refund <order>
   --amount=121.00 --refunded-on=YYYY-MM-DD --reason="…"` corrects or cancels the invoice the same way (the reason is
   kept and stated on the correction) and then
@@ -658,6 +664,17 @@ invoice has left. The ledger moves no money and the package changes nothing else
   within the rounding tolerance), the review `CORRECTION_TOTAL_MISMATCH` also asks a person and the refund payment
   waits, whatever the total. A review closed before counts only for the reason named on it; a dismissed one stays
   final.
+- **A credit note the ledger refuses again.** After that review is closed, the next delivery asks the ledger once more. When it
+  still refuses while the reservation is held, the review `CORRECTION_NOT_RECORDED` is raised (`ledger_error`,
+  `correction_id`); the payment back does not wait for it. It offers two actions to a person with aFina's refund
+  permission, with a reason, never to an agent, and neither sends anything to Fakturoid: `record_external` records the credit
+  note itself (its own total counts) or another correction of the invoice issued by hand for the reserved amount;
+  `no_correction_due` releases the reservation, and the credit note stays in Fakturoid and in aFina's legal documents
+  without being counted by the ledger. In the console the release is confirmed with
+  `--input=document_stays=yes`. When the ledger refuses the outcome too, the item stays open and the
+  answer names the reason: with `reissue_target_exists` the credit note cannot be recorded while another reservation of the
+  same refund holds the next key, and releasing frees every reservation held for that refund. Of a delivery and a decision at the same moment the ledger takes the first; the other finds it, or is refused. The item closes by
+  itself when a delivery gets the credit note recorded.
 - **Known limits.** The package records no VAT breakdown of its documents yet, so aFina checks a correction against
   the invoice in total. A refund's credit of an invoice before it was paid stays `settlement_due` in aFina; only a
   cancelled order's credit is applied to its unpaid invoice. With an aFina before 0.1.84 every credit of an unpaid

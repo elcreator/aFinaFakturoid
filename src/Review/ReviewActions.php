@@ -40,7 +40,8 @@ use Elcreator\aFinaFakturoid\Support\Lang;
  * after a partial correction (CORRECTION_EXISTS with a correction the ledger holds blocked, CorrectionAdoptions), stays
  * open until its outcome is documented: `record_external` takes the Fakturoid
  * document a person issued by hand (its id as input), `no_correction_due` abandons the reservation with a reason.
- * Resolve and Dismiss are refused for it.
+ * Resolve and Dismiss are refused for it. A credit note that stands in Fakturoid while aFina's ledger refuses it
+ * (CORRECTION_NOT_RECORDED) offers the same two under the same rules; `no_correction_due` leaves the document standing.
  *
  * An agent may look and get a split proposed, but only a person confirms a split or documents a correction's outcome
  * (people()), whatever aFina's own action flags can say.
@@ -77,6 +78,7 @@ final class ReviewActions
         ReviewRequired::REFUND_LINE_UNKNOWN => [self::ALLOCATE => true, self::BY_HAND => false],
         ReviewRequired::REFUND_LINE_AMBIGUOUS => [self::ALLOCATE => true, self::BY_HAND => false],
         ReviewRequired::REFUND_ALLOCATION_CHANGED => [self::ALLOCATE => true, self::BY_HAND => false],
+        ReviewRequired::CORRECTION_NOT_RECORDED => [self::RECORD_EXTERNAL => true, self::NO_CORRECTION_DUE => false],
         ReviewRequired::CORRECTION_EXISTS => [self::RECORD_EXTERNAL => true, self::NO_CORRECTION_DUE => false],
     ];
 
@@ -142,7 +144,7 @@ final class ReviewActions
             ReviewRequired::POSSIBLE_DUPLICATE_PAYMENT => ($item->details['reason'] ?? null) === 'duplicate' && str_starts_with($item->subjectKey, 'fakturoid_payment:'),
             ReviewRequired::REFUND_MIXED_RATES, ReviewRequired::REFUND_LINE_UNKNOWN, ReviewRequired::REFUND_LINE_AMBIGUOUS,
             ReviewRequired::REFUND_ALLOCATION_CHANGED => $this->allocatable($item) !== null,
-            ReviewRequired::CORRECTION_EXISTS => $this->blocked($item) !== null,
+            ReviewRequired::CORRECTION_EXISTS, ReviewRequired::CORRECTION_NOT_RECORDED => $this->blocked($item) !== null,
             default => isset(self::ACTIONS[$item->code]),
         };
 
@@ -252,10 +254,10 @@ final class ReviewActions
         }
     }
 
-    /** @return array<string, mixed>|null the blocked correction of a CORRECTION_EXISTS item (CorrectionAdoptions::blocked()) */
+    /** @return array<string, mixed>|null the correction the item holds until its outcome is documented (CorrectionAdoptions::blocked()) */
     private function blocked(ReviewItem $item): ?array
     {
-        return $item->code === ReviewRequired::CORRECTION_EXISTS ? $this->adoptions?->blocked($item) : null;
+        return in_array($item->code, [ReviewRequired::CORRECTION_EXISTS, ReviewRequired::CORRECTION_NOT_RECORDED], true) ? $this->adoptions?->blocked($item) : null;
     }
 
     /** @throws ReviewException */
