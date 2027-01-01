@@ -35,8 +35,13 @@ order ports, money through aFina Finance, connections, mappings, operations and 
 ## Install
 
 ```sh
-composer require elcreator/afinafakturoid
+cd core
+php artisan package:installrequire elcreator/afinafakturoid "*"
+php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 ## Quick start
 
