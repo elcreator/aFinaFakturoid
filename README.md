@@ -29,14 +29,19 @@ order ports, money through aFina Finance, connections, mappings, operations and 
 
 ## Requirements
 
-- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.34 or later (its OAuth connect, Reviews tab and wake signals are used). Cancelled orders are handled without a person only with the aFina release that has the order status history (`OrderStatusHistoryInterface`). A shop with a second invoicing package needs the aFina release that has document issuers (`DocumentIssuers`).
+- PHP 8.3 or newer, Evolution CMS with [aFina](https://github.com/elcreator/aFina) 0.1.81 or later (its OAuth connect, Reviews tab and wake signals are used). Cancelled orders are handled without a person only with the aFina release that has the order status history (`OrderStatusHistoryInterface`). A shop with a second invoicing package needs the aFina release that has document issuers (`DocumentIssuers`).
 - A Fakturoid account and your own OAuth 2 app (integration) in it.
 
 ## Install
 
 ```sh
-composer require elcreator/afinafakturoid
+cd core
+php artisan package:installrequire elcreator/afinafakturoid "*"
+php artisan migrate
 ```
+
+The CMS's own command adds the package to `core/custom/composer.json` and puts the previous state back when the
+installation fails.
 
 ## Quick start
 
