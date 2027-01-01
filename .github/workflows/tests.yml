@@ -51,6 +51,12 @@ jobs:
 
       - uses: actions/checkout@v7
         with:
+          repository: elcreator/hybridauth
+          path: hybridauth
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
           repository: evolution-cms/evolution
           ref: ${{ matrix.evo }}
           path: evolution
@@ -83,6 +89,7 @@ jobs:
         env:
           EVO_CORE_PATH_TEST: ${{ github.workspace }}/evolution/core
           AFINA_PATH_TEST: ${{ github.workspace }}/aFina
+          HYBRIDAUTH_PATH_TEST: ${{ github.workspace }}/hybridauth
         run: |
           root=../evolution; [ -f $root/vendor/pestphp/pest/bin/pest ] || root=../evolution/core
           php $root/vendor/pestphp/pest/bin/pest --no-coverage --test-directory="$(realpath --relative-to=$root tests)"
